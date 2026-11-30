@@ -82,10 +82,12 @@ export interface SemaphoreInfo {
   x: number
   y: number
   z: number
-  /** Turns (0..1), 0 = north, clockwise. */
+  /** Turns (0..1), 0 = north (-z), turning west (-x). */
   heading: number
-  /** 0 = Green, 1 = Yellow, 2 = Red, 3 = Red+Amber, 4 = Off. */
+  /** Prism3D state: 0 = Yellow/Amber, 1 = Red, 2 = Red+Amber, 3 = Green, 4 = Off. */
   state: number
+  /** 0 = standard through/general light, 1 = protected left-turn arrow signal. */
+  kind?: number
   /** Seconds left until phase change. */
   countdown: number
   /** Total phase duration in seconds. */

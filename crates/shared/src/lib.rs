@@ -30,7 +30,7 @@ pub fn bridge_name() -> String {
     format!("Local\\WestPlay.Bridge.v{BRIDGE_VERSION}")
 }
 pub const BRIDGE_MAGIC: u32 = u32::from_le_bytes(*b"WPB7");
-pub const BRIDGE_VERSION: u32 = 33;
+pub const BRIDGE_VERSION: u32 = 34;
 
 /// Size of the app's frames, and the base size of the screen textures in the mod (`westplay_setup::game_mod`
 /// builds them from these).
@@ -460,9 +460,14 @@ impl Nearby {
 /// The most traffic light semaphores around the player the bridge carries.
 pub const SEMAPHORES_MAX: usize = 32;
 
-/// A traffic light semaphore in the world: its position (x, y, z in metres), orientation heading (turns 0..1),
-/// state (0: Green, 1: Yellow/Amber, 2: Red, 3: Red-Amber, 4: Off), remaining countdown seconds,
-/// and total phase duration.
+/// Standard through / general intersection traffic light.
+pub const SEMAPHORE_KIND_STANDARD: u8 = 0;
+/// Protected left-turn arrow signal (ATS left-turn models).
+pub const SEMAPHORE_KIND_LEFT_TURN: u8 = 1;
+
+/// A traffic light semaphore in the world: its position (x, y, z in metres), orientation heading (turns 0..1,
+/// 0 = north/-z, turning west/-x), Prism3D state (0: Yellow/Amber, 1: Red, 2: Red+Amber, 3: Green, 4: Off),
+/// signal kind (`SEMAPHORE_KIND_*`), remaining countdown seconds, and total phase duration.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -473,6 +478,7 @@ pub struct Semaphore {
     pub z: f64,
     pub heading: f32,
     pub state: u8,
+    pub kind: u8,
     pub countdown: f32,
     pub duration: f32,
 }

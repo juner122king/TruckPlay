@@ -2929,7 +2929,7 @@ const NEARBY_POST_EVERY: Duration = Duration::from_millis(33);
 /// How often the traffic light semaphores around the player may go to the page.
 const SEMAPHORES_POST_EVERY: Duration = Duration::from_millis(50);
 
-/// `{"type":"semaphores","data":[{"x":…, "y":…, "z":…, "heading":…, "state":…, "countdown":…, "duration":…}, …]}`
+/// `{"type":"semaphores","data":[{"x":…, "y":…, "z":…, "heading":…, "state":…, "kind":…, "countdown":…, "duration":…}, …]}`
 fn semaphores_message(semaphores: Option<&westplay_shared::SemaphoresBlock>) -> String {
     match semaphores {
         None => serde_json::json!({ "type": "semaphores", "data": [] }).to_string(),
@@ -2944,6 +2944,7 @@ fn semaphores_message(semaphores: Option<&westplay_shared::SemaphoresBlock>) -> 
                         "z": s.z,
                         "heading": s.heading,
                         "state": s.state,
+                        "kind": s.kind,
                         "countdown": s.countdown,
                         "duration": s.duration,
                     })
@@ -4036,13 +4037,21 @@ mod tests {
 
     #[test]
     fn tells_the_page_semaphores_around_the_player() {
-        use westplay_shared::{Semaphore, SemaphoresBlock};
+        use westplay_shared::{SEMAPHORE_KIND_LEFT_TURN, Semaphore, SemaphoresBlock};
         let mut block = SemaphoresBlock { frame: 12, count: 1, ..SemaphoresBlock::default() };
-        block.semaphores[0] =
-            Semaphore { x: 100.0, y: 10.0, z: 200.0, heading: 0.5, state: 0, countdown: 15.0, duration: 30.0 };
+        block.semaphores[0] = Semaphore {
+            x: 100.0,
+            y: 10.0,
+            z: 200.0,
+            heading: 0.5,
+            state: 0,
+            kind: SEMAPHORE_KIND_LEFT_TURN,
+            countdown: 15.0,
+            duration: 30.0,
+        };
         assert_eq!(
             super::semaphores_message(Some(&block)),
-            r#"{"data":[{"countdown":15.0,"duration":30.0,"heading":0.5,"state":0,"x":100.0,"y":10.0,"z":200.0}],"type":"semaphores"}"#
+            r#"{"data":[{"countdown":15.0,"duration":30.0,"heading":0.5,"kind":1,"state":0,"x":100.0,"y":10.0,"z":200.0}],"type":"semaphores"}"#
         );
         assert_eq!(super::semaphores_message(None), r#"{"data":[],"type":"semaphores"}"#);
     }

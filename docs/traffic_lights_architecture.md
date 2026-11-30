@@ -116,12 +116,16 @@ $$\text{world\_z} = \text{sector\_z} \times 512.0 + \text{z\_offset}$$
 
 因此，控制器的内存布局为：
 * **`[ctrl_ptr + 0xb8]`（`f32`）**：**当前相位实时的剩余秒数（Countdown in seconds）**，每帧递减。
-* **`[ctrl_ptr + 0x70]`（`u32`）**：当前控制器运行的相位状态掩码（1, 2, 4, 8）。
-* **`[ctrl_ptr + 0x80]`（`u64`）**：相位 1 总时长（微秒，$\div 10^6$ 得到秒）。
-* **`[ctrl_ptr + 0x88]`（`u64`）**：相位 2 总时长（微秒）。
-* **`[ctrl_ptr + 0x90]`（`u64`）**：相位 4 总时长（微秒）。
-* **`[ctrl_ptr + 0x98]`（`u64`）**：相位 8 总时长（微秒）。
+* **`[ctrl_ptr + 0x70]`（`u32`）**：当前控制器运行的相位状态掩码（`8=绿, 1=黄, 2=红, 4=红黄`）。
+* **`[ctrl_ptr + 0x80]`（`u64`）**：相位 `8`（绿灯）总时长（微秒，$\div 10^6$ 得到秒）。
+* **`[ctrl_ptr + 0x88]`（`u64`）**：相位 `1`（黄灯）总时长（微秒）。
+* **`[ctrl_ptr + 0x90]`（`u64`）**：相位 `2`（红灯）总时长（微秒）。
+* **`[ctrl_ptr + 0x98]`（`u64`）**：相位 `4`（红+黄灯）总时长（微秒）。
 * **`[ctrl_ptr + 0xa0]`（`u64`）**：红绿灯完整循环周期总时长（微秒）。
+
+此外，插件还会安全读取 `[actor + 0xc0] -> +0x38`（`tr_semaphore_model_u::model_desc`，指向 C 字符串的 `prism::string_t`）：
+* 忽略 `ctrl_ptr == NULL` 的独立道闸/栏杆以及模型路径属于铁路道口、收费站、活动桥、栏杆的 actor；
+* 将美式保护左转专用灯（`us_left_turn`、`us_left_single`、`us_left_light`、`us_cross_triple_turn`、`us_cross_left_column`）标记为 `kind = 1`，其余常规信号灯为 `kind = 0`。
 
 ---
 
@@ -144,6 +148,8 @@ SCS Prism3D 采用典型的欧洲时序循环：**黄 $\to$ 红 $\to$ 红黄 $\t
 ### 1. 结构体定义 ([`crates/shared/src/lib.rs`](crates/shared/src/lib.rs))
 ```rust
 pub const SEMAPHORES_MAX: usize = 32;
+pub const SEMAPHORE_KIND_STANDARD: u8 = 0;
+pub const SEMAPHORE_KIND_LEFT_TURN: u8 = 1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -153,6 +159,7 @@ pub struct Semaphore {
     pub z: f64,
     pub heading: f32,
     pub state: u8,
+    pub kind: u8,       // 0 = 标准信号灯, 1 = 美式保护左转专用灯
     pub countdown: f32, // 当前剩余秒数 (f32)
     pub duration: f32,  // 当前相位总时长 (f32)
 }
@@ -181,21 +188,17 @@ pub struct SemaphoresBlock {
 
 ---
 
-### 2. 行车走廊几何筛选算法 ([`trafficLights.ts`](ui/src/cabin/maps/trafficLights.ts))
-利用卡车当前的航向角（`heading`，0..1 圈，0 为朝北/-z 方向），计算车辆坐标系下的**前向距离（Forward）**与**侧向距离（Lateral）**：
+### 2. 朝向对齐与转向意图感知筛选算法 ([`trafficLights.ts`](ui/src/cabin/maps/trafficLights.ts))
+利用卡车航向角或导航路线驶入段切向 `(ux, uz)` 以及信号灯朝向 `heading`（0..1 圈，0 为朝北 `-z`，向西 `-x` 递增），还原信号灯朝向向量 `(sx, sz)` 并计算夹角点积 `dot = ux * sx + uz * sz`：
 
-$$\text{rad} = \text{heading} \times 2\pi$$
-$$f_x = -\sin(\text{rad}), \quad f_z = -\cos(\text{rad})$$
-$$\Delta x = s_x - t_x, \quad \Delta z = s_z - t_z$$
-$$\text{forward} = \Delta x \cdot f_x + \Delta z \cdot f_z$$
-$$\text{lateral} = |\Delta x \cdot (-f_z) + \Delta z \cdot f_x|$$
-
-* **有效范围过滤**：
-  * **前向范围**：$-5\text{m} \le \text{forward} \le 350\text{m}$。
-    * 允许 $-5\text{m}$ 是为了避免卡车在路口压停止线或处于龙门架正下方时信号灯突然闪烁消失。
-    * 一旦车头完全驶过灯架（$\text{forward} < -5\text{m}$），判定已过路口，标记立即消失。
-  * **侧向走廊**：$\text{lateral} \le 45\text{m}$，剔除隔壁街区或无关支路的信号灯。
-* **唯一选取**：在满足条件的灯中，选取 $\text{forward}$ 最小（即正前方最近）的那一个。
+* **朝向过滤与分层**：
+  * 直接剔除横向垂直及 45° 斜交支路灯（`|dot| < 0.75`）；
+  * 优先选取与来向同向的信号灯（`dot >= 0.75`，覆盖美卡远端灯与欧卡大陆灯），避免美卡 T 字路口错抓近端反向对向灯或横向支路灯；仅当路口无同向灯时回退 180° 反向灯（兼容欧卡英国左舵 `_uk` 预制件）。
+* **几何走廊与转弯远端灯投影**：
+  * 导航模式前向范围 `-5m..350m`，自由驾驶 `-5m..220m`；侧向容差扩展至 `22m` 以覆盖美式多车道宽路口远端路肩灯柱；
+  * 当导航路线在路口顶点发生明显转向（> 35°）时，允许沿驶入段延伸最多 `42m` 捕获对侧远端同向信号灯。
+* **同路口聚类与左转专用灯区分**：
+  * 对最近路口聚类（`minDist + 40m` 内）依次按：① 精对齐（`align >= 0.90` 优于同柱斜挂辅灯）、② 转向意图与 `kind` 匹配（导航左转或自由驾驶打左转向灯时优先 `kind = 1`，直行/右转优先 `kind = 0`）、③ 综合距离（`dist + lateral * 0.25`）选出唯一信号灯。
 
 ---
 

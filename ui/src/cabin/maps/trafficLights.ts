@@ -4,10 +4,17 @@ import { useLive } from '../state/store'
 import {
   CORRIDOR_MIN_ZOOM,
   type CorridorRoute,
+  FREE_MAX_FORWARD,
+  FREE_MIN_LATERAL,
+  hasActiveCorridorRoute,
   isPointInsideViewport,
-  nearestAheadOnCorridor,
+  MAX_ELEVATION_DIFF,
   removeUnusedMarkers,
+  ROUTE_MAX_FORWARD,
+  ROUTE_VERTEX_OVERSHOOT,
+  STOP_LINE_BEHIND,
   type UpcomingCorridor,
+  upcomingRouteLine,
 } from './corridor'
 import { toLngLat } from './projection'
 
@@ -291,8 +298,148 @@ export interface NearestTrafficLight {
   distance: number
 }
 
+/** Protected left-turn signal kind (matches `SEMAPHORE_KIND_LEFT_TURN` in `westplay-shared`). */
+const SEMAPHORE_KIND_LEFT_TURN = 1
+/** Maximum lateral offset (metres) for wide multi-lane US far-side poles. */
+const LIGHT_MAX_LATERAL = 22
+/** Free-driving lateral cone slope for traffic lights: stays tight (8m) near 15m and opens to cover US far-side curb poles at 40..63m. */
+const LIGHT_FREE_CONE_SLOPE = 0.35
+/** Extra forward projection past a route turn vertex to catch US far-side traffic lights (metres). */
+const LIGHT_TURN_FAR_SIDE_OVERSHOOT = 42
+/** Minimum `|dot(roadDir, lightDir)|` (~41.4°) to accept a traffic light and reject perpendicular/45° cross-street poles. */
+const LIGHT_ALIGN_MIN = 0.75
+/** Tight alignment threshold (~25.8°) separating main lights from angled auxiliary lights on the same pole. */
+const LIGHT_ALIGN_TIGHT = 0.9
+/** Depth window (metres) used to cluster lights belonging to the same intersection. */
+const LIGHT_CLUSTER_SPAN = 40
+/** Maximum depth (metres) across a single intersection when preferring forward-aligned far-side poles over near-side opposing poles. */
+const LIGHT_INTERSECTION_DEPTH = 65
+
+interface LightCandidate {
+  semaphore: SemaphoreInfo
+  distance: number
+  lateral: number
+  align: number
+  forwardAligned: boolean
+  wantLeft: boolean
+}
+
+function headingForward(heading: number): [number, number] {
+  const rad = heading * 2 * Math.PI
+  return [-Math.sin(rad), -Math.cos(rad)]
+}
+
+/** Unit direction of the route polyline at cumulative distance `targetAlong`. */
+function routeDirectionAt(
+  line: readonly [number, number][],
+  along: readonly number[],
+  targetAlong: number,
+): [number, number] | null {
+  if (line.length < 2) return null
+  const clamped = Math.max(along[0], Math.min(along[along.length - 1], targetAlong))
+  for (let i = 1; i < line.length; i++) {
+    if (along[i] >= clamped || i === line.length - 1) {
+      const segLen = along[i] - along[i - 1]
+      if (segLen <= 1e-6) continue
+      return [(line[i][0] - line[i - 1][0]) / segLen, (line[i][1] - line[i - 1][1]) / segLen]
+    }
+  }
+  return null
+}
+
+/** Checks whether the upcoming route turns left from `approachDir` shortly past `atAlong`. */
+function isLeftTurnAhead(
+  line: readonly [number, number][],
+  along: readonly number[],
+  atAlong: number,
+  ux: number,
+  uz: number,
+): boolean {
+  const totalAlong = along[along.length - 1]
+  if (totalAlong - atAlong < 10) return false
+  const exitDir = routeDirectionAt(line, along, Math.min(totalAlong, atAlong + 40))
+  if (!exitDir) return false
+  const dot = ux * exitDir[0] + uz * exitDir[1]
+  const cross = ux * exitDir[1] - uz * exitDir[0]
+  // In Prism3D XZ plane (north = -z, west = -x): turning left has negative cross product.
+  return dot < 0.5 && cross < -0.5
+}
+
+/** Checks whether the upcoming route bends sharply (> ~35°) within 30m past `vertexAlong`. */
+function routeTurnsPastVertex(
+  line: readonly [number, number][],
+  along: readonly number[],
+  vertexAlong: number,
+  ux: number,
+  uz: number,
+): boolean {
+  const totalAlong = along[along.length - 1]
+  if (totalAlong - vertexAlong < 8) return false
+  const aheadDir = routeDirectionAt(line, along, Math.min(totalAlong, vertexAlong + 28))
+  if (!aheadDir) return false
+  return ux * aheadDir[0] + uz * aheadDir[1] < 0.82
+}
+
+function selectBestLightCandidate(candidates: readonly LightCandidate[]): NearestTrafficLight | null {
+  if (candidates.length === 0) return null
+
+  const forwardCands: LightCandidate[] = []
+  const oppositeCands: LightCandidate[] = []
+  let minFwd = Infinity
+  let minOpp = Infinity
+
+  for (const c of candidates) {
+    if (c.forwardAligned) {
+      forwardCands.push(c)
+      if (c.distance < minFwd) minFwd = c.distance
+    } else {
+      oppositeCands.push(c)
+      if (c.distance < minOpp) minOpp = c.distance
+    }
+  }
+
+  // Prefer forward-aligned lights at the upcoming intersection (standard ATS far-side & EU right-hand traffic),
+  // falling back to 180°-opposite poles only when no forward-aligned pole exists at that intersection
+  // (e.g., UK left-hand `_uk` prefabs or legacy 180°-rotated custom prefabs).
+  const pool = forwardCands.length > 0 && minFwd <= minOpp + LIGHT_INTERSECTION_DEPTH ? forwardCands : oppositeCands
+  if (pool.length === 0) return null
+
+  const minDist = pool === forwardCands ? minFwd : minOpp
+  let best: LightCandidate | null = null
+  let bestAlignTier = 2
+  let bestKindTier = 2
+  let bestScore = Infinity
+
+  for (const c of pool) {
+    if (c.distance > minDist + LIGHT_CLUSTER_SPAN) continue
+    const alignTier = c.align >= LIGHT_ALIGN_TIGHT ? 0 : 1
+    const isLeftTurn = c.semaphore.kind === SEMAPHORE_KIND_LEFT_TURN
+    const kindTier = c.wantLeft ? (isLeftTurn ? 0 : 1) : isLeftTurn ? 1 : 0
+    const score = c.distance + c.lateral * 0.25
+
+    if (
+      !best ||
+      alignTier < bestAlignTier ||
+      (alignTier === bestAlignTier && (kindTier < bestKindTier || (kindTier === bestKindTier && score < bestScore)))
+    ) {
+      best = c
+      bestAlignTier = alignTier
+      bestKindTier = kindTier
+      bestScore = score
+    }
+  }
+
+  return best ? { semaphore: best.semaphore, distance: best.distance } : null
+}
+
 /**
- * Finds the nearest traffic light ahead using the shared driving-corridor geometry.
+ * Finds the single upcoming traffic light controlling the vehicle's current approach:
+ * - Filters out perpendicular/angled cross-street poles by comparing `semaphore.heading` to the approach direction.
+ * - Prefers forward-aligned poles over near-side opposing poles (critical for asymmetric ATS T-junctions),
+ *   with automatic fallback to 180°-opposite poles for UK left-hand prefabs.
+ * - Separates protected left-turn arrow signals (`kind === 1`) from through signals (`kind === 0`) using route
+ *   turn intent (or left blinker when free-driving).
+ * - Projects across route turn vertices to capture US far-side poles when turning at T-junctions.
  */
 export function nearestTrafficLightAhead(
   semaphores: readonly SemaphoreInfo[],
@@ -301,13 +448,140 @@ export function nearestTrafficLightAhead(
   routeNext = 0,
   precomputedUpcoming?: UpcomingCorridor | null,
 ): NearestTrafficLight | null {
-  const found = nearestAheadOnCorridor(
-    semaphores,
-    telemetry,
-    route,
-    routeNext,
-    (s) => s.state <= 3,
-    precomputedUpcoming,
-  )
-  return found ? { semaphore: found.item, distance: found.distance } : null
+  if (!telemetry || semaphores.length === 0) return null
+  const { x: tx, z: tz, heading } = telemetry
+  if (!Number.isFinite(tx) || !Number.isFinite(tz) || !Number.isFinite(heading)) return null
+
+  const [fx, fz] = headingForward(heading)
+  const candidates: LightCandidate[] = []
+
+  if (hasActiveCorridorRoute(telemetry, route)) {
+    const upcoming =
+      precomputedUpcoming !== undefined
+        ? precomputedUpcoming
+        : upcomingRouteLine(route, routeNext, [tx, tz], [fx, fz], ROUTE_MAX_FORWARD)
+    if (!upcoming) return null
+    const { line, along } = upcoming
+
+    for (const s of semaphores) {
+      if (s.state > 3) continue
+      if (!Number.isFinite(s.x) || !Number.isFinite(s.z) || !Number.isFinite(s.heading)) continue
+      if (Number.isFinite(telemetry.y) && Number.isFinite(s.y) && Math.abs(s.y - telemetry.y) > MAX_ELEVATION_DIFF) {
+        continue
+      }
+
+      const [sx, sz] = headingForward(s.heading)
+      const dxTruck = s.x - tx
+      const dzTruck = s.z - tz
+      const forwardFromTruck = dxTruck * fx + dzTruck * fz
+
+      let bestCand: LightCandidate | null = null
+
+      for (let i = 1; i < line.length; i++) {
+        const a = line[i - 1]
+        const b = line[i]
+        const segLen = along[i] - along[i - 1]
+        if (segLen <= 1e-6) continue
+
+        const ux = (b[0] - a[0]) / segLen
+        const uz = (b[1] - a[1]) / segLen
+        const dot = ux * sx + uz * sz
+        const absDot = Math.abs(dot)
+        if (absDot < LIGHT_ALIGN_MIN) continue
+
+        const forwardAligned = dot >= LIGHT_ALIGN_MIN
+        const proj = (s.x - a[0]) * ux + (s.z - a[1]) * uz
+        const minProj = i === 1 ? -STOP_LINE_BEHIND : 0
+
+        let overshoot = 0
+        if (proj < minProj) {
+          overshoot = minProj - proj
+        } else if (proj > segLen) {
+          overshoot = proj - segLen
+        }
+
+        let maxOvershoot = ROUTE_VERTEX_OVERSHOOT
+        let isFarSideTurnExt = false
+        if (proj > segLen && forwardAligned && routeTurnsPastVertex(line, along, along[i], ux, uz)) {
+          maxOvershoot = LIGHT_TURN_FAR_SIDE_OVERSHOOT
+          isFarSideTurnExt = true
+        }
+        if (overshoot > maxOvershoot) continue
+
+        const clamped = Math.max(minProj, Math.min(segLen, proj))
+        const lateral = isFarSideTurnExt
+          ? Math.abs((s.x - a[0]) * -uz + (s.z - a[1]) * ux)
+          : Math.hypot(s.x - (a[0] + ux * clamped), s.z - (a[1] + uz * clamped))
+        if (lateral > LIGHT_MAX_LATERAL) continue
+
+        const routeDist = along[i - 1] + clamped
+        if (routeDist < -STOP_LINE_BEHIND || routeDist > ROUTE_MAX_FORWARD) continue
+        if (routeDist < 25 && forwardFromTruck < -STOP_LINE_BEHIND) continue
+
+        const wantLeft = isLeftTurnAhead(line, along, routeDist, ux, uz)
+        const cand: LightCandidate = {
+          semaphore: s,
+          distance: routeDist,
+          lateral,
+          align: absDot,
+          forwardAligned,
+          wantLeft,
+        }
+
+        if (
+          !bestCand ||
+          (cand.forwardAligned && !bestCand.forwardAligned) ||
+          (cand.forwardAligned === bestCand.forwardAligned &&
+            (cand.lateral < bestCand.lateral - 1.5 ||
+              (Math.abs(cand.lateral - bestCand.lateral) <= 1.5 && cand.distance < bestCand.distance)))
+        ) {
+          bestCand = cand
+        }
+      }
+
+      if (bestCand) {
+        candidates.push(bestCand)
+      }
+    }
+
+    return selectBestLightCandidate(candidates)
+  }
+
+  const wantLeft = Boolean(telemetry.leftBlinker && !telemetry.rightBlinker)
+
+  for (const s of semaphores) {
+    if (s.state > 3) continue
+    if (!Number.isFinite(s.x) || !Number.isFinite(s.z) || !Number.isFinite(s.heading)) continue
+    if (Number.isFinite(telemetry.y) && Number.isFinite(s.y) && Math.abs(s.y - telemetry.y) > MAX_ELEVATION_DIFF) {
+      continue
+    }
+
+    const dx = s.x - tx
+    const dz = s.z - tz
+    const forward = dx * fx + dz * fz
+    if (forward < -STOP_LINE_BEHIND || forward > FREE_MAX_FORWARD) continue
+
+    const lateral = Math.abs(dx * -fz + dz * fx)
+    const maxLateral = Math.min(
+      LIGHT_MAX_LATERAL,
+      Math.max(FREE_MIN_LATERAL, Math.max(0, forward) * LIGHT_FREE_CONE_SLOPE),
+    )
+    if (lateral > maxLateral) continue
+
+    const [sx, sz] = headingForward(s.heading)
+    const dot = fx * sx + fz * sz
+    const absDot = Math.abs(dot)
+    if (absDot < LIGHT_ALIGN_MIN) continue
+
+    candidates.push({
+      semaphore: s,
+      distance: forward,
+      lateral,
+      align: absDot,
+      forwardAligned: dot >= LIGHT_ALIGN_MIN,
+      wantLeft,
+    })
+  }
+
+  return selectBestLightCandidate(candidates)
 }

@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-use westplay_shared::{SEMAPHORES_MAX, Semaphore, SemaphoresBlock};
+use westplay_shared::{SEMAPHORE_KIND_LEFT_TURN, SEMAPHORE_KIND_STANDARD, SEMAPHORES_MAX, Semaphore, SemaphoresBlock};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
 use crate::navigation::Image;
@@ -96,6 +96,98 @@ fn is_valid_ptr(ptr: usize) -> bool {
     ptr >= 0x10000 && ptr < 0x0000_7FFF_FFFF_0000 && (ptr % 8 == 0)
 }
 
+#[inline]
+fn is_valid_byte_ptr(ptr: usize) -> bool {
+    ptr >= 0x10000 && ptr < 0x0000_7FFF_FFFF_0000
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModelClass {
+    Ignore,
+    Standard,
+    LeftTurn,
+}
+
+/// Classifies a `tr_semaphore_model_u::model_desc` path (already lowercased ASCII).
+fn classify_model_desc(desc_lower: &str) -> ModelClass {
+    const IGNORE_PATTERNS: &[&str] = &[
+        "/mover/train/",
+        "/sign/train/",
+        "/level_crossing/",
+        "/barrier/",
+        "/tollgate/",
+        "/gates/",
+        "gate_bar",
+        "gate_slide",
+        "gate_rotate",
+        "drawbridge",
+        "swingbridge",
+        "toll_semaphore",
+        "toll_gate",
+        "border_gate",
+        "bridge_anim",
+    ];
+    if IGNORE_PATTERNS.iter().any(|p| desc_lower.contains(p)) {
+        return ModelClass::Ignore;
+    }
+
+    // Protected left-turn signals in ATS (explicitly avoids ETS2 left-mounted regular poles like `city_left_*`).
+    const LEFT_TURN_PATTERNS: &[&str] =
+        &["us_left_turn", "us_left_single", "us_left_light", "us_cross_triple_turn", "us_cross_left_column"];
+    if LEFT_TURN_PATTERNS.iter().any(|p| desc_lower.contains(p)) {
+        return ModelClass::LeftTurn;
+    }
+
+    ModelClass::Standard
+}
+
+/// Reads `[actor + 0xc0] -> +0x38` (`tr_semaphore_model_u::model_desc`, a `prism::string_t` holding a C string
+/// pointer) and classifies the semaphore model without heap allocations.
+unsafe fn classify_actor_model(actor: *mut u8) -> ModelClass {
+    let model_ptr = unsafe { (actor.add(0xc0) as *const usize).read_unaligned() };
+    if !is_valid_ptr(model_ptr) {
+        return ModelClass::Standard;
+    }
+    let str_ptr = unsafe { ((model_ptr as *const u8).add(0x38) as *const usize).read_unaligned() };
+    if !is_valid_byte_ptr(str_ptr) {
+        return ModelClass::Standard;
+    }
+    let bytes = str_ptr as *const u8;
+    let mut buf = [0u8; 160];
+    let mut len = 0usize;
+    while len < buf.len() {
+        let b = unsafe { *bytes.add(len) };
+        if b == 0 {
+            break;
+        }
+        if !b.is_ascii() {
+            return ModelClass::Standard;
+        }
+        buf[len] = b.to_ascii_lowercase();
+        len += 1;
+    }
+    if len == 0 {
+        return ModelClass::Standard;
+    }
+    match std::str::from_utf8(&buf[..len]) {
+        Ok(desc) => classify_model_desc(desc),
+        Err(_) => ModelClass::Standard,
+    }
+}
+
+/// Converts a Prism3D orientation quaternion `(w, x, y, z)` to the game's heading in turns `0..1`
+/// (`0` = north `-z`, turning west `-x`, matching `telemetry.heading` and `truckersmp::heading_of`).
+fn heading_from_quat(rw: f32, rx: f32, ry: f32, rz: f32) -> f32 {
+    if rw.is_finite() && rx.is_finite() && ry.is_finite() && rz.is_finite() {
+        let siny_cosp = 2.0 * (rw * ry + rx * rz);
+        let cosy_cosp = 1.0 - 2.0 * (rx * rx + ry * ry);
+        let yaw = siny_cosp.atan2(cosy_cosp);
+        (yaw / std::f32::consts::TAU).rem_euclid(1.0)
+    } else {
+        0.0
+    }
+}
+
 /// Reads the actor fields directly from game memory.
 ///
 /// # Safety
@@ -110,6 +202,19 @@ unsafe fn record_actor(actor: *mut u8, frame: u64) {
     if state > 4 {
         return;
     }
+
+    // Only intersection traffic lights have a live controller at +0x100; standalone actors without a controller
+    // are animated gates / barriers (`gate_bar`, toll barriers, etc.).
+    let ctrl_ptr = unsafe { (actor.add(0x100) as *const usize).read_unaligned() };
+    if !is_valid_ptr(ctrl_ptr) {
+        return;
+    }
+
+    let kind = match unsafe { classify_actor_model(actor) } {
+        ModelClass::Ignore => return,
+        ModelClass::Standard => SEMAPHORE_KIND_STANDARD,
+        ModelClass::LeftTurn => SEMAPHORE_KIND_LEFT_TURN,
+    };
 
     // Read position coordinates and sector indices
     let (x_offset, y_offset, z_offset, sector_x, sector_z) = unsafe {
@@ -139,37 +244,24 @@ unsafe fn record_actor(actor: *mut u8, frame: u64) {
         (rw, rx, ry, rz)
     };
 
-    // Calculate duration and countdown
+    // Read remaining seconds and phase total duration from the intersection controller.
+    // Verified from Prism3D controller update (`phase_table = [8, 1, 2, 4]`):
+    //   +0x80 = phase 8 (Green), +0x88 = phase 1 (Yellow), +0x90 = phase 2 (Red), +0x98 = phase 4 (Red+Amber).
     let (duration, countdown) = unsafe {
-        let ctrl_ptr = (actor.add(0x100) as *const usize).read_unaligned();
-        if is_valid_ptr(ctrl_ptr) {
-            let ctrl = ctrl_ptr as *const u8;
-            // Intersection traffic light with controller
-            // In SCS Prism3D, the controller directly maintains current phase remaining seconds as f32 at +0xb8
-            let cd_raw = (ctrl.add(0xb8) as *const f32).read_unaligned();
-            let cd = if cd_raw.is_finite() && cd_raw >= 0.0 && cd_raw <= 600.0 { cd_raw } else { 0.0 };
+        let ctrl = ctrl_ptr as *const u8;
+        let cd_raw = (ctrl.add(0xb8) as *const f32).read_unaligned();
+        let cd = if cd_raw.is_finite() && (0.0..=600.0).contains(&cd_raw) { cd_raw } else { 0.0 };
 
-            // Read cycle durations from +0x80, +0x88, +0x90, +0x98 (microseconds as u64)
-            let phase = (ctrl.add(0x70) as *const u32).read_unaligned();
-            let dur = match phase {
-                1 => ((ctrl.add(0x80) as *const u64).read_unaligned() as f32) / 1_000_000.0,
-                2 => ((ctrl.add(0x88) as *const u64).read_unaligned() as f32) / 1_000_000.0,
-                4 => ((ctrl.add(0x90) as *const u64).read_unaligned() as f32) / 1_000_000.0,
-                8 => ((ctrl.add(0x98) as *const u64).read_unaligned() as f32) / 1_000_000.0,
-                _ => cd,
-            };
-            let dur = if dur.is_finite() && dur > 0.0 && dur <= 600.0 { dur } else { cd };
-            (dur, cd)
-        } else {
-            // Standalone semaphore (duration at +0x118, elapsed at +0x13c)
-            let dur = (actor.add(0x118) as *const f32).read_unaligned();
-            let el = (actor.add(0x13c) as *const f32).read_unaligned();
-            if dur.is_finite() && el.is_finite() && dur > 0.0 && dur <= 600.0 {
-                (dur, (dur - el).max(0.0))
-            } else {
-                (0.0, 0.0)
-            }
-        }
+        let phase = (ctrl.add(0x70) as *const u32).read_unaligned();
+        let dur = match phase {
+            8 => ((ctrl.add(0x80) as *const u64).read_unaligned() as f32) / 1_000_000.0,
+            1 => ((ctrl.add(0x88) as *const u64).read_unaligned() as f32) / 1_000_000.0,
+            2 => ((ctrl.add(0x90) as *const u64).read_unaligned() as f32) / 1_000_000.0,
+            4 => ((ctrl.add(0x98) as *const u64).read_unaligned() as f32) / 1_000_000.0,
+            _ => cd,
+        };
+        let dur = if dur.is_finite() && dur > 0.0 && dur <= 600.0 { dur } else { cd };
+        (dur, cd)
     };
 
     // Dynamic actor sectors in Prism3D use 512.0m grid tiles
@@ -178,17 +270,9 @@ unsafe fn record_actor(actor: *mut u8, frame: u64) {
     let world_z = sector_z as f64 * SECTOR_TILE_SIZE + z_offset as f64;
     let world_y = y_offset as f64;
 
-    let heading = if rw.is_finite() && rx.is_finite() && ry.is_finite() && rz.is_finite() {
-        let siny_cosp = 2.0 * (rw * ry + rx * rz);
-        let cosy_cosp = 1.0 - 2.0 * (ry * ry + rz * rz);
-        let yaw = siny_cosp.atan2(cosy_cosp);
-        // Turns 0..1 (north 0, clockwise)
-        (yaw / (2.0 * std::f32::consts::PI)).rem_euclid(1.0)
-    } else {
-        0.0
-    };
+    let heading = heading_from_quat(rw, rx, ry, rz);
 
-    let sem = Semaphore { x: world_x, y: world_y, z: world_z, heading, state, countdown, duration };
+    let sem = Semaphore { x: world_x, y: world_y, z: world_z, heading, state, kind, countdown, duration };
 
     let is_new = {
         let mut tracked = TRACKED.lock().unwrap_or_else(|e| e.into_inner());
@@ -198,7 +282,7 @@ unsafe fn record_actor(actor: *mut u8, frame: u64) {
     };
     if is_new && state <= 3 {
         log!(
-            "semaphores: tracked active actor {actor:p} state={state} dur={duration:.1} cd={countdown:.1} pos=({world_x:.0}, {world_z:.0})"
+            "semaphores: tracked active actor {actor:p} state={state} kind={kind} dur={duration:.1} cd={countdown:.1} hdg={heading:.2} pos=({world_x:.0}, {world_z:.0})"
         );
     }
 }
@@ -285,4 +369,41 @@ pub unsafe fn install() -> Result<(), String> {
     }
     log!("semaphores: hooked traffic_semaphore_update at {target:#x}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ModelClass, classify_model_desc, heading_from_quat};
+
+    #[test]
+    fn classifies_ats_left_turn_and_standard_and_barrier_models() {
+        assert_eq!(classify_model_desc("/model/sign/traffic_light/us_left_turn.pmd"), ModelClass::LeftTurn);
+        assert_eq!(classify_model_desc("/model/sign/traffic_light/us_left_turn_short.pmd"), ModelClass::LeftTurn);
+        assert_eq!(classify_model_desc("/model/sign/traffic_light/us_left_single_only.pmd"), ModelClass::LeftTurn);
+        assert_eq!(classify_model_desc("/model/sign/traffic_light/us_left_light.pmd"), ModelClass::LeftTurn);
+        assert_eq!(classify_model_desc("/model/sign/traffic_light/us_cross_triple_turn.pmd"), ModelClass::LeftTurn);
+        assert_eq!(classify_model_desc("/model/sign/traffic_light/us_cross_left_column.pmd"), ModelClass::LeftTurn);
+
+        // Standard ATS and ETS2 poles (including ETS2 left-mounted regular poles like city_left / duo_left)
+        assert_eq!(classify_model_desc("/model/sign/traffic_light/us_cross_double_short.pmd"), ModelClass::Standard);
+        assert_eq!(classify_model_desc("/model/traffic_light/city_left_lv.pmd"), ModelClass::Standard);
+        assert_eq!(classify_model_desc("/model/traffic_light/duo_left_fi.pmd"), ModelClass::Standard);
+
+        // Non-intersection barriers, railroad crossings, toll gates, drawbridges
+        assert_eq!(classify_model_desc("/model/mover/train/rr_level1_left_2lines.pmd"), ModelClass::Ignore);
+        assert_eq!(classify_model_desc("/asset/props/road/gate_bar_01_mov.pmd"), ModelClass::Ignore);
+        assert_eq!(classify_model_desc("/prefab/level_crossing/level_left_anim_de.pmd"), ModelClass::Ignore);
+        assert_eq!(classify_model_desc("/model2/barrier/animated/toll_gate_fr.pmd"), ModelClass::Ignore);
+        assert_eq!(classify_model_desc("/prefab2/bridge/drawbridge_zijkanaalbrug_02_lux.pmd"), ModelClass::Ignore);
+    }
+
+    #[test]
+    fn converts_y_axis_quaternions_to_prism_heading_turns() {
+        for turns in [0.0f32, 0.25, 0.5, 0.75, 0.125, 0.875] {
+            let half = turns * std::f32::consts::PI;
+            let h = heading_from_quat(half.cos(), 0.0, half.sin(), 0.0);
+            let diff = ((h - turns + 0.5).rem_euclid(1.0) - 0.5).abs();
+            assert!(diff < 1e-5, "turns={turns}, got={h}");
+        }
+    }
 }
