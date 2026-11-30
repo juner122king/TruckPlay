@@ -68,7 +68,7 @@ pub struct Discovered {
 impl Discovered {
     /// Deterministic text summary stored in [`MANIFEST`] so `game_screens_current` detects DLC additions or updates.
     pub fn manifest(&self) -> String {
-        let mut out = String::from("v1\n");
+        let mut out = String::from("v2\n");
         for layout in &self.layouts {
             out.push_str(&format!(
                 "{}|{}|{}|{:.3}|{}|{}|{}\n",
@@ -472,26 +472,34 @@ fn extract_dashboard_geometry(game: &GameFiles, interior: &InteriorRef) -> Optio
         if !(1.2..=4.0).contains(&aspect) {
             continue;
         }
-        let left = min_u.clamp(0.0, 0.45);
-        let right = max_u.clamp(0.55, 1.0);
-        // PMG texture V runs upward from bottom; top fraction is (1 - max_v) or min_v depending on export.
-        // Keep full frame when UV spans >= 98%, otherwise crop to the exact sub-rect.
-        let (top, bottom) = if (max_v - min_v) >= 0.98 {
-            (0.0, 1.0)
-        } else {
-            (min_v.clamp(0.0, 0.45), max_v.clamp(0.55, 1.0))
-        };
-        let shown = ShownPart {
-            left: if right - left >= 0.98 { 0.0 } else { left },
-            right: if right - left >= 0.98 { 1.0 } else { right },
-            top,
-            bottom,
-        };
+        let shown = shown_part_from_uv_bounds(min_u, max_u, min_v, max_v);
         if best.is_none_or(|(best_area, _, _)| area > best_area) {
             best = Some((area, shown, aspect));
         }
     }
     best.map(|(_, shown, aspect)| (shown, aspect))
+}
+
+/// Converts raw mesh UV bounds into a normalized [`ShownPart`] inside `0.0..=1.0`.
+///
+/// SCS `dif.lum` dashboard materials encode the illumination/backlight channel in the integer UDIM tile offset of the
+/// mesh's UVs (e.g. `u=[3.0..4.0], v=[4.0..5.0]` or `v=[3.0..4.0]`), while the GPU samples `dashboard.tobj` with
+/// wrapped fractional coordinates. Stripping the integer tile offset before checking span/bounds prevents full-screen
+/// displays from being misclassified as a right-half sub-rect (`left=0.45`).
+fn shown_part_from_uv_bounds(min_u: f64, max_u: f64, min_v: f64, max_v: f64) -> ShownPart {
+    let normalize_axis = |min_val: f64, max_val: f64| -> (f64, f64) {
+        let span = max_val - min_val;
+        if !span.is_finite() || span <= 0.05 || span >= 0.98 {
+            return (0.0, 1.0);
+        }
+        let tile = ((min_val + max_val) * 0.5).floor();
+        let lo = (min_val - tile).clamp(0.0, 0.45);
+        let hi = (max_val - tile).clamp(0.55, 1.0);
+        if hi - lo >= 0.98 { (0.0, 1.0) } else { (lo, hi) }
+    };
+    let (left, right) = normalize_axis(min_u, max_u);
+    let (top, bottom) = normalize_axis(min_v, max_v);
+    ShownPart { left, right, top, bottom }
 }
 
 #[cfg(test)]
@@ -607,5 +615,22 @@ mod tests {
             assert!(patched.contains(&format!("ui::text : _nameless.westplay.cpage{p} {{")));
             assert!(patched.contains(&format!("/material/ui/westplay/cluster_page_{p}.mat")));
         }
+    }
+
+    #[test]
+    fn normalizes_udim_tiled_dashboard_uvs_to_full_frame_and_preserves_real_crops() {
+        let full = ShownPart { left: 0.0, right: 1.0, top: 0.0, bottom: 1.0 };
+        // Standard DAF/Iveco/Cascadia UDIM tile (3, 4).
+        assert_eq!(shown_part_from_uv_bounds(3.0, 4.0, 4.0, 5.0), full);
+        // Scania Smart Dash UDIM tile (3, 3) with ~0.8% bezel margin.
+        assert_eq!(shown_part_from_uv_bounds(3.0085, 3.9920, 3.0069, 3.9918), full);
+        // Multi-tile span (e.g. Western Star 57X).
+        assert_eq!(shown_part_from_uv_bounds(3.0, 4.7482, 4.0, 5.0), full);
+        // Genuine partial crop inside UDIM tile (3, 4) strips tile offset cleanly.
+        let cropped = shown_part_from_uv_bounds(3.05, 3.95, 4.12, 4.74);
+        assert!((cropped.left - 0.05).abs() < 1e-6);
+        assert!((cropped.right - 0.95).abs() < 1e-6);
+        assert!((cropped.top - 0.12).abs() < 1e-6);
+        assert!((cropped.bottom - 0.74).abs() < 1e-6);
     }
 }
