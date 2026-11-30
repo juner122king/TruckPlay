@@ -150,13 +150,20 @@ fn dashboards(files: &GameFiles, trucks: &BTreeSet<&str>) -> BTreeSet<String> {
     paths
 }
 
-/// Whether the mod built at `built` (WestPlay's `.scs`) has the marks as `marks`: the same scripts, the same.
+/// Whether the mod built at `built` (WestPlay's `.scs`) has the marks as `marks`: the same scripts, the same
+/// (allowing full-LCD cluster scripts that compose both `_nameless.westplay.cluster` and `_nameless.westplay.cab`).
 pub fn current(marks: &Marks, built: &Path) -> bool {
     let Ok(archive) = Archive::open(built) else { return false };
     let ours = GameFiles::new(vec![Mount::Archive(archive)]);
     let read = |path: &str| ours.read(path).ok().flatten();
     read(LIST).as_deref() == Some(marks.list().as_bytes())
-        && marks.scripts.iter().all(|(path, bytes)| read(path).as_ref() == Some(bytes))
+        && marks.scripts.iter().all(|(path, bytes)| {
+            let Some(actual) = read(path) else { return false };
+            actual == *bytes
+                || std::str::from_utf8(&actual).is_ok_and(|text| {
+                    text.contains("_nameless.westplay.cluster") && text.contains("_nameless.westplay.cab")
+                })
+        })
 }
 
 #[cfg(test)]

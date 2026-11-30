@@ -38,6 +38,8 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub window: WindowSettings,
     #[serde(deserialize_with = "lenient")]
+    pub cluster: ClusterSettings,
+    #[serde(deserialize_with = "lenient")]
     pub mobile_web_ui: bool,
     /// The language WestPlay speaks, in the cab and the companion (the companion's Setup page): one of the
     /// game's, by its code (`tr_tr`), or `None`: the game's own (owner 2026-11-03).
@@ -53,6 +55,236 @@ pub struct WindowSettings {
     pub start_minimized: bool,
     #[serde(deserialize_with = "lenient")]
     pub keep_in_tray: bool,
+}
+
+/// One of the 9 digital instrument cluster designs (cycled via the in-game Dashboard Display Mode key).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClusterDesign {
+    #[default]
+    Dials,
+    Bars,
+    Music,
+    Map,
+    MapDials,
+    Service,
+    Trip,
+    Job,
+    Assist,
+}
+
+impl ClusterDesign {
+    pub const ALL: [Self; 9] = [
+        Self::Dials,
+        Self::Bars,
+        Self::Music,
+        Self::Map,
+        Self::MapDials,
+        Self::Service,
+        Self::Trip,
+        Self::Job,
+        Self::Assist,
+    ];
+}
+
+/// Digital cluster background / wallpaper theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClusterBackground {
+    None,
+    #[default]
+    Glow,
+    Aurora,
+    Sunset,
+    Ocean,
+    Forest,
+    Midnight,
+    Ember,
+    Carbon,
+    Mesh,
+    Grid,
+    Horizon,
+}
+
+/// Center column widget shown in the Round Dials layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClusterCenter {
+    Speed,
+    Gear,
+    #[default]
+    Navigation,
+    Map,
+    Trip,
+    Job,
+    Music,
+}
+
+/// Visual rendering style for the circular speedometer & tachometer gauges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClusterGaugeStyle {
+    #[default]
+    Sport,
+    Classic,
+    Minimal,
+    Flat,
+    Arc,
+    Ring,
+}
+
+/// Bottom telemetry bar layout density.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClusterBarStyle {
+    #[default]
+    Full,
+    Minimal,
+}
+
+/// Whether the digital cluster draws turn-signal arrows (Auto hides them on trucks with physical blinker LEDs).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClusterIndicatorsMode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+/// Digital Instrument Cluster (CabPlay Ultra-style) configuration, persisted in `settings.json` and edited live from
+/// the in-cabin Cluster app or the Companion window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ClusterSettings {
+    #[serde(deserialize_with = "lenient_true")]
+    pub enabled: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub active_design: ClusterDesign,
+    #[serde(deserialize_with = "lenient_designs")]
+    pub enabled_designs: Vec<ClusterDesign>,
+    #[serde(deserialize_with = "lenient")]
+    pub background: ClusterBackground,
+    #[serde(deserialize_with = "lenient_accent")]
+    pub accent_color: String,
+    #[serde(deserialize_with = "lenient")]
+    pub center_content: ClusterCenter,
+    #[serde(deserialize_with = "lenient")]
+    pub gauge_style: ClusterGaugeStyle,
+    #[serde(deserialize_with = "lenient")]
+    pub bar_style: ClusterBarStyle,
+    #[serde(deserialize_with = "lenient")]
+    pub indicators_mode: ClusterIndicatorsMode,
+    #[serde(deserialize_with = "lenient_true")]
+    pub show_startup: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    pub show_speed_limit: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    pub show_warnings: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    pub show_notifications: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    pub show_gear: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    pub show_assist_buildings: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    pub show_assist_traffic_lights: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    pub night_dimming: bool,
+}
+
+const DEFAULT_CLUSTER_ACCENT: &str = "#38BDF8";
+
+impl Default for ClusterSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            active_design: ClusterDesign::Dials,
+            enabled_designs: ClusterDesign::ALL.to_vec(),
+            background: ClusterBackground::Glow,
+            accent_color: DEFAULT_CLUSTER_ACCENT.to_owned(),
+            center_content: ClusterCenter::Navigation,
+            gauge_style: ClusterGaugeStyle::Sport,
+            bar_style: ClusterBarStyle::Full,
+            indicators_mode: ClusterIndicatorsMode::Auto,
+            show_startup: true,
+            show_speed_limit: true,
+            show_warnings: true,
+            show_notifications: true,
+            show_gear: true,
+            show_assist_buildings: true,
+            show_assist_traffic_lights: true,
+            night_dimming: true,
+        }
+    }
+}
+
+impl ClusterSettings {
+    /// Returns the next design in `enabled_designs` (wrapping around), falling back to `ClusterDesign::ALL` if empty.
+    pub fn next_design(&self) -> ClusterDesign {
+        let list: &[ClusterDesign] =
+            if self.enabled_designs.is_empty() { &ClusterDesign::ALL } else { &self.enabled_designs };
+        match list.iter().position(|&d| d == self.active_design) {
+            Some(idx) => list[(idx + 1) % list.len()],
+            None => list[0],
+        }
+    }
+
+    /// Normalizes invalid accent colors or empty design cycle lists before persisting.
+    pub fn normalized(mut self) -> Self {
+        if !is_hex_color(&self.accent_color) {
+            self.accent_color = DEFAULT_CLUSTER_ACCENT.to_owned();
+        }
+        let mut deduped = Vec::with_capacity(self.enabled_designs.len());
+        for d in self.enabled_designs {
+            if !deduped.contains(&d) {
+                deduped.push(d);
+            }
+        }
+        if deduped.is_empty() {
+            deduped = ClusterDesign::ALL.to_vec();
+        }
+        self.enabled_designs = deduped;
+        self
+    }
+}
+
+fn is_hex_color(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
+}
+
+fn lenient_true<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(bool::deserialize(value).unwrap_or(true))
+}
+
+fn lenient_accent<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(String::deserialize(value)
+        .ok()
+        .filter(|s| is_hex_color(s))
+        .unwrap_or_else(|| DEFAULT_CLUSTER_ACCENT.to_owned()))
+}
+
+fn lenient_designs<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<ClusterDesign>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(array) = value.as_array() else {
+        return Ok(ClusterDesign::ALL.to_vec());
+    };
+    let mut out = Vec::new();
+    for item in array {
+        if let Ok(design) = ClusterDesign::deserialize(item)
+            && !out.contains(&design)
+        {
+            out.push(design);
+        }
+    }
+    if out.is_empty() {
+        Ok(ClusterDesign::ALL.to_vec())
+    } else {
+        Ok(out)
+    }
 }
 
 /// One of the game's language codes, as its `config.cfg` writes them (`tr_tr`, `pt_br`): two letters, `_`, two.
@@ -614,6 +846,7 @@ mod tests {
             },
             map: MapSettings { buildings: false, roads: false, fast: true, maintenance: MapMaintenance::default() },
             window: WindowSettings { start_minimized: true, keep_in_tray: true },
+            cluster: ClusterSettings::default(),
             mobile_web_ui: true,
             language: LanguageCode::new("pt_br"),
         };
@@ -675,6 +908,24 @@ mod tests {
         let bad = parse(r#"{"window": {"startMinimized": "yes", "keepInTray": true}}"#).unwrap();
         assert!(!bad.window.start_minimized);
         assert!(bad.window.keep_in_tray);
+    }
+
+    #[test]
+    fn cluster_settings_default_enabled_and_cycle_cleanly() {
+        let defaults = parse("{}").unwrap().cluster;
+        assert!(defaults.enabled);
+        assert_eq!(defaults.active_design, ClusterDesign::Dials);
+        assert_eq!(defaults.enabled_designs.len(), 9);
+        assert_eq!(defaults.next_design(), ClusterDesign::Bars);
+
+        let custom = parse(
+            r#"{"cluster":{"enabled":true,"activeDesign":"map","enabledDesigns":["dials","map","assist","invalid"],"accentColor":"bad"}}"#,
+        )
+        .unwrap()
+        .cluster;
+        assert_eq!(custom.accent_color, "#38BDF8");
+        assert_eq!(custom.enabled_designs, vec![ClusterDesign::Dials, ClusterDesign::Map, ClusterDesign::Assist]);
+        assert_eq!(custom.next_design(), ClusterDesign::Assist);
     }
 
     #[test]

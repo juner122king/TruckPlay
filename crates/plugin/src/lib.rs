@@ -6,6 +6,7 @@
 
 mod bridge;
 mod camera;
+mod cluster;
 mod d3d;
 mod frame;
 mod game_action;
@@ -20,6 +21,7 @@ mod screens;
 mod scs;
 mod semaphores;
 mod telemetry;
+mod traffic;
 mod truckersmp;
 mod typing;
 
@@ -84,6 +86,7 @@ unsafe fn init(version: u32, params: *const TelemetryInitParamsV100) -> i32 {
 
         telemetry::register(params);
         camera::locate();
+        traffic::locate();
         // WestPlay's screen mod, before the game mounts the profile's mods.
         mod_mount::mount(&game_id);
 
@@ -149,6 +152,10 @@ unsafe fn shutdown() {
         bridge.plugin.parking_frame.store(0, std::sync::atomic::Ordering::Release);
         bridge.plugin.truck_supported.store(0, std::sync::atomic::Ordering::Release);
         bridge.plugin.screen_layout.store(0, std::sync::atomic::Ordering::Release);
+        bridge.plugin.cluster_layout.store(0, std::sync::atomic::Ordering::Release);
+        bridge.plugin.cluster_frame.store(0, std::sync::atomic::Ordering::Release);
+        bridge.plugin.cluster_supported.store(0, std::sync::atomic::Ordering::Release);
+        bridge.plugin.cluster_page.store(0, std::sync::atomic::Ordering::Release);
         bridge.plugin.pointer.active.store(0, std::sync::atomic::Ordering::Release);
     }
     // Give any render-thread call that is still inside a detour time to return before the DLL can be unloaded.

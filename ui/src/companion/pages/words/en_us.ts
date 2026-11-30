@@ -84,6 +84,16 @@ export const words: CompanionWords = {
       'The passengers’ speakers of this coach: {n}, all playing at once. On a weak processor, the game can stutter with them.',
     coachNoteAny:
       'In a coach, the passengers’ speakers all play at once. On a weak processor, the game can stutter with them.',
+    clusterTitle: 'Digital Instrument Cluster',
+    clusterEnable: 'Enable digital cluster',
+    clusterEnableDetail: 'Automatically replaces full-LCD vanilla clusters; analog interiors stay untouched.',
+    clusterStatus: 'Cluster status',
+    clusterLive: 'Live · {fps} fps',
+    clusterAnalog: 'Analog gauges (skipped)',
+    clusterStandby: 'Waiting for full-LCD vehicle',
+    clusterOff: 'Off',
+    clusterNote:
+      'Press your in-game Dashboard Display Mode key (default I or wheel button) to cycle all 9 views, or open the Cluster app on the cabin screen to customize themes and 3D Assist.',
     elevated: {
       title: 'The game is running as administrator',
       text: 'TruckPlay can’t see its route, guidance or weather then. Start the game normally, not as administrator.',

@@ -90,6 +90,16 @@ export interface CompanionWords {
     coachPassengersDetail: string
     coachNote: string
     coachNoteAny: string
+    /** Digital instrument cluster section on ScreenPage. */
+    clusterTitle: string
+    clusterEnable: string
+    clusterEnableDetail: string
+    clusterStatus: string
+    clusterLive: string
+    clusterAnalog: string
+    clusterStandby: string
+    clusterOff: string
+    clusterNote: string
     /** The game runs as administrator: WestPlay can't read its route, guidance or weather (owner 2026-10-28:
      * WestPlay doesn't reach into an elevated game; the player is told). */
     elevated: { title: string; text: string }

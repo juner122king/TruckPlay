@@ -11,6 +11,7 @@ mod brightness;
 pub mod browser;
 mod camera;
 mod capture;
+mod cluster;
 pub mod companion_window;
 mod cursor;
 pub mod customize;
@@ -123,6 +124,12 @@ pub struct Status {
     /// Which game is connected (`None`: none, or a plugin that doesn't say).
     pub game: Option<westplay_setup::game::Kind>,
     pub screen_drawing: bool,
+    /// Digital instrument cluster live status (reported to both Companion and in-cabin Cluster app).
+    pub cluster_drawing: bool,
+    pub cluster_fps: u64,
+    pub cluster_supported: Option<bool>,
+    pub cluster_active_design: settings::ClusterDesign,
+    pub cluster_vehicle: Option<String>,
     /// Whether the truck the player is in is one WestPlay shows in, as the plugin last saw (`None`: not known yet,
     /// or no game).
     pub truck_supported: Option<bool>,
@@ -371,6 +378,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     };
 
     let mut pipeline: Option<Pipeline> = None;
+    let mut cluster_host = cluster::ClusterHost::default();
     let mut generation_counter = 0u32;
     let mut last_check = Instant::now() - Duration::from_secs(10);
     let mut last_stats = Instant::now();
@@ -381,6 +389,12 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut last_nearby_post = Instant::now();
     let mut semaphores_sent: Option<u64> = None;
     let mut last_semaphores_post = Instant::now();
+    let mut traffic_sent: Option<u64> = None;
+    let mut last_traffic_post = Instant::now();
+    let mut cluster_media_message: Option<String> = None;
+    let mut cluster_nav_message: Option<String> = None;
+    let mut last_cluster_status_msg: Option<String> = None;
+    let mut cluster_cycle_presses = bridge.bridge().plugin.cluster_cycle_presses.load(Ordering::Acquire);
     let mut last_telemetry: Option<Telemetry> = None;
     let mut last_truck: Option<TruckInfo> = None;
     let mut last_job: Option<JobInfo> = None;
@@ -601,6 +615,39 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 cursor.set_light(light, Instant::now());
             }
         }
+        cluster_host.flush(&bridge);
+        if cluster_host.take_ready() {
+            cluster_host.post_json(&game_message(game_running));
+            cluster_host.post_json(&truckersmp_message(truckersmp, truckersmp_game));
+            cluster_host.post_json(&maps::map_message(map_shown.0.as_deref(), map_shown.1));
+            cluster_host.post_json(&settings_message(&config.settings.get(), effective_lite));
+            if let Some(msg) = cluster_host.profile_message().map(str::to_owned) {
+                cluster_host.post_json(&msg);
+            }
+            if let Some(msg) = &customize_message {
+                cluster_host.post_json(msg);
+            }
+            if let Some(t) = &last_telemetry {
+                cluster_host.post_json(&serde_json::json!({ "type": "telemetry", "data": t }).to_string());
+            }
+            if let Some(truck) = &last_truck {
+                cluster_host.post_json(&serde_json::json!({ "type": "truck", "data": truck }).to_string());
+            }
+            if let Some(job) = &last_job {
+                cluster_host.post_json(&serde_json::json!({ "type": "job", "data": job }).to_string());
+            }
+            for msg in player_messages
+                .iter()
+                .chain(&route_message)
+                .chain(&route_paths_message)
+                .chain(&route_next_message)
+                .chain(&weather_message)
+                .chain(&cluster_media_message)
+                .chain(&cluster_nav_message)
+            {
+                cluster_host.post_json(msg);
+            }
+        }
         // The page told whether the host draws the cursor (it draws its own where the host can't).
         let drawn = pipeline.as_ref().is_some_and(|pipeline| pipeline.capture.draws_cursor());
         if cursor_told != Some(drawn) {
@@ -726,7 +773,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     players_closing = true;
                     log!("the game closed: its web players are closed");
                 }
-                let _ = webview.post_json(&game_message(running));
+                let msg = game_message(running);
+                let _ = webview.post_json(&msg);
+                cluster_host.post_json(&msg);
             }
             let pid = bridge.bridge().plugin.pid.load(Ordering::Relaxed);
             if pid != elevated_pid {
@@ -751,7 +800,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 }
                 truckersmp = under_truckersmp;
                 truckersmp_game = game_kind;
-                let _ = webview.post_json(&truckersmp_message(truckersmp, truckersmp_game));
+                let msg = truckersmp_message(truckersmp, truckersmp_game);
+                let _ = webview.post_json(&msg);
+                cluster_host.post_json(&msg);
             }
             let wanted = game_adapter(&bridge);
             status.game_adapter = wanted.and_then(|luid| graphics::name_of(luid, &adapters));
@@ -824,6 +875,27 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     music_watch.game(kind);
                 }
                 status.screen_drawing = status.game_connected && screen_frame != 0 && screen_age < 120;
+                let cluster_frame = plugin.cluster_frame.load(Ordering::Relaxed);
+                let cluster_age = plugin.heartbeat.load(Ordering::Relaxed).saturating_sub(cluster_frame);
+                status.cluster_drawing =
+                    status.game_connected && cluster_host.is_running() && cluster_frame != 0 && cluster_age < 120;
+                status.cluster_fps = cluster_host.sample_fps();
+                status.cluster_supported = match plugin.cluster_supported.load(Ordering::Relaxed) {
+                    _ if !status.game_connected => None,
+                    westplay_shared::cluster::CLUSTER_SUPPORTED => Some(true),
+                    westplay_shared::cluster::CLUSTER_UNSUPPORTED => Some(false),
+                    _ => None,
+                };
+                status.cluster_active_design = config.settings.get().cluster.active_design;
+                status.cluster_vehicle = last_truck.as_ref().and_then(|t| {
+                    let label = format!("{} {}", t.brand.as_str(), t.name.as_str()).trim().to_owned();
+                    (!label.is_empty()).then_some(label)
+                });
+                let cstatus = cluster_status_message(&status);
+                if last_cluster_status_msg.as_deref() != Some(cstatus.as_str()) {
+                    let _ = webview.post_json(&cstatus);
+                    last_cluster_status_msg = Some(cstatus);
+                }
                 status.truck_supported = match plugin.truck_supported.load(Ordering::Relaxed) {
                     _ if !status.game_connected => None,
                     westplay_shared::TRUCK_SUPPORTED => Some(true),
@@ -891,11 +963,34 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     if let Some(pipeline) = &pipeline {
                         pipeline.capture.set_max_fps(if effective_lite { capture::LITE_FPS } else { capture::MAX_FPS });
                     }
-                    let _ = webview.post_json(&settings_message(&config.settings.get(), effective_lite));
+                    cluster_host.set_max_fps(effective_lite);
+                    let settings_msg = settings_message(&config.settings.get(), effective_lite);
+                    let _ = webview.post_json(&settings_msg);
+                    cluster_host.post_json(&settings_msg);
                 }
                 (config.on_status)(&status);
                 last_frames = frames;
             }
+            // Manage the Digital Instrument Cluster lazy lifecycle (spawns only when enabled and on a full-LCD vehicle
+            // or in dev cluster preview mode; hibernates cleanly otherwise).
+            let cluster_enabled = config.settings.get().cluster.enabled;
+            host.cluster_enabled.store(u32::from(cluster_enabled), Ordering::Release);
+            cluster_host.ensure_layouts(status.game);
+            let cluster_supported_now = bridge.bridge().plugin.cluster_supported.load(Ordering::Acquire)
+                == westplay_shared::cluster::CLUSTER_SUPPORTED;
+            let want_cluster =
+                cluster_enabled && ((game_running && cluster_supported_now) || cluster_host.dev_window_wanted());
+            cluster_host.sync_lifecycle(
+                want_cluster,
+                &stage,
+                &webview,
+                &config.content,
+                &maps_dir,
+                &customize_dir,
+                pipeline.as_ref().map(|p| &p.gpu),
+                &bridge,
+                effective_lite,
+            );
         }
 
         let customize_version = config.customize_changed.load(Ordering::Acquire);
@@ -908,6 +1003,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         }
         while let Ok(message) = customize_listed.try_recv() {
             let _ = webview.post_json(&message);
+            cluster_host.post_json(&message);
             customize_message = Some(message);
         }
 
@@ -947,15 +1043,20 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             if let Some(pipeline) = &pipeline {
                 pipeline.capture.set_max_fps(if effective_lite { capture::LITE_FPS } else { capture::MAX_FPS });
             }
-            let interaction = config.settings.get().interaction;
+            cluster_host.set_max_fps(effective_lite);
+            let current_settings = config.settings.get();
+            host.cluster_enabled.store(u32::from(current_settings.cluster.enabled), Ordering::Release);
+            let interaction = current_settings.interaction;
             pointer.set_sensitivity(interaction.sensitivity.get());
             host.interaction_key.store(interaction.key.virtual_key(), Ordering::Release);
             let toggle = interaction.mode == settings::InteractionMode::Toggle;
             host.interaction_toggle.store(u32::from(toggle), Ordering::Release);
-            for (slot, value) in host.keybinds.iter().zip(config.settings.get().keybinds.bridge_values()) {
+            for (slot, value) in host.keybinds.iter().zip(current_settings.keybinds.bridge_values()) {
                 slot.store(value, Ordering::Release);
             }
-            let _ = webview.post_json(&settings_message(&config.settings.get(), effective_lite));
+            let msg = settings_message(&current_settings, effective_lite);
+            let _ = webview.post_json(&msg);
+            cluster_host.post_json(&msg);
         }
         if let Some(server) = &lan {
             let error = if !server.running() {
@@ -1033,6 +1134,22 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
 
+        // The in-game Dashboard Display Mode key (`I` / wheel button) cycles the active digital cluster view.
+        let cycle_total = plugin.cluster_cycle_presses.load(Ordering::Acquire);
+        let cycle_delta = cycle_total.wrapping_sub(cluster_cycle_presses);
+        cluster_cycle_presses = cycle_total;
+        if cycle_delta > 0 && cycle_delta <= MOST_KEYBIND_PRESSES {
+            let mut settings = config.settings.get();
+            if settings.cluster.enabled {
+                for _ in 0..cycle_delta {
+                    settings.cluster.active_design = settings.cluster.next_design();
+                }
+                status.cluster_active_design = settings.cluster.active_design;
+                config.settings.set(settings.clone());
+                (config.on_settings)(&settings);
+            }
+        }
+
         while let Ok(update) = route_watch.updates.try_recv() {
             // The ways through a route's junctions come later: only for the route still shown.
             if let RouteUpdate::Paths { id, .. } = &update
@@ -1063,6 +1180,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 }
             }
             let _ = webview.post_json(&message);
+            cluster_host.post_json(&message);
             // The player's stops along it, after the route itself (the page finds them in it).
             if route_message.as_deref() == Some(message.as_str()) {
                 let hidden = following.as_ref().map(|follow| follow.handover.handed()).unwrap_or_default();
@@ -1082,13 +1200,16 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         while let Ok(weather) = weather_watch.updates.try_recv() {
             let message = weather_message_for(weather);
             let _ = webview.post_json(&message);
+            cluster_host.post_json(&message);
             weather_message = Some(message);
         }
 
         while let Ok(update) = map_watch.updates.try_recv() {
             if map_shown != (update.folder.clone(), update.built) {
                 map_shown = (update.folder.clone(), update.built);
-                let _ = webview.post_json(&maps::map_message(map_shown.0.as_deref(), map_shown.1));
+                let map_msg = maps::map_message(map_shown.0.as_deref(), map_shown.1);
+                let _ = webview.post_json(&map_msg);
+                cluster_host.post_json(&map_msg);
                 (status.map_folder, status.map_built) = map_shown.clone();
                 (config.on_status)(&status);
             }
@@ -1102,9 +1223,11 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
 
         while let Ok(player) = player_watch.updates.try_recv() {
             player_keybinds = player.keybinds;
+            host.display_key_vk.store(player.display_key_vk, Ordering::Release);
             player_messages = player_messages_for(&player);
             for message in &player_messages {
                 let _ = webview.post_json(message);
+                cluster_host.post_json(message);
             }
         }
         while let Ok(found) = player_watch.speakers.try_recv() {
@@ -1222,6 +1345,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         let _ = webview.post_json(&message);
                     }
                     let _ = webview.post_json(&settings_message(&config.settings.get(), effective_lite));
+                    let _ = webview.post_json(&cluster_status_message(&status));
                     if let Some(message) = &customize_message {
                         let _ = webview.post_json(message);
                     }
@@ -1530,6 +1654,33 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     ) {
                         let _ = webview.post_json(&overtaken);
                     }
+                }
+                Some(PageMessage::ClusterSettings { settings: cluster_cfg }) => {
+                    let normalized = cluster_cfg.normalized();
+                    let mut settings = config.settings.get();
+                    if settings.cluster != normalized {
+                        settings.cluster = normalized;
+                        status.cluster_active_design = settings.cluster.active_design;
+                        config.settings.set(settings.clone());
+                        (config.on_settings)(&settings);
+                    }
+                }
+                Some(PageMessage::ClusterCycle) => {
+                    let mut settings = config.settings.get();
+                    settings.cluster.active_design = settings.cluster.next_design();
+                    status.cluster_active_design = settings.cluster.active_design;
+                    config.settings.set(settings.clone());
+                    (config.on_settings)(&settings);
+                }
+                Some(PageMessage::ClusterMedia { data }) => {
+                    let msg = serde_json::json!({ "type": "clusterMedia", "data": data }).to_string();
+                    cluster_host.post_json(&msg);
+                    cluster_media_message = Some(msg);
+                }
+                Some(PageMessage::ClusterNav { data }) => {
+                    let msg = serde_json::json!({ "type": "clusterNav", "data": data }).to_string();
+                    cluster_host.post_json(&msg);
+                    cluster_nav_message = Some(msg);
                 }
                 None => {}
             }
@@ -2542,7 +2693,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             let frame = nearby.as_ref().map(|nearby| nearby.frame).filter(|&frame| frame != 0);
             if frame != nearby_sent {
                 nearby_sent = frame;
-                let _ = webview.post_json(&nearby_message(nearby.as_ref().filter(|_| frame.is_some())));
+                let msg = nearby_message(nearby.as_ref().filter(|_| frame.is_some()));
+                let _ = webview.post_json(&msg);
+                cluster_host.post_json(&msg);
             }
         }
 
@@ -2554,7 +2707,20 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             let frame = semaphores.as_ref().map(|s| s.frame).filter(|&frame| frame != 0);
             if frame != semaphores_sent {
                 semaphores_sent = frame;
-                let _ = webview.post_json(&semaphores_message(semaphores.as_ref().filter(|_| frame.is_some())));
+                let msg = semaphores_message(semaphores.as_ref().filter(|_| frame.is_some()));
+                let _ = webview.post_json(&msg);
+                cluster_host.post_json(&msg);
+            }
+        }
+
+        // Single-player AI vehicles around the player (for the cluster's 3D Driver Assist), up to 30 Hz.
+        if cluster_host.is_running() && last_traffic_post.elapsed() >= NEARBY_POST_EVERY {
+            last_traffic_post = Instant::now();
+            let traffic = if game_running { bridge.bridge().plugin.traffic.read() } else { None };
+            let frame = traffic.as_ref().map(|t| t.frame).filter(|&f| f != 0);
+            if frame != traffic_sent {
+                traffic_sent = frame;
+                cluster_host.post_json(&traffic_message(traffic.as_ref().filter(|_| frame.is_some())));
             }
         }
 
@@ -2568,8 +2734,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 && last_telemetry != Some(telemetry)
             {
                 last_telemetry = Some(telemetry);
-                let message = serde_json::json!({ "type": "telemetry", "data": telemetry });
-                let _ = webview.post_json(&message.to_string());
+                let msg = serde_json::json!({ "type": "telemetry", "data": telemetry }).to_string();
+                let _ = webview.post_json(&msg);
+                cluster_host.post_json(&msg);
+                cluster_host.set_night_dimming(
+                    config.settings.get().cluster.night_dimming,
+                    telemetry.dashboard_backlight,
+                    telemetry.low_beam,
+                );
             }
             if let Some(truck) = plugin.truck.read()
                 && last_truck != Some(truck)
@@ -2600,21 +2772,28 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     log!("speakers: {id} ({plate}): no coach body on {} axles", truck.axles);
                 }
                 player_watch.truck(truck);
-                let message = serde_json::json!({ "type": "truck", "data": truck });
-                let _ = webview.post_json(&message.to_string());
+                let msg = serde_json::json!({ "type": "truck", "data": truck }).to_string();
+                let _ = webview.post_json(&msg);
+                cluster_host.post_json(&msg);
             }
             if let Some(job) = plugin.job.read()
                 && last_job != Some(job)
             {
                 last_job = Some(job);
-                let message = serde_json::json!({ "type": "job", "data": job });
-                let _ = webview.post_json(&message.to_string());
+                let msg = serde_json::json!({ "type": "job", "data": job }).to_string();
+                let _ = webview.post_json(&msg);
+                cluster_host.post_json(&msg);
             }
             if game_running {
                 while let Some(event) = plugin.gameplay_events.pop() {
-                    let message = serde_json::json!({ "type": "gameplayEvent", "data": event });
-                    let _ = webview.post_json(&message.to_string());
+                    let msg = serde_json::json!({ "type": "gameplayEvent", "data": event }).to_string();
+                    let _ = webview.post_json(&msg);
+                    cluster_host.post_json(&msg);
                 }
+            }
+            let cluster_slot = plugin.cluster_layout.load(Ordering::Acquire);
+            if cluster_host.is_running() {
+                cluster_host.apply_layout(cluster_slot, last_truck.as_ref().map_or("", |t| t.id.as_str()));
             }
             let layout = plugin.screen_layout.load(Ordering::Acquire);
             if last_layout != Some(layout) {
@@ -2631,6 +2810,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         std::thread::sleep(idle_sleep);
     }
 
+    cluster_host.hibernate(&bridge);
+    host.cluster_enabled.store(0, Ordering::Release);
     host.frame_generation.store(0, Ordering::Release);
     host.screen_enabled.store(0, Ordering::Release);
     host.pid.store(0, Ordering::Release);
@@ -2978,6 +3159,31 @@ fn semaphores_message(semaphores: Option<&westplay_shared::SemaphoresBlock>) -> 
             serde_json::json!({ "type": "semaphores", "data": data }).to_string()
         }
     }
+}
+
+/// `{"type":"traffic","vehicles":[…]}`: single-player AI vehicles around the player for 3D Driver Assist.
+fn traffic_message(traffic: Option<&westplay_shared::cluster::TrafficBlock>) -> String {
+    match traffic {
+        None => serde_json::json!({ "type": "traffic", "vehicles": [] }).to_string(),
+        Some(block) => serde_json::json!({
+            "type": "traffic",
+            "vehicles": block.vehicles(),
+        })
+        .to_string(),
+    }
+}
+
+/// `{"type":"clusterStatus", ...}`: live cluster diagnostics sent to the in-cabin Cluster app.
+fn cluster_status_message(status: &Status) -> String {
+    serde_json::json!({
+        "type": "clusterStatus",
+        "drawing": status.cluster_drawing,
+        "fps": status.cluster_fps,
+        "supported": status.cluster_supported,
+        "activeDesign": status.cluster_active_design,
+        "vehicle": status.cluster_vehicle,
+    })
+    .to_string()
 }
 
 /// `{"type":"nearby","server":…,"local":…,"players":[[id, x, z, heading], …]}`: TruckersMP's players around
@@ -3387,6 +3593,7 @@ fn settings_message(settings: &settings::Settings, lite: bool) -> String {
         "language": settings.language.as_ref().map(|code| code.as_str()),
         "performance": settings.graphics.performance,
         "lite": lite,
+        "cluster": settings.cluster,
     })
     .to_string()
 }
@@ -3598,6 +3805,20 @@ enum PageMessage {
         action: PageGameAction,
         #[serde(default, rename = "autoConfirm")]
         auto_confirm: Option<bool>,
+    },
+    /// Updated digital instrument cluster settings from the in-cabin Cluster app.
+    ClusterSettings {
+        settings: settings::ClusterSettings,
+    },
+    /// Manually advance to the next enabled cluster design from the in-cabin Cluster app.
+    ClusterCycle,
+    /// Unified Now Playing media snapshot forwarded from the cabin UI to the cluster Music & Dials views.
+    ClusterMedia {
+        data: serde_json::Value,
+    },
+    /// Active navigation maneuver / lane guidance / speed camera snapshot forwarded from the cabin UI.
+    ClusterNav {
+        data: serde_json::Value,
     },
 }
 

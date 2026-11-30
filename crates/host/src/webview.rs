@@ -131,7 +131,7 @@ pub enum Failure {
 /// The frame the thread's WebViews render onto, `width` x `height`: one compositor, and the visual that is
 /// captured, holding each WebView's visual.
 pub struct Stage {
-    _dispatcher: DispatcherQueueController,
+    _dispatcher: Option<DispatcherQueueController>,
     compositor: Compositor,
     /// The frame captured.
     root: ContainerVisual,
@@ -156,12 +156,33 @@ impl Stage {
             })?
         };
         let compositor = Compositor::new()?;
+        Self::from_compositor(Some(dispatcher), compositor, width, height)
+    }
+
+    /// Creates an additional independent offscreen capture stage sharing an existing [`Compositor`] on the same STA
+    /// thread (e.g. for the secondary digital instrument cluster WebView2 without creating a duplicate DispatcherQueue).
+    pub fn with_compositor(compositor: &Compositor, width: u32, height: u32) -> Result<Self, Error> {
+        Self::from_compositor(None, compositor.clone(), width, height)
+    }
+
+    fn from_compositor(
+        dispatcher: Option<DispatcherQueueController>,
+        compositor: Compositor,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, Error> {
         let root = compositor.CreateContainerVisual()?;
         root.SetSize(Vector2 { X: width as f32, Y: height as f32 })?;
         let page = compositor.CreateContainerVisual()?;
         page.SetSize(Vector2 { X: width as f32, Y: height as f32 })?;
         root.Children()?.InsertAtTop(&page)?;
-        Ok(Self { _dispatcher: dispatcher, compositor, root, page, page_size: Rc::new(Cell::new((width, height))) })
+        Ok(Self {
+            _dispatcher: dispatcher,
+            compositor,
+            root,
+            page,
+            page_size: Rc::new(Cell::new((width, height))),
+        })
     }
 
     /// The whole frame, for capture.

@@ -19,6 +19,12 @@ export interface HostStatus {
   /** Which game is connected (`null`: none). */
   game: GameKind | null
   screenDrawing: boolean
+  /** Digital instrument cluster live state reported by the host. */
+  clusterDrawing?: boolean
+  clusterFps?: number
+  clusterSupported?: boolean | null
+  clusterActiveDesign?: string
+  clusterVehicle?: string | null
   /** Whether the truck the player is in is one WestPlay shows in, as the plugin last saw (`null`: not known yet). */
   truckSupported: boolean | null
   /** The coach the player drives: how many speakers its passengers' set plays through (`null`: a truck, no game,

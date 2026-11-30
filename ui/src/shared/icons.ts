@@ -25,6 +25,7 @@ export type AppIconRole =
   | 'youtube'
   | 'player'
   | 'freight'
+  | 'cluster'
   | 'safari'
 
 /** Each role's files' name. */
@@ -47,6 +48,7 @@ const FILES: Record<AppIconRole, string> = {
   youtube: 'youtube',
   player: 'player',
   freight: 'freight',
+  cluster: 'cluster',
   safari: 'safari',
 }
 

@@ -21,7 +21,7 @@ use westplay_setup::{game, places};
 use westplay_shared::{BridgeMapping, GAME_ACTION_KEY_COUNT, TruckInfo};
 
 use crate::fitted::{self, SavedTruck};
-use crate::game_action::parse_controls_keybinds;
+use crate::game_action::{parse_controls_keybinds, parse_display_keybind};
 use crate::speakers::{self, Speaker};
 
 /// How often to look for a newer save.
@@ -35,6 +35,8 @@ pub struct Player {
     pub company: CompanySnapshot,
     /// Keyboard bindings parsed from `controls.sii` for Phone game actions (`0` = game default).
     pub keybinds: [u32; GAME_ACTION_KEY_COUNT],
+    /// Keyboard VK bound to `mix display` (Dashboard Display Mode) in `controls.sii` (`0` = game default `I`).
+    pub display_key_vk: u32,
     /// The player's profile plays on a map by HVT (Heavy Vehicles Turkey), which WestPlay doesn't allow.
     pub hvt_map: bool,
     /// The game's language (`tr_tr`…), from its config.
@@ -128,14 +130,17 @@ impl PlayerWatch {
                             saved = fitted::saved_trucks(&units);
                             mod_files = found.into_iter().filter_map(|m| m.files).collect();
                             let config = options.as_deref().and_then(|file| std::fs::read_to_string(file).ok());
-                            let keybinds = profile_controls(&path)
-                                .and_then(|file| std::fs::read_to_string(file).ok())
-                                .map(|text| parse_controls_keybinds(&text))
-                                .unwrap_or_default();
+                            let controls_text =
+                                profile_controls(&path).and_then(|file| std::fs::read_to_string(file).ok());
+                            let keybinds =
+                                controls_text.as_deref().map(parse_controls_keybinds).unwrap_or_default();
+                            let display_key_vk =
+                                controls_text.as_deref().map(parse_display_keybind).unwrap_or(0);
                             let player = Player {
                                 garages: save::garages(&units),
                                 company: save::company_snapshot(&units, profile_units.as_deref()),
                                 keybinds,
+                                display_key_vk,
                                 hvt_map,
                                 language: documents.as_deref().and_then(game_language),
                                 time_zones: config.as_deref().is_some_and(time_zones),

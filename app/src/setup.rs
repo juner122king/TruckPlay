@@ -24,7 +24,7 @@ use westplay_setup::game::{self, FoundBy, Game, Kind};
 use westplay_setup::plugin::{self, InstallError};
 use westplay_setup::record::Record;
 use westplay_setup::trucks::{self, Fit};
-use westplay_setup::{cab_mark, dlc, game_mod, pick, places, profiles, tablet};
+use westplay_setup::{cab_mark, cluster_mod, dlc, game_mod, pick, places, profiles, tablet};
 
 /// What setup did, and the games it set up, shared with the host (for the maps).
 pub struct SetupStore(Arc<Inner>);
@@ -488,6 +488,9 @@ fn look_at_game_mods(game: &Game, looked: &mut HashMap<PathBuf, ModsStamp>) {
         let made = made.and_then(|(bytes, built)| {
             let dir = ours.parent().ok_or("no folder")?;
             game_mod::install(&bytes, dir, game.kind).map_err(|error| error.to_string())?;
+            if let Err(error) = cluster_mod::write_layouts(&built.clusters, dir, game.kind) {
+                log!("setup: cluster layouts metadata not written: {error}");
+            }
             Ok(built)
         });
         let built = match made {
@@ -497,11 +500,12 @@ fn look_at_game_mods(game: &Game, looked: &mut HashMap<PathBuf, ModsStamp>) {
         };
         log!(
             "setup: WestPlay's mod made again: the tablet at {} places (was {}), {} of them the mods' trucks'; the \
-             cab's mark in {} dashboards",
+             cab's mark in {} dashboards; {} full-LCD digital clusters",
             wanted.len(),
             present.len(),
             wanted.iter().filter(|spot| mod_trucks.contains(spot)).count(),
-            built.cab_marks
+            built.cab_marks,
+            built.clusters.len()
         );
         for (script, why) in &marks.left {
             log!("setup: the cab's mark not in {script}: {why}");
@@ -578,8 +582,11 @@ fn install_mod(game: &Game) -> Result<(), String> {
         log!("setup: the 7\" Scania screen stays at the game's size: {why}");
     }
     let ours = places::westplay_documents().ok_or("noDocuments")?;
-    log!("setup: the mod: written into {}", ours.display());
+    log!("setup: the mod: written into {} ({} full-LCD digital clusters)", ours.display(), built.clusters.len());
     game_mod::install(&bytes, &ours, game.kind).map_err(|e| format!("Couldn't write the mod: {e}"))?;
+    if let Err(error) = cluster_mod::write_layouts(&built.clusters, &ours, game.kind) {
+        log!("setup: cluster layouts metadata not written: {error}");
+    }
     tablet::write_apart(&apart, &ours, game.kind).map_err(|e| format!("Couldn't write the mod: {e}"))?;
     if let Some(documents) = places::game_documents(game.kind) {
         log!("setup: the mod: WestPlay 1.2's old copy taken out of the game's mods and profiles");

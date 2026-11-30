@@ -762,6 +762,7 @@ export const strings: Strings = {
     youtube: 'YouTube',
     player: 'Player',
     freight: '货运',
+    cluster: '数字仪表',
     safari: 'Safari',
     podcasts: '播客',
     phone: '电话',

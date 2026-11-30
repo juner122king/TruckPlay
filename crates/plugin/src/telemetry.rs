@@ -86,6 +86,66 @@ static SNAPSHOT: Mutex<Telemetry> = Mutex::new(Telemetry {
     wear_trailer_body: 0.0,
     brake_air_pressure: 0.0,
     brake_air_pressure_warning: false,
+    brake_air_pressure_emergency: false,
+    brake_temperature: 0.0,
+    fuel_capacity: 0.0,
+    fuel_warning: false,
+    fuel_avg_consumption: 0.0,
+    adblue: 0.0,
+    adblue_capacity: 0.0,
+    adblue_warning: false,
+    oil_pressure: 0.0,
+    oil_pressure_warning: false,
+    oil_temperature: 0.0,
+    water_temperature: 0.0,
+    water_temperature_warning: false,
+    battery_voltage: 0.0,
+    battery_voltage_warning: false,
+    odometer: 0.0,
+    rpm_limit: 0.0,
+    forward_gears: 0,
+    shifter_type: 0,
+    retarder_level: 0,
+    retarder_steps: 0,
+    motor_brake: false,
+    effective_throttle: 0.0,
+    effective_brake: 0.0,
+    hazard_warning: false,
+    light_parking: false,
+    light_beacon: false,
+    light_brake: false,
+    wipers: false,
+    differential_lock: false,
+    lift_axle_indicator: false,
+    trailer_lift_axle_indicator: false,
+    trailer_connected: false,
+    trailer_x: 0.0,
+    trailer_z: 0.0,
+    trailer_heading: 0.0,
+    trailer_length: 0.0,
+});
+
+/// Static vehicle specs parsed from `truck` / `controls` / `trailer` configuration events and merged into every
+/// published `Telemetry` snapshot.
+#[derive(Clone, Copy, Default)]
+struct VehicleSpecs {
+    fuel_capacity: f32,
+    adblue_capacity: f32,
+    rpm_limit: f32,
+    forward_gears: u32,
+    retarder_steps: u32,
+    shifter_type: u8,
+    trailer_length: f32,
+}
+
+static VEHICLE_SPECS: Mutex<VehicleSpecs> = Mutex::new(VehicleSpecs {
+    fuel_capacity: 0.0,
+    adblue_capacity: 0.0,
+    rpm_limit: 0.0,
+    forward_gears: 0,
+    retarder_steps: 0,
+    shifter_type: 0,
+    trailer_length: 0.0,
 });
 
 /// Where the driver's head is by default in the truck's cab (the "truck" configuration's `head.position`).
@@ -135,6 +195,34 @@ enum Field {
     WearTrailerBody,
     BrakeAirPressure,
     BrakeAirPressureWarning,
+    BrakeAirPressureEmergency,
+    BrakeTemperature,
+    FuelWarning,
+    FuelAvgConsumption,
+    Adblue,
+    AdblueWarning,
+    OilPressure,
+    OilPressureWarning,
+    OilTemperature,
+    WaterTemperature,
+    WaterTemperatureWarning,
+    BatteryVoltage,
+    BatteryVoltageWarning,
+    Odometer,
+    RetarderLevel,
+    MotorBrake,
+    EffectiveThrottle,
+    EffectiveBrake,
+    HazardWarning,
+    LightParking,
+    LightBeacon,
+    LightBrake,
+    Wipers,
+    DifferentialLock,
+    LiftAxleIndicator,
+    TrailerLiftAxleIndicator,
+    TrailerConnected,
+    TrailerPlacement,
 }
 
 const CHANNELS: &[(&str, u32, Field)] = &[
@@ -174,6 +262,34 @@ const CHANNELS: &[(&str, u32, Field)] = &[
     ("trailer.wear.body", SCS_VALUE_TYPE_FLOAT, Field::WearTrailerBody),
     ("truck.brake.air.pressure", SCS_VALUE_TYPE_FLOAT, Field::BrakeAirPressure),
     ("truck.brake.air.pressure.warning", SCS_VALUE_TYPE_BOOL, Field::BrakeAirPressureWarning),
+    ("truck.brake.air.pressure.emergency", SCS_VALUE_TYPE_BOOL, Field::BrakeAirPressureEmergency),
+    ("truck.brake.temperature", SCS_VALUE_TYPE_FLOAT, Field::BrakeTemperature),
+    ("truck.fuel.warning", SCS_VALUE_TYPE_BOOL, Field::FuelWarning),
+    ("truck.fuel.consumption.average", SCS_VALUE_TYPE_FLOAT, Field::FuelAvgConsumption),
+    ("truck.adblue", SCS_VALUE_TYPE_FLOAT, Field::Adblue),
+    ("truck.adblue.warning", SCS_VALUE_TYPE_BOOL, Field::AdblueWarning),
+    ("truck.oil.pressure", SCS_VALUE_TYPE_FLOAT, Field::OilPressure),
+    ("truck.oil.pressure.warning", SCS_VALUE_TYPE_BOOL, Field::OilPressureWarning),
+    ("truck.oil.temperature", SCS_VALUE_TYPE_FLOAT, Field::OilTemperature),
+    ("truck.water.temperature", SCS_VALUE_TYPE_FLOAT, Field::WaterTemperature),
+    ("truck.water.temperature.warning", SCS_VALUE_TYPE_BOOL, Field::WaterTemperatureWarning),
+    ("truck.battery.voltage", SCS_VALUE_TYPE_FLOAT, Field::BatteryVoltage),
+    ("truck.battery.voltage.warning", SCS_VALUE_TYPE_BOOL, Field::BatteryVoltageWarning),
+    ("truck.odometer", SCS_VALUE_TYPE_FLOAT, Field::Odometer),
+    ("truck.brake.retarder", SCS_VALUE_TYPE_U32, Field::RetarderLevel),
+    ("truck.brake.motor", SCS_VALUE_TYPE_BOOL, Field::MotorBrake),
+    ("truck.effective.throttle", SCS_VALUE_TYPE_FLOAT, Field::EffectiveThrottle),
+    ("truck.effective.brake", SCS_VALUE_TYPE_FLOAT, Field::EffectiveBrake),
+    ("truck.hazard.warning", SCS_VALUE_TYPE_BOOL, Field::HazardWarning),
+    ("truck.light.parking", SCS_VALUE_TYPE_BOOL, Field::LightParking),
+    ("truck.light.beacon", SCS_VALUE_TYPE_BOOL, Field::LightBeacon),
+    ("truck.light.brake", SCS_VALUE_TYPE_BOOL, Field::LightBrake),
+    ("truck.wipers", SCS_VALUE_TYPE_BOOL, Field::Wipers),
+    ("truck.differential_lock", SCS_VALUE_TYPE_BOOL, Field::DifferentialLock),
+    ("truck.lift_axle.indicator", SCS_VALUE_TYPE_BOOL, Field::LiftAxleIndicator),
+    ("truck.trailer.lift_axle.indicator", SCS_VALUE_TYPE_BOOL, Field::TrailerLiftAxleIndicator),
+    ("trailer.connected", SCS_VALUE_TYPE_BOOL, Field::TrailerConnected),
+    ("trailer.world.placement", SCS_VALUE_TYPE_DPLACEMENT, Field::TrailerPlacement),
 ];
 
 /// Registers the telemetry channels and events. Called from `scs_telemetry_init`.
@@ -269,6 +385,7 @@ unsafe fn on_game_event(event: u32, info: *const c_void) {
                 if let Some(bridge) = bridge::get() {
                     let [x, y, z] = *HEAD_DEFAULT.lock().unwrap_or_else(|e| e.into_inner());
                     let [cabin_x, cabin_y, cabin_z] = *CABIN.lock().unwrap_or_else(|e| e.into_inner());
+                    let specs = *VEHICLE_SPECS.lock().unwrap_or_else(|e| e.into_inner());
                     let camera = crate::camera::position();
                     let [camera_x, camera_y, camera_z] = camera.unwrap_or_default();
                     let published = Telemetry {
@@ -282,6 +399,13 @@ unsafe fn on_game_event(event: u32, info: *const c_void) {
                         cabin_x,
                         cabin_y,
                         cabin_z,
+                        fuel_capacity: specs.fuel_capacity,
+                        adblue_capacity: specs.adblue_capacity,
+                        rpm_limit: specs.rpm_limit,
+                        forward_gears: specs.forward_gears,
+                        retarder_steps: specs.retarder_steps,
+                        shifter_type: specs.shifter_type,
+                        trailer_length: if snapshot.trailer_connected { specs.trailer_length } else { 0.0 },
                         ..*snapshot
                     };
                     bridge.plugin.telemetry.write(&published);
@@ -295,6 +419,8 @@ unsafe fn on_game_event(event: u32, info: *const c_void) {
                 crate::navigation::serve();
                 // Publish traffic light semaphores around the truck to the bridge.
                 crate::semaphores::publish(truck_x, truck_z);
+                // Publish nearby single-player AI vehicles for the digital cluster's 3D Driver Assist view.
+                crate::traffic::publish(truck_x, truck_z);
             }
             _ => {}
         }
@@ -314,6 +440,8 @@ unsafe fn on_configuration(configuration: &ConfigurationEvent) {
         }
         match CStr::from_ptr(configuration.id).to_bytes() {
             b"truck" => on_truck(configuration),
+            b"controls" => on_controls(configuration),
+            b"trailer" | b"trailer.0" => on_trailer(configuration),
             b"job" => on_job(configuration),
             _ => {}
         }
@@ -328,6 +456,11 @@ unsafe fn on_truck(configuration: &ConfigurationEvent) {
         let mut truck = TruckInfo::default();
         let mut head = [0.0; 3];
         let mut cabin = [0.0; 3];
+        let mut fuel_capacity = 0.0f32;
+        let mut adblue_capacity = 0.0f32;
+        let mut rpm_limit = 0.0f32;
+        let mut forward_gears = 0u32;
+        let mut retarder_steps = 0u32;
         // Each wheel's place along the vehicle (z, cm): the wheels of an axle share it (twin wheels too).
         let mut wheels_along: Vec<i32> = Vec::new();
         for attribute in configuration.attributes() {
@@ -344,6 +477,26 @@ unsafe fn on_truck(configuration: &ConfigurationEvent) {
                 }
                 b"cabin.position" => {
                     cabin = attribute.value.fvector().unwrap_or_default();
+                    continue;
+                }
+                b"fuel.capacity" => {
+                    fuel_capacity = attribute.value.float();
+                    continue;
+                }
+                b"adblue.capacity" => {
+                    adblue_capacity = attribute.value.float();
+                    continue;
+                }
+                b"rpm.limit" => {
+                    rpm_limit = attribute.value.float();
+                    continue;
+                }
+                b"gears.forward" => {
+                    forward_gears = attribute.value.u32();
+                    continue;
+                }
+                b"retarder.steps" => {
+                    retarder_steps = attribute.value.u32();
                     continue;
                 }
                 _ => {}
@@ -377,10 +530,69 @@ unsafe fn on_truck(configuration: &ConfigurationEvent) {
         );
         *HEAD_DEFAULT.lock().unwrap_or_else(|e| e.into_inner()) = head;
         *CABIN.lock().unwrap_or_else(|e| e.into_inner()) = cabin;
+        {
+            let mut specs = VEHICLE_SPECS.lock().unwrap_or_else(|e| e.into_inner());
+            specs.fuel_capacity = fuel_capacity;
+            specs.adblue_capacity = adblue_capacity;
+            specs.rpm_limit = rpm_limit;
+            specs.forward_gears = forward_gears;
+            specs.retarder_steps = retarder_steps;
+        }
         if let Some(bridge) = bridge::get() {
             bridge.plugin.truck.write(&truck);
         }
         crate::screens::truck_changed(truck.id.as_str());
+    }
+}
+
+/// # Safety
+/// As [`on_configuration`].
+unsafe fn on_controls(configuration: &ConfigurationEvent) {
+    // SAFETY: the attributes' names are the SDK's nul-terminated strings, alive through the call.
+    unsafe {
+        for attribute in configuration.attributes() {
+            if CStr::from_ptr(attribute.name).to_bytes() == b"shifter.type"
+                && let Some(kind) = attribute.value.string()
+            {
+                let code = match kind.as_str() {
+                    "manual" => 1,
+                    "hshifter" => 2,
+                    _ => 0,
+                };
+                VEHICLE_SPECS.lock().unwrap_or_else(|e| e.into_inner()).shifter_type = code;
+            }
+        }
+    }
+}
+
+/// # Safety
+/// As [`on_configuration`].
+unsafe fn on_trailer(configuration: &ConfigurationEvent) {
+    // SAFETY: the attributes' names are the SDK's nul-terminated strings, alive through the call.
+    unsafe {
+        let mut any = false;
+        let mut min_z = f32::INFINITY;
+        let mut max_z = f32::NEG_INFINITY;
+        for attribute in configuration.attributes() {
+            any = true;
+            match CStr::from_ptr(attribute.name).to_bytes() {
+                b"hook.position" | b"wheel.position" => {
+                    if let Some([_, _, z]) = attribute.value.fvector() {
+                        min_z = min_z.min(z);
+                        max_z = max_z.max(z);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let length = if !any {
+            0.0
+        } else if min_z.is_finite() && max_z.is_finite() && max_z > min_z {
+            (max_z - min_z + 2.6).clamp(5.0, 18.0)
+        } else {
+            13.6
+        };
+        VEHICLE_SPECS.lock().unwrap_or_else(|e| e.into_inner()).trailer_length = length;
     }
 }
 
@@ -585,6 +797,37 @@ unsafe fn on_channel_value(value: *const ScsValue, context: *mut c_void) {
             Field::WearTrailerBody => s.wear_trailer_body = value.float(),
             Field::BrakeAirPressure => s.brake_air_pressure = value.float(),
             Field::BrakeAirPressureWarning => s.brake_air_pressure_warning = value.bool(),
+            Field::BrakeAirPressureEmergency => s.brake_air_pressure_emergency = value.bool(),
+            Field::BrakeTemperature => s.brake_temperature = value.float(),
+            Field::FuelWarning => s.fuel_warning = value.bool(),
+            Field::FuelAvgConsumption => s.fuel_avg_consumption = value.float(),
+            Field::Adblue => s.adblue = value.float(),
+            Field::AdblueWarning => s.adblue_warning = value.bool(),
+            Field::OilPressure => s.oil_pressure = value.float(),
+            Field::OilPressureWarning => s.oil_pressure_warning = value.bool(),
+            Field::OilTemperature => s.oil_temperature = value.float(),
+            Field::WaterTemperature => s.water_temperature = value.float(),
+            Field::WaterTemperatureWarning => s.water_temperature_warning = value.bool(),
+            Field::BatteryVoltage => s.battery_voltage = value.float(),
+            Field::BatteryVoltageWarning => s.battery_voltage_warning = value.bool(),
+            Field::Odometer => s.odometer = value.float(),
+            Field::RetarderLevel => s.retarder_level = value.u32(),
+            Field::MotorBrake => s.motor_brake = value.bool(),
+            Field::EffectiveThrottle => s.effective_throttle = value.float(),
+            Field::EffectiveBrake => s.effective_brake = value.float(),
+            Field::HazardWarning => s.hazard_warning = value.bool(),
+            Field::LightParking => s.light_parking = value.bool(),
+            Field::LightBeacon => s.light_beacon = value.bool(),
+            Field::LightBrake => s.light_brake = value.bool(),
+            Field::Wipers => s.wipers = value.bool(),
+            Field::DifferentialLock => s.differential_lock = value.bool(),
+            Field::LiftAxleIndicator => s.lift_axle_indicator = value.bool(),
+            Field::TrailerLiftAxleIndicator => s.trailer_lift_axle_indicator = value.bool(),
+            Field::TrailerConnected => s.trailer_connected = value.bool(),
+            Field::TrailerPlacement => {
+                let p = value.dplacement();
+                (s.trailer_x, s.trailer_z, s.trailer_heading) = (p.x, p.z, p.heading);
+            }
         }
     }
 }
@@ -634,5 +877,35 @@ fn reset(s: &mut Telemetry, field: Field) {
         Field::WearTrailerBody => s.wear_trailer_body = d.wear_trailer_body,
         Field::BrakeAirPressure => s.brake_air_pressure = d.brake_air_pressure,
         Field::BrakeAirPressureWarning => s.brake_air_pressure_warning = d.brake_air_pressure_warning,
+        Field::BrakeAirPressureEmergency => s.brake_air_pressure_emergency = d.brake_air_pressure_emergency,
+        Field::BrakeTemperature => s.brake_temperature = d.brake_temperature,
+        Field::FuelWarning => s.fuel_warning = d.fuel_warning,
+        Field::FuelAvgConsumption => s.fuel_avg_consumption = d.fuel_avg_consumption,
+        Field::Adblue => s.adblue = d.adblue,
+        Field::AdblueWarning => s.adblue_warning = d.adblue_warning,
+        Field::OilPressure => s.oil_pressure = d.oil_pressure,
+        Field::OilPressureWarning => s.oil_pressure_warning = d.oil_pressure_warning,
+        Field::OilTemperature => s.oil_temperature = d.oil_temperature,
+        Field::WaterTemperature => s.water_temperature = d.water_temperature,
+        Field::WaterTemperatureWarning => s.water_temperature_warning = d.water_temperature_warning,
+        Field::BatteryVoltage => s.battery_voltage = d.battery_voltage,
+        Field::BatteryVoltageWarning => s.battery_voltage_warning = d.battery_voltage_warning,
+        Field::Odometer => s.odometer = d.odometer,
+        Field::RetarderLevel => s.retarder_level = d.retarder_level,
+        Field::MotorBrake => s.motor_brake = d.motor_brake,
+        Field::EffectiveThrottle => s.effective_throttle = d.effective_throttle,
+        Field::EffectiveBrake => s.effective_brake = d.effective_brake,
+        Field::HazardWarning => s.hazard_warning = d.hazard_warning,
+        Field::LightParking => s.light_parking = d.light_parking,
+        Field::LightBeacon => s.light_beacon = d.light_beacon,
+        Field::LightBrake => s.light_brake = d.light_brake,
+        Field::Wipers => s.wipers = d.wipers,
+        Field::DifferentialLock => s.differential_lock = d.differential_lock,
+        Field::LiftAxleIndicator => s.lift_axle_indicator = d.lift_axle_indicator,
+        Field::TrailerLiftAxleIndicator => s.trailer_lift_axle_indicator = d.trailer_lift_axle_indicator,
+        Field::TrailerConnected => s.trailer_connected = d.trailer_connected,
+        Field::TrailerPlacement => {
+            (s.trailer_x, s.trailer_z, s.trailer_heading) = (d.trailer_x, d.trailer_z, d.trailer_heading);
+        }
     }
 }

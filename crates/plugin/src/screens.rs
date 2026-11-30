@@ -211,6 +211,7 @@ pub fn truck_changed(id: &str) {
     if ON_SUPPORTED_TRUCK.swap(false, Ordering::AcqRel) {
         log!("screen: another truck, WestPlay's screen not seen in it yet");
     }
+    crate::cluster::truck_changed();
 }
 
 fn state() -> std::sync::MutexGuard<'static, Shared> {
@@ -244,6 +245,7 @@ pub unsafe fn on_set_shader_resources(context: *mut c_void, count: u32, views: *
             return;
         }
         let views = std::slice::from_raw_parts(views, count as usize);
+        crate::cluster::on_set_shader_resources(context, views);
         if VIEW_ADDRESSES.iter().any(|address| address.load(Ordering::Relaxed) != 0) {
             refresh_kept(context, views);
         }
@@ -266,6 +268,9 @@ pub unsafe fn on_set_shader_resources(context: *mut c_void, count: u32, views: *
             }
             if is_parking_mark(&desc) {
                 parking_drawn();
+                continue;
+            }
+            if crate::cluster::try_handle_texture(context, &texture, &desc) {
                 continue;
             }
             if let Some(layout) = screen_layout(&desc)
@@ -303,6 +308,7 @@ pub unsafe fn on_view_created(resource: *mut c_void, view: *mut c_void) {
     // SAFETY: the game's own resource and the view the device just made of it (the caller's contract), both live
     // in this call; the view kept is a reference of ours.
     unsafe {
+        crate::cluster::on_view_created(resource, view);
         let Some(resource) = ID3D11Resource::from_raw_borrowed(&resource) else { return };
         let Ok(texture) = resource.cast::<ID3D11Texture2D>() else { return };
         let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -702,6 +708,7 @@ unsafe fn first_target(count: u32, views: *const *mut c_void) -> Option<D3D11_TE
 /// Called once per presented game frame.
 pub fn on_frame(frame: u64) {
     FRAME.store(frame, Ordering::Relaxed);
+    crate::cluster::on_frame(frame);
     if !frame.is_multiple_of(300) {
         return;
     }

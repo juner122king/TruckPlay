@@ -15,6 +15,7 @@ describe('the apps this release has', () => {
       'youtube',
       'player',
       'freight',
+      'cluster',
       'safari',
       'phone',
       'messages',
@@ -33,6 +34,7 @@ describe('the apps this release has', () => {
     expect(isReleasedApp('radio')).toBe(true)
     expect(isReleasedApp('phone')).toBe(true)
     expect(isReleasedApp('calendar')).toBe(true)
+    expect(isReleasedApp('cluster')).toBe(true)
     expect(isReleasedApp('nonsense')).toBe(false)
   })
 })

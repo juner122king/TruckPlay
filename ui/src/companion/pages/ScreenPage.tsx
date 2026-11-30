@@ -1,4 +1,5 @@
 import { companionMapCacheNotice } from '../../cabin/maps/cacheNotice'
+import { DEFAULT_CLUSTER_SETTINGS } from '../../shared/host'
 import { GAME_KINDS, GAME_NAMES } from '../setup'
 import { setWestplayOpen } from '../useHostStatus'
 import { Group, Note, Panel, Row, Status, Switch, Tick } from '../room/parts'
@@ -98,6 +99,7 @@ export function ScreenPage({ status, settings, setup, cw }: PageProps) {
         </Note>
       )}
       <PerformanceChooser settings={settings} cw={cw} />
+      <ClusterChooser status={status} settings={settings} cw={cw} />
       <GpuChooser status={status} settings={settings} cw={cw} />
       <CoachChooser status={status} settings={settings} cw={cw} />
       {status?.error && <Note tone="bad">{status.error}</Note>}
@@ -216,6 +218,43 @@ function CoachChooser({ status, settings: state, cw }: Pick<PageProps, 'status' 
       <Note tone="calm" disabled={off}>
         {off ? w.coachNoteAny : w.coachNote.replace('{n}', String(count))}
       </Note>
+    </>
+  )
+}
+
+function ClusterChooser({ status, settings: state, cw }: Pick<PageProps, 'status' | 'settings' | 'cw'>) {
+  const w = cw.screen
+  const { settings, update } = state
+  if (!settings) return null
+  const cluster = settings.cluster ?? DEFAULT_CLUSTER_SETTINGS
+  const enabled = cluster.enabled
+  const toggle = (next: boolean) => {
+    void update({ ...settings, cluster: { ...cluster, enabled: next } })
+  }
+  const statusValue = !enabled
+    ? w.clusterOff
+    : status?.clusterDrawing
+      ? w.clusterLive.replace('{fps}', String(status.clusterFps ?? 0))
+      : status?.clusterSupported === false
+        ? w.clusterAnalog
+        : w.clusterStandby
+  const tone = !enabled ? 'idle' : status?.clusterDrawing ? 'good' : status?.clusterSupported === false ? 'idle' : 'busy'
+  return (
+    <>
+      <Group title={w.clusterTitle} place={6}>
+        <Row
+          title={w.clusterEnable}
+          detail={w.clusterEnableDetail}
+          accessory={<Switch on={enabled} label={w.clusterEnable} change={toggle} />}
+        />
+        <Row
+          title={w.clusterStatus}
+          detail={status?.clusterVehicle ?? undefined}
+          value={statusValue}
+          accessory={<Status tone={tone} />}
+        />
+      </Group>
+      <Note tone="calm">{w.clusterNote}</Note>
     </>
   )
 }

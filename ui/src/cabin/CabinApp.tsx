@@ -13,6 +13,7 @@ import { pauseYouTubeWithGame, youtubePlayer } from './apps/youtube/pauseWithGam
 import { pausePlayerWithGame, playerAppPlayer } from './apps/player/pauseWithGame'
 import { pauseSafariWithGame, safariPlayer } from './apps/safari/pauseWithGame'
 import { AppScreen } from './apps/AppScreen'
+import { useClusterBridgeSync } from './apps/cluster/useClusterBridgeSync'
 import { BootScreen } from './boot/BootScreen'
 import { Dashboard } from './dashboard/Dashboard'
 import { Home } from './home/Home'
@@ -88,6 +89,7 @@ export function CabinApp() {
     document.documentElement.lang = locale
   }, [locale])
   usePowerClock()
+  useClusterBridgeSync()
   const entering = usePowerOnEntry(phase)
   // For the host's startup log: when each boot screen comes up.
   useEffect(() => postToHost({ type: 'startup', stage: `power ${phase}` }), [phase])

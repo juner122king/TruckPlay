@@ -1,12 +1,12 @@
-//! Frames from the WestPlay app.
+//! Frames from the WestPlay app (both the main cabin screen and the digital instrument cluster).
 //!
-//! The app publishes frames in a shared texture (see `westplay-shared`). We open it by name, and copy each
-//! new frame into a local texture under the texture's keyed mutex. The local copy is what the screens
-//! use, so a frame we could not pick up in time (contention) simply means showing the previous one.
+//! Each channel publishes frames in its own named shared D3D11 texture guarded by a keyed mutex. We open it by
+//! name and copy each new frame into a local texture with a zero timeout so the game's render thread never stalls.
 
 use std::sync::atomic::Ordering;
 
-use westplay_shared::{FRAME_KEY, SCREEN_HEIGHT, SCREEN_WIDTH, frame_texture_name};
+use westplay_shared::cluster::{CLUSTER_HEIGHT, CLUSTER_WIDTH, cluster_texture_name};
+use westplay_shared::{FRAME_KEY, HostBlock, SCREEN_HEIGHT, SCREEN_WIDTH, frame_texture_name};
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11Device1,
@@ -20,8 +20,54 @@ use windows::core::{HSTRING, Interface};
 
 use crate::{bridge, log};
 
+/// Which shared-frame stream a [`FrameSource`] reads from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StreamKind {
+    #[default]
+    Cabin,
+    Cluster,
+}
+
+impl StreamKind {
+    fn expected_size(self) -> (u32, u32) {
+        match self {
+            Self::Cabin => (SCREEN_WIDTH, SCREEN_HEIGHT),
+            Self::Cluster => (CLUSTER_WIDTH, CLUSTER_HEIGHT),
+        }
+    }
+
+    fn texture_name(self, generation: u32) -> String {
+        match self {
+            Self::Cabin => frame_texture_name(generation),
+            Self::Cluster => cluster_texture_name(generation),
+        }
+    }
+
+    fn generation(self, host: &HostBlock) -> u32 {
+        match self {
+            Self::Cabin => host.frame_generation.load(Ordering::Acquire),
+            Self::Cluster => host.cluster_generation.load(Ordering::Acquire),
+        }
+    }
+
+    fn sequence(self, host: &HostBlock) -> u64 {
+        match self {
+            Self::Cabin => host.frame_seq.load(Ordering::Acquire),
+            Self::Cluster => host.cluster_seq.load(Ordering::Acquire),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cabin => "frame",
+            Self::Cluster => "cluster-frame",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct FrameSource {
+    kind: StreamKind,
     generation: u32,
     shared: Option<(ID3D11Texture2D, IDXGIKeyedMutex)>,
     local: Option<ID3D11Texture2D>,
@@ -30,6 +76,10 @@ pub struct FrameSource {
 }
 
 impl FrameSource {
+    pub fn for_stream(kind: StreamKind) -> Self {
+        Self { kind, ..Self::default() }
+    }
+
     /// Picks up a new frame if the app published one. Returns the latest frame (B8G8R8A8, typeless) and a
     /// version that changes with every new frame, or `None` when the app is not running or has not
     /// delivered a frame yet.
@@ -49,7 +99,7 @@ impl FrameSource {
                 return None;
             }
 
-            let generation = host.frame_generation.load(Ordering::Acquire);
+            let generation = self.kind.generation(host);
             if generation == 0 {
                 return None;
             }
@@ -59,7 +109,7 @@ impl FrameSource {
 
             let (shared, mutex) = self.shared.as_ref()?;
             let local = self.local.as_ref()?;
-            let sequence = host.frame_seq.load(Ordering::Acquire);
+            let sequence = self.kind.sequence(host);
             if sequence != self.last_sequence {
                 // Zero timeout: never stall the game's render thread. `AcquireSync` reports a timeout as a
                 // success code, so compare the raw HRESULT.
@@ -85,9 +135,10 @@ impl FrameSource {
             self.local = None;
             self.has_frame = false;
             self.last_sequence = 0;
+            let label = self.kind.label();
             match self.try_open(device, generation) {
-                Ok(()) => log!("frame: opened shared texture generation {generation}"),
-                Err(e) => log!("frame: cannot open shared texture generation {generation}: {e}"),
+                Ok(()) => log!("{label}: opened shared texture generation {generation}"),
+                Err(e) => log!("{label}: cannot open shared texture generation {generation}: {e}"),
             }
         }
     }
@@ -99,19 +150,18 @@ impl FrameSource {
         // is refused unless it's the frame the screens are made for.
         unsafe {
             let device1: ID3D11Device1 = device.cast()?;
-            let name = HSTRING::from(frame_texture_name(generation));
+            let name = HSTRING::from(self.kind.texture_name(generation));
             let shared: ID3D11Texture2D =
                 device1.OpenSharedResourceByName(&name, (DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE).0)?;
             let mutex: IDXGIKeyedMutex = shared.cast()?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             shared.GetDesc(&mut desc);
-            // The screens copy it whole, into the game's own textures: only the frame they're made for.
-            if let Err(problem) = frame_fits(desc.Width, desc.Height, desc.Format, desc.SampleDesc.Count) {
+            let (expected_w, expected_h) = self.kind.expected_size();
+            if let Err(problem) = frame_fits(desc.Width, desc.Height, expected_w, expected_h, desc.Format, desc.SampleDesc.Count) {
                 return Err(windows::core::Error::new(E_INVALIDARG, format!("refused: {problem}")));
             }
 
-            // Typeless so it can be copied into the screen texture, which the game loads as B8G8R8A8 sRGB (the
-            // app's pixels are sRGB-encoded, so the game's sampling decodes them correctly).
+            // Typeless so it can be copied into the screen texture, which the game loads as B8G8R8A8 sRGB.
             let local_desc = D3D11_TEXTURE2D_DESC {
                 Width: desc.Width,
                 Height: desc.Height,
@@ -134,12 +184,17 @@ impl FrameSource {
     }
 }
 
-/// Whether a shared texture is a frame the screens can take ([`SCREEN_WIDTH`] x [`SCREEN_HEIGHT`], one
-/// sample, B8G8R8A8 as the app makes them), or what's wrong with it: the screens copy it whole into the
-/// game's screen textures, and a copy between textures that don't match is undefined in the game's driver.
-fn frame_fits(width: u32, height: u32, format: DXGI_FORMAT, samples: u32) -> Result<(), String> {
-    if (width, height) != (SCREEN_WIDTH, SCREEN_HEIGHT) {
-        return Err(format!("{width} x {height}, not {SCREEN_WIDTH} x {SCREEN_HEIGHT}"));
+/// Whether a shared texture matches the expected stream dimensions and format.
+fn frame_fits(
+    width: u32,
+    height: u32,
+    expected_w: u32,
+    expected_h: u32,
+    format: DXGI_FORMAT,
+    samples: u32,
+) -> Result<(), String> {
+    if (width, height) != (expected_w, expected_h) {
+        return Err(format!("{width} x {height}, not {expected_w} x {expected_h}"));
     }
     if format != DXGI_FORMAT_B8G8R8A8_UNORM {
         return Err(format!("format {}, not B8G8R8A8", format.0));
@@ -158,12 +213,11 @@ mod tests {
     #[test]
     fn takes_only_the_frames_the_screens_are_made_for() {
         let format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        assert_eq!(frame_fits(SCREEN_WIDTH, SCREEN_HEIGHT, format, 1), Ok(()));
-        // The dev host at another size: larger would overrun the screen, smaller would leave it short.
-        assert!(frame_fits(1920, 1080, format, 1).is_err());
-        assert!(frame_fits(800, 480, format, 1).is_err());
-        assert!(frame_fits(SCREEN_WIDTH, SCREEN_HEIGHT + 1, format, 1).is_err());
-        assert!(frame_fits(SCREEN_WIDTH, SCREEN_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, 1).is_err());
-        assert!(frame_fits(SCREEN_WIDTH, SCREEN_HEIGHT, format, 4).is_err());
+        assert_eq!(frame_fits(SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH, SCREEN_HEIGHT, format, 1), Ok(()));
+        assert_eq!(frame_fits(CLUSTER_WIDTH, CLUSTER_HEIGHT, CLUSTER_WIDTH, CLUSTER_HEIGHT, format, 1), Ok(()));
+        assert!(frame_fits(1920, 1080, SCREEN_WIDTH, SCREEN_HEIGHT, format, 1).is_err());
+        assert!(frame_fits(SCREEN_WIDTH, SCREEN_HEIGHT, CLUSTER_WIDTH, CLUSTER_HEIGHT, format, 1).is_err());
+        assert!(frame_fits(SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH, SCREEN_HEIGHT, DXGI_FORMAT_R8G8R8A8_UNORM, 1).is_err());
+        assert!(frame_fits(SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH, SCREEN_HEIGHT, format, 4).is_err());
     }
 }

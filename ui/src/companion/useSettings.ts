@@ -1,6 +1,6 @@
 import type { IconStyle } from '../shared/customize'
-import type { Equalizer, PerformanceMode } from '../shared/host'
-export type { PerformanceMode } from '../shared/host'
+import type { ClusterSettings, Equalizer, PerformanceMode } from '../shared/host'
+export type { ClusterSettings, PerformanceMode } from '../shared/host'
 import { call, on } from './bridge'
 import { useCallback, useEffect, useState } from 'react'
 
@@ -54,6 +54,8 @@ export interface Settings {
     startMinimized: boolean
     keepInTray: boolean
   }
+  /** Digital instrument cluster settings (`westplay_host::settings::ClusterSettings`). */
+  cluster?: ClusterSettings
   /** The language WestPlay speaks in the cab and here: one of the game's (`de_de`), or `null`: the game's. */
   language: string | null
 }

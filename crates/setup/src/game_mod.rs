@@ -37,7 +37,7 @@ pub fn file_name(kind: Kind) -> &'static str {
     westplay_shared::mod_file(kind.sdk_id())
 }
 /// Where the mod's screen materials and textures live in the game's file system.
-const SCREEN_DIR: &str = "material/ui/westplay";
+pub(crate) const SCREEN_DIR: &str = "material/ui/westplay";
 /// The screen's draw order: the game draws a script's elements by their layers, over all of it whatever group they're
 /// in (the stock elements use layers 0 to 6), and WestPlay's is over every one of the game's but the parking camera's
 /// ([`lift_parking_camera`]).
@@ -276,6 +276,8 @@ pub struct Built {
     pub missing: Vec<&'static str>,
     pub not_sharp: Option<String>,
     pub cab_marks: usize,
+    /// Discovered vanilla full-LCD digital instrument cluster layouts included in this mod.
+    pub clusters: Vec<westplay_shared::cluster::ClusterLayoutMeta>,
 }
 
 /// Why the mod couldn't be built.
@@ -374,8 +376,29 @@ pub fn build(
     files.push((format!("{SCREEN_DIR}/{parking}.tobj"), tobj(&format!("/{SCREEN_DIR}/{parking}.dds"))));
     files.push((format!("{SCREEN_DIR}/{parking}.dds"), transparent_dds(PARKING_MARK_WIDTH, PARKING_MARK_HEIGHT)));
     files.push((cab_mark::LIST.to_owned(), cab_marks.list().into_bytes()));
-    files.extend(cab_marks.scripts.iter().cloned());
+    // Discover all vanilla full-LCD digital instrument clusters and compose them cleanly with cab marks so no
+    // dashboard script is ever emitted twice in the archive.
+    let clusters = crate::cluster_mod::discover(game);
+    let cluster_paths: std::collections::BTreeSet<String> =
+        clusters.scripts.iter().map(|(path, _)| path.clone()).collect();
+    let cab_mark_paths: std::collections::BTreeSet<&str> =
+        cab_marks.scripts.iter().map(|(path, _)| path.as_str()).collect();
+    for (path, script) in &clusters.scripts {
+        let merged = if cab_mark_paths.contains(path.as_str()) {
+            patch_dashboard_script(script, cab_mark::TEXTURE).unwrap_or_else(|_| script.clone())
+        } else {
+            script.clone()
+        };
+        files.push((path.clone(), merged.into_bytes()));
+    }
+    files.extend(clusters.asset_files());
+    for (path, bytes) in &cab_marks.scripts {
+        if !cluster_paths.contains(path) {
+            files.push((path.clone(), bytes.clone()));
+        }
+    }
     built.cab_marks = cab_marks.scripts.len();
+    built.clusters = clusters.layouts;
     // The 7" screen at a size it shows sharp, if its interiors are as read (else the game's size stays, and
     // the build says why).
     match sharp_screen_files(game) {
@@ -474,7 +497,12 @@ pub fn game_screens_current(game: &GameFiles, built: &Path) -> bool {
         }
     }
     let (sized, _) = bus_screens_files(game, &patched);
-    BUS_SCREENS.iter().all(|&(path, _)| same(path, sized.iter().find(|(at, _)| at == path).map(|(_, bytes)| bytes)))
+    let bus_ok = BUS_SCREENS
+        .iter()
+        .all(|&(path, _)| same(path, sized.iter().find(|(at, _)| at == path).map(|(_, bytes)| bytes)));
+    let clusters = crate::cluster_mod::discover(game);
+    let cluster_manifest = clusters.manifest().into_bytes();
+    bus_ok && same(crate::cluster_mod::MANIFEST, Some(&cluster_manifest))
 }
 
 /// Writes the mod into `mod_dir` (WestPlay's own folder), replacing the one there whole: written beside it
@@ -531,7 +559,7 @@ pub(crate) fn tobj(dds_path: &str) -> Vec<u8> {
 
 /// A fully transparent `width` x `height` texture: a DDS with a DX10 header, B8G8R8A8_UNORM_SRGB (91), the
 /// format the plugin copies WestPlay's frames into.
-fn transparent_dds(width: u32, height: u32) -> Vec<u8> {
+pub(crate) fn transparent_dds(width: u32, height: u32) -> Vec<u8> {
     screen_dds(width, height, &vec![0; (width * height * 4) as usize])
 }
 
@@ -553,11 +581,19 @@ pub(crate) fn screen_dds(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
 }
 
 /// A top-level `ui::kind : name {` block of a UI script: its kind and name, and its lines (header to brace).
-struct Block<'a> {
-    kind: &'a str,
-    name: &'a str,
+pub(crate) struct Block<'a> {
+    pub(crate) kind: &'a str,
+    pub(crate) name: &'a str,
     start: usize,
     end: usize,
+}
+
+pub(crate) fn block_list<'a>(lines: &[&'a str]) -> Vec<Block<'a>> {
+    blocks(lines)
+}
+
+pub(crate) fn field_of<'a>(lines: &[&'a str], block: &Block, name: &str) -> Option<&'a str> {
+    field(lines, block, name)
 }
 
 fn blocks<'a>(lines: &[&'a str]) -> Vec<Block<'a>> {
@@ -682,7 +718,7 @@ fn parking_camera<'a, 'b>(lines: &[&'a str], blocks: &'b [Block<'a>]) -> Option<
 
 /// A mark's place in a block (left, right, top, bottom, from the block's own): its left and bottom corner, in from
 /// both by [`MARK_SHARE`] of the block each way (its coordinates may go up the screen or down it).
-fn mark_corner([left, right, top, bottom]: [f64; 4]) -> [f64; 4] {
+pub(crate) fn mark_corner([left, right, top, bottom]: [f64; 4]) -> [f64; 4] {
     let side = |span: f64| (span.abs() / MARK_SHARE).ceil().max(1.0);
     let inward = if top >= bottom { 1.0 } else { -1.0 };
     [left, left + side(right - left), bottom + inward * side(top - bottom), bottom]
@@ -835,7 +871,7 @@ fn own_window() -> String {
 
 /// Adds `texture`'s image to a UI script as the last child of its window (its one block with no parent), as `element`,
 /// where `place` puts it (left, right, top, bottom) from the window's own coordinates (the same).
-fn add_to_window(
+pub(crate) fn add_to_window(
     text: &str,
     element: &str,
     texture: &str,
@@ -851,7 +887,7 @@ fn add_to_window(
 
 /// Adds `texture`'s image to a UI script as the last child of its block `parent`, as `element`, where `place` puts it
 /// (left, right, top, bottom) from the block's own coordinates (the same).
-fn add_to(
+pub(crate) fn add_to(
     text: &str,
     parent: &str,
     element: &str,

@@ -768,6 +768,7 @@ export const strings: Strings = {
     youtube: 'YouTube',
     player: 'Player',
     freight: 'Freight',
+    cluster: 'Cluster',
     safari: 'Safari',
     podcasts: 'Podcasts',
     phone: 'Phone',

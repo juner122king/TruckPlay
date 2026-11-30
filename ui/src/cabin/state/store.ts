@@ -3,7 +3,10 @@ import { releaseMedia } from '../apps/releaseMedia'
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
 import {
+  type ClusterSettings,
+  type ClusterStatus,
   type CompanySnapshot,
+  DEFAULT_CLUSTER_SETTINGS,
   type Equalizer,
   FLAT,
   type HostMessage,
@@ -149,6 +152,8 @@ interface CabinState {
   performanceMode: PerformanceMode
   /** Effective low-spec / lite rendering state (true in `lite`, or in `auto` on integrated GPUs / sustained GPU contention). */
   liteMode: boolean
+  /** Digital instrument cluster configuration synced with host & Companion. */
+  clusterSettings: ClusterSettings
   /** The player's own tone curve (Settings › Equalizer), and whether it plays (Custom) or the speakers as tuned
    * (Recommended, flat): kept with WestPlay's settings, the host sends them. */
   equalizer: Equalizer
@@ -188,6 +193,8 @@ interface CabinState {
   chooseOemMode(mode: OemMode): void
   /** The player's performance mode choice (`auto`, `lite`, `quality`), synced to the host and Companion. */
   choosePerformanceMode(mode: PerformanceMode): void
+  setClusterSettings(settings: ClusterSettings): void
+  cycleClusterDesign(): void
   powerEvent(event: PowerEvent): void
   setTruckScreen(shown: boolean): void
 }
@@ -232,6 +239,7 @@ export const useCabin = create<CabinState>()(
       mapRoads: true,
       performanceMode: 'auto',
       liteMode: false,
+      clusterSettings: { ...DEFAULT_CLUSTER_SETTINGS },
       equalizer: FLAT,
       equalizerCustom: false,
       brightness: 1,
@@ -278,6 +286,20 @@ export const useCabin = create<CabinState>()(
           liteMode: performanceMode === 'lite' ? true : performanceMode === 'quality' ? false : state.liteMode,
         }))
         if (isInHost()) postToHost({ type: 'performance', mode: performanceMode })
+      },
+      setClusterSettings: (clusterSettings) => {
+        set({ clusterSettings })
+        if (isInHost()) postToHost({ type: 'clusterSettings', settings: clusterSettings })
+      },
+      cycleClusterDesign: () => {
+        set((state) => {
+          const list = state.clusterSettings.enabledDesigns
+          const active = state.clusterSettings.activeDesign
+          const idx = list.indexOf(active)
+          const next = list.length > 0 ? list[(idx + 1) % list.length] : active
+          return { clusterSettings: { ...state.clusterSettings, activeDesign: next } }
+        })
+        if (isInHost()) postToHost({ type: 'clusterCycle' })
       },
       powerEvent: (event) =>
         set((state) => {
@@ -443,6 +465,8 @@ export interface LiveState {
   spectrum: readonly number[]
   /** The host draws the screen's cursor (`cursor` message): the page draws none of its own then. */
   cursorByHost: boolean
+  /** Live digital instrument cluster status reported by the host. */
+  clusterStatus: ClusterStatus | null
 }
 
 /** TruckersMP's players around the player, from its SDK: its game server's id, the player's own number on it,
@@ -484,6 +508,7 @@ export const useLive = create<LiveState>()(() => ({
   semaphores: [],
   spectrum: [],
   cursorByHost: false,
+  clusterStatus: null,
 }))
 
 /** Plain browser previews have no game to report the screen: `?layout=scania-2025` stands in for it. */
@@ -764,6 +789,7 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
             : isPerformanceMode(message.performance)
               ? { liteMode: message.performance === 'lite' }
               : {}),
+          ...(message.cluster ? { clusterSettings: { ...DEFAULT_CLUSTER_SETTINGS, ...message.cluster } } : {}),
         })
         useLive.setState({ chosenLanguage: typeof message.language === 'string' ? message.language : null })
         setIcons({
@@ -777,6 +803,17 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
         break
       case 'cursor':
         useLive.setState({ cursorByHost: message.host })
+        break
+      case 'clusterStatus':
+        useLive.setState({
+          clusterStatus: {
+            drawing: message.drawing,
+            fps: message.fps,
+            supported: message.supported,
+            activeDesign: message.activeDesign,
+            vehicle: message.vehicle,
+          },
+        })
         break
       case 'customize':
         useLooks.setState({ custom: { wallpapers: message.wallpapers, iconSets: message.iconSets } })

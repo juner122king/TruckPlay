@@ -20,6 +20,7 @@ import { HongguoApp } from './hongguo/HongguoApp'
 import { WeatherApp } from './weather/WeatherApp'
 import { YouTubeApp } from './youtube/YouTubeApp'
 import { FreightApp } from './freight/FreightApp'
+import { ClusterApp } from './cluster/ClusterApp'
 import { MessagesApp } from './messages/MessagesApp'
 import { PhoneApp } from './phone/PhoneApp'
 import './apps.css'
@@ -119,6 +120,8 @@ function AppContent({ app }: { app: AppId }) {
       return <PlayerApp />
     case 'freight':
       return <FreightApp />
+    case 'cluster':
+      return <ClusterApp />
     case 'messages':
       return <MessagesApp />
     case 'phone':

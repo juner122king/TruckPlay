@@ -95,6 +95,25 @@ pub fn parse_controls_keybinds(text: &str) -> [u32; GAME_ACTION_KEY_COUNT] {
     out
 }
 
+/// Parses the keyboard virtual-key code bound to the game's Dashboard Display Mode action (`mix display`) in
+/// `controls.sii`. Returns `0` when absent or bound only to a wheel/gamepad (so the plugin falls back to `VK_I`).
+pub fn parse_display_keybind(text: &str) -> u32 {
+    for line in text.lines() {
+        let Some((_, rhs)) = line.split_once(':') else { continue };
+        let inner = rhs.trim().trim_matches('"');
+        let Some(rest) = inner.strip_prefix("mix ") else { continue };
+        let Some((name, expr)) = rest.split_once('`') else { continue };
+        if name.trim() != "display" {
+            continue;
+        }
+        let expr = expr.split('`').next().unwrap_or("");
+        if let Some(vk) = first_keyboard_vk(expr) {
+            return vk;
+        }
+    }
+    0
+}
+
 fn first_keyboard_vk(expr: &str) -> Option<u32> {
     let mut cursor = expr;
     while let Some(pos) = cursor.find("keyboard.") {
@@ -200,7 +219,9 @@ mod tests {
  config_lines[12]: "mix flasher4way `keyboard.h?0`"
  config_lines[13]: "mix gar_man `keyboard.g?0`"
  config_lines[14]: "mix menu `keyboard.esc?0`"
+ config_lines[15]: "mix display `keyboard.o?0 | joy.b9?0`"
 "#;
         assert_eq!(parse_controls_keybinds(controls), [0x77, 0x0D, 0x48, 0x47, 0x1B]);
+        assert_eq!(parse_display_keybind(controls), 0x4F);
     }
 }

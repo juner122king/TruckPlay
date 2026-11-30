@@ -9,6 +9,7 @@
 //!   fields are atomics or plain data guarded by a [`SeqLock`], so either side may start first.
 
 pub mod cityhash;
+pub mod cluster;
 pub mod crash;
 pub mod navigator;
 pub mod probe;
@@ -30,7 +31,7 @@ pub fn bridge_name() -> String {
     format!("Local\\WestPlay.Bridge.v{BRIDGE_VERSION}")
 }
 pub const BRIDGE_MAGIC: u32 = u32::from_le_bytes(*b"WPB7");
-pub const BRIDGE_VERSION: u32 = 34;
+pub const BRIDGE_VERSION: u32 = 35;
 
 /// Size of the app's frames, and the base size of the screen textures in the mod (`westplay_setup::game_mod`
 /// builds them from these).
@@ -409,10 +410,24 @@ pub struct PluginBlock {
     pub nearby: SeqLock<Nearby>,
     /// Traffic light semaphores around the player, read from game memory by the plugin.
     pub semaphores: SeqLock<SemaphoresBlock>,
+    /// Nearby single-player AI, convoy, and parked traffic vehicles read from game memory by the plugin.
+    pub traffic: SeqLock<cluster::TrafficBlock>,
     /// Each [`Keybind`]'s presses so far: the plugin counts them, the app acts on each new one.
     pub keybind_presses: [AtomicU32; KEYBIND_COUNT],
     /// Discrete SCS gameplay events (job delivered/cancelled, fines, tolls, ferry/train crossings).
     pub gameplay_events: GameplayEventQueue,
+    /// Active full-LCD digital instrument cluster slot (`slot + 1`, or 0 when none has been drawn yet).
+    pub cluster_layout: AtomicU32,
+    /// Game frame (`heartbeat` value) in which a full-LCD digital cluster texture was last drawn.
+    pub cluster_frame: AtomicU64,
+    /// Whether the current truck has a full-LCD digital cluster ([`cluster::CLUSTER_SUPPORTED`],
+    /// [`cluster::CLUSTER_UNSUPPORTED`]; 0: not known yet).
+    pub cluster_supported: AtomicU32,
+    /// Most recently observed native dashboard page group (`1..=8` for `id: 100..=800`, 0 = unknown).
+    pub cluster_page: AtomicU32,
+    /// Incremented every time the player presses the game's Dashboard Display Mode switch key (via keyboard,
+    /// steering wheel, or gamepad).
+    pub cluster_cycle_presses: AtomicU32,
 }
 
 /// The most of TruckersMP's players around the player the bridge carries (its streaming range holds far fewer).
@@ -583,6 +598,18 @@ pub struct HostBlock {
     pub interaction_toggle: AtomicU32,
     /// Each [`Keybind`]'s key ([`keybind_value`]): 0 until the app has set them, meaning none.
     pub keybinds: [AtomicU32; KEYBIND_COUNT],
+    /// Generation of the shared digital instrument cluster texture ([`cluster::cluster_texture_name`]); 0 = none.
+    pub cluster_generation: AtomicU32,
+    pub cluster_width: AtomicU32,
+    pub cluster_height: AtomicU32,
+    /// Incremented after each cluster frame written to the shared cluster texture.
+    pub cluster_seq: AtomicU64,
+    /// 1 while the digital instrument cluster takeover is enabled; 0 makes the cluster texture transparent so the
+    /// game's original digital dashboard shows through untouched.
+    pub cluster_enabled: AtomicU32,
+    /// Player's `mix display` keyboard binding parsed from `controls.sii` (Windows VK code; 0 = default `I`).
+    /// Used as a fallback for single-page full-LCD dashboards without a second page group.
+    pub display_key_vk: AtomicU32,
 }
 
 /// What WestPlay does from the game by a key of the player's choosing (the app's settings).
@@ -941,6 +968,54 @@ pub struct Telemetry {
     /// Brake air pressure (psi) and low-pressure warning flag.
     pub brake_air_pressure: f32,
     pub brake_air_pressure_warning: bool,
+    pub brake_air_pressure_emergency: bool,
+    pub brake_temperature: f32,
+    /// Fuel tank capacity (L), low-fuel warning, and average consumption (L/km).
+    pub fuel_capacity: f32,
+    pub fuel_warning: bool,
+    pub fuel_avg_consumption: f32,
+    /// AdBlue amount (L), tank capacity (L), and low-AdBlue warning.
+    pub adblue: f32,
+    pub adblue_capacity: f32,
+    pub adblue_warning: bool,
+    /// Engine oil pressure (psi), oil warning, oil temperature (°C), coolant temperature (°C) and warning.
+    pub oil_pressure: f32,
+    pub oil_pressure_warning: bool,
+    pub oil_temperature: f32,
+    pub water_temperature: f32,
+    pub water_temperature_warning: bool,
+    /// Battery voltage (V) and warning.
+    pub battery_voltage: f32,
+    pub battery_voltage_warning: bool,
+    /// Total truck odometer (km).
+    pub odometer: f32,
+    /// Engine RPM redline/limit and forward gear count (from truck configuration).
+    pub rpm_limit: f32,
+    pub forward_gears: u32,
+    /// Transmission shifter mode: 0 = automatic/arcade, 1 = sequential, 2 = h-shifter.
+    pub shifter_type: u8,
+    /// Retarder active step and total step count, plus engine brake state.
+    pub retarder_level: u32,
+    pub retarder_steps: u32,
+    pub motor_brake: bool,
+    /// Effective simulated throttle and brake pedal values (`0..=1`).
+    pub effective_throttle: f32,
+    pub effective_brake: f32,
+    /// Additional indicator & chassis lamp states.
+    pub hazard_warning: bool,
+    pub light_parking: bool,
+    pub light_beacon: bool,
+    pub light_brake: bool,
+    pub wipers: bool,
+    pub differential_lock: bool,
+    pub lift_axle_indicator: bool,
+    pub trailer_lift_axle_indicator: bool,
+    /// Primary coupled trailer state for articulating 3D Driver Assist rendering.
+    pub trailer_connected: bool,
+    pub trailer_x: f64,
+    pub trailer_z: f64,
+    pub trailer_heading: f32,
+    pub trailer_length: f32,
 }
 
 /// Identity of the current truck, from the SDK's "truck" configuration.

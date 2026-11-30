@@ -44,6 +44,9 @@ export interface Telemetry {
   leftBlinker: boolean
   rightBlinker: boolean
   paused: boolean
+  /** Effective steering (-1..1, left positive). */
+  steering?: number
+  /** Minutes until next rest stop (negative/0 when fatigue disabled or past due). */
   nextRestStop?: number
   cargoDamage?: number
   wearEngine?: number
@@ -56,6 +59,211 @@ export interface Telemetry {
   wearTrailerBody?: number
   brakeAirPressure?: number
   brakeAirPressureWarning?: boolean
+  brakeAirPressureEmergency?: boolean
+  brakeTemperature?: number
+  fuelCapacity?: number
+  fuelWarning?: boolean
+  fuelAvgConsumption?: number
+  adblue?: number
+  adblueCapacity?: number
+  adblueWarning?: boolean
+  oilPressure?: number
+  oilPressureWarning?: boolean
+  oilTemperature?: number
+  waterTemperature?: number
+  waterTemperatureWarning?: boolean
+  batteryVoltage?: number
+  batteryVoltageWarning?: boolean
+  odometer?: number
+  rpmLimit?: number
+  forwardGears?: number
+  /** 0 = automatic/arcade, 1 = sequential, 2 = h-shifter */
+  shifterType?: number
+  retarderLevel?: number
+  retarderSteps?: number
+  motorBrake?: boolean
+  effectiveThrottle?: number
+  effectiveBrake?: number
+  hazardWarning?: boolean
+  lightParking?: boolean
+  lightBeacon?: boolean
+  lightBrake?: boolean
+  wipers?: boolean
+  differentialLock?: boolean
+  liftAxleIndicator?: boolean
+  trailerLiftAxleIndicator?: boolean
+  trailerConnected?: boolean
+  trailerX?: number
+  trailerZ?: number
+  trailerHeading?: number
+  trailerLength?: number
+}
+
+export type ClusterDesign =
+  | 'dials'
+  | 'bars'
+  | 'music'
+  | 'map'
+  | 'mapDials'
+  | 'service'
+  | 'trip'
+  | 'job'
+  | 'assist'
+
+export const CLUSTER_DESIGNS: readonly ClusterDesign[] = [
+  'dials',
+  'bars',
+  'music',
+  'map',
+  'mapDials',
+  'service',
+  'trip',
+  'job',
+  'assist',
+]
+
+export type ClusterBackground =
+  | 'none'
+  | 'glow'
+  | 'aurora'
+  | 'sunset'
+  | 'ocean'
+  | 'forest'
+  | 'midnight'
+  | 'ember'
+  | 'carbon'
+  | 'mesh'
+  | 'grid'
+  | 'horizon'
+
+export const CLUSTER_BACKGROUNDS: readonly ClusterBackground[] = [
+  'none',
+  'glow',
+  'aurora',
+  'sunset',
+  'ocean',
+  'forest',
+  'midnight',
+  'ember',
+  'carbon',
+  'mesh',
+  'grid',
+  'horizon',
+]
+
+export type ClusterCenter = 'speed' | 'gear' | 'navigation' | 'map' | 'trip' | 'job' | 'music'
+export type ClusterGaugeStyle = 'sport' | 'classic' | 'minimal' | 'flat' | 'arc' | 'ring'
+export type ClusterBarStyle = 'full' | 'minimal'
+export type ClusterIndicatorsMode = 'auto' | 'on' | 'off'
+
+export interface ClusterSettings {
+  enabled: boolean
+  activeDesign: ClusterDesign
+  enabledDesigns: ClusterDesign[]
+  background: ClusterBackground
+  accentColor: string
+  centerContent: ClusterCenter
+  gaugeStyle: ClusterGaugeStyle
+  barStyle: ClusterBarStyle
+  indicatorsMode: ClusterIndicatorsMode
+  showStartup: boolean
+  showSpeedLimit: boolean
+  showWarnings: boolean
+  showNotifications: boolean
+  showGear: boolean
+  showAssistBuildings: boolean
+  showAssistTrafficLights: boolean
+  nightDimming: boolean
+}
+
+export const DEFAULT_CLUSTER_SETTINGS: ClusterSettings = {
+  enabled: true,
+  activeDesign: 'dials',
+  enabledDesigns: [...CLUSTER_DESIGNS],
+  background: 'glow',
+  accentColor: '#38BDF8',
+  centerContent: 'navigation',
+  gaugeStyle: 'sport',
+  barStyle: 'full',
+  indicatorsMode: 'auto',
+  showStartup: true,
+  showSpeedLimit: true,
+  showWarnings: true,
+  showNotifications: true,
+  showGear: true,
+  showAssistBuildings: true,
+  showAssistTrafficLights: true,
+  nightDimming: true,
+}
+
+export interface ClusterInsets {
+  top: number
+  right: number
+  bottom: number
+  left: number
+}
+
+export interface ClusterProfile {
+  slot: number | null
+  vehicleId: string
+  aspect: number
+  width: number
+  height: number
+  pageCount: number
+  insets: ClusterInsets
+  physicalBlinkers: boolean
+  electric: boolean
+}
+
+export interface ClusterStatus {
+  drawing: boolean
+  fps: number
+  supported: boolean | null
+  activeDesign: ClusterDesign
+  vehicle: string | null
+}
+
+/** Single-player AI vehicle published from Prism3D memory (`westplay_shared::cluster::TrafficVehicle`). */
+export interface TrafficVehicle {
+  id: number
+  x: number
+  y: number
+  z: number
+  heading: number
+  speed: number
+  accel: number
+  width: number
+  height: number
+  length: number
+  /** 0=car, 1=truck, 2=bus, 3=trailer, 4=police/emergency, 5=van */
+  kind: number
+  /** bit0=braking, bit1=left blinker, bit2=right blinker, bit3=headlights, bit4=parked */
+  flags: number
+}
+
+export interface ClusterMediaSnapshot {
+  playing: boolean
+  title: string
+  artist: string
+  artwork: string | null
+  source: string
+  position: number
+  duration: number
+}
+
+export interface ClusterNavSnapshot {
+  active: boolean
+  turn: string | null
+  angle: number
+  roundaboutExit: number | null
+  distanceToTurn: number | null
+  roadName: string | null
+  remainingDistance: number
+  remainingTime: number
+  nextSpeedLimit: number | null
+  speedCameraDistance: number | null
+  speedCameraLimit: number | null
+  lanes: { directions: LaneDirection[]; recommended: boolean }[]
 }
 
 /** The time the cab's clock shows (minutes since day 0, 00:00): the game's, or in a Convoy session the
@@ -242,7 +450,14 @@ export type HostMessage =
       performance?: PerformanceMode
       /** Whether low-spec / lite rendering is currently active (resolved from `performance` + GPU/FPS telemetry). */
       lite?: boolean
+      /** Digital instrument cluster configuration (`westplay_host::settings::ClusterSettings`). */
+      cluster?: ClusterSettings
     }
+  | ({ type: 'clusterProfile' } & ClusterProfile)
+  | ({ type: 'clusterStatus' } & ClusterStatus)
+  | { type: 'traffic'; vehicles: TrafficVehicle[] }
+  | { type: 'clusterMedia'; data: ClusterMediaSnapshot | null }
+  | { type: 'clusterNav'; data: ClusterNavSnapshot | null }
   /** The player's own wallpapers and icon sets (shared/customize.ts), their files at `CABIN_FILES`. */
   | { type: 'customize'; wallpapers: CustomWallpaper[]; iconSets: IconSet[] }
   /** The music's spectrum as it plays, while the page asks for it (`spectrum`): bars from the lows to the
@@ -501,6 +716,14 @@ export type PageMessage =
   | { type: 'truckStrip'; strip: 'auto' | 'off' }
   /** Performance mode chosen in Settings › Appearance (`auto`, `lite`, `quality`). */
   | { type: 'performance'; mode: PerformanceMode }
+  /** Updated digital instrument cluster settings from the in-cabin Cluster app. */
+  | { type: 'clusterSettings'; settings: ClusterSettings }
+  /** Manually advance to the next enabled cluster design from the in-cabin Cluster app. */
+  | { type: 'clusterCycle' }
+  /** Unified media snapshot bridged from cabin UI to cluster.html. */
+  | { type: 'clusterMedia'; data: ClusterMediaSnapshot | null }
+  /** Active navigation guidance snapshot bridged from cabin UI to cluster.html. */
+  | { type: 'clusterNav'; data: ClusterNavSnapshot | null }
   /** The players' tone, set in Settings › Equalizer: the player's curve, and whether it plays (Custom) or the
    * speakers as tuned (Recommended); kept with WestPlay's settings and played by every player. */
   | ({ type: 'equalizer'; custom: boolean } & Equalizer)
