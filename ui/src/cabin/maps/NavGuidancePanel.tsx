@@ -97,10 +97,10 @@ export function NavGuidancePanelView({
           {trip && (
             <>
               <div className="nav-trip-metrics">
-                <span className="nav-metric">{trip.distance}</span>
-                <span className="nav-metric">{trip.totalTime}</span>
-                <span className="nav-metric nav-metric-eta">
-                  {trip.arrival}
+                <span className="nav-metric nav-metric-distance">{trip.distance}</span>
+                <span className="nav-metric nav-metric-time">{trip.totalTime}</span>
+                <span className={`nav-metric nav-metric-eta${trip.arrivalDayDelta > 0 ? ' is-cross-day' : ''}`}>
+                  <span className="nav-eta-time">{trip.arrival}</span>
                   {trip.arrivalDayDelta > 0 && <sup className="nav-day-delta">+{trip.arrivalDayDelta}</sup>}
                   <span className="nav-eta-suffix">{text.arrival}</span>
                 </span>
@@ -220,7 +220,9 @@ function FuelRangeCallout({
         }}
       >
         <FuelGaugeGlyph />
-        <span>{busyFuel ? text.destinations.quickStops.searching : text.nav.fuelInsufficient}</span>
+        <span className="nav-fuel-text">
+          {busyFuel ? text.destinations.quickStops.searching : text.nav.fuelInsufficient}
+        </span>
       </button>
     )
   }
@@ -235,7 +237,9 @@ function FuelRangeCallout({
         }}
       >
         <FuelGaugeGlyph />
-        <span>{busyFuel ? text.destinations.quickStops.searching : text.nav.fuelLow(trip.fuelRemainingText)}</span>
+        <span className="nav-fuel-text">
+          {busyFuel ? text.destinations.quickStops.searching : text.nav.fuelLow(trip.fuelRemainingText)}
+        </span>
       </button>
     )
   }
@@ -243,7 +247,7 @@ function FuelRangeCallout({
     return (
       <span className="nav-fuel-info fuel-ok">
         <FuelGaugeGlyph />
-        <span>{text.nav.fuelRemaining(trip.fuelRemainingText)}</span>
+        <span className="nav-fuel-text">{text.nav.fuelRemaining(trip.fuelRemainingText)}</span>
       </span>
     )
   }

@@ -16,7 +16,7 @@
   --nav-inset-left: calc(var(--content-left) / var(--nav-ui-scale, 1));
   --nav-inset-edge: calc((var(--edge) + var(--nav-corner-inset, 8px)) / var(--nav-ui-scale, 1));
   --nav-left-card-width: min(
-    376px,
+    416px,
     calc((100% - var(--content-left) - var(--edge) - var(--nav-corner-inset) - 210px) / var(--nav-ui-scale, 1))
   );
   --nav-glass-bg: linear-gradient(158deg, rgb(52 86 94 / 0.84) 0%, rgb(36 64 72 / 0.9) 100%);
@@ -28,6 +28,9 @@
   --nav-accent: #18d195;
   --nav-accent-strong: #0fb880;
   --nav-accent-soft: rgb(24 209 149 / 0.22);
+  --nav-metric-distance: var(--nav-accent);
+  --nav-eta-cross-day: #ffaa2b;
+  --nav-eta-cross-day-soft: rgb(255 170 43 / 0.18);
   --nav-ink: #ffffff;
   --nav-ink-dim: rgb(224 242 246 / 0.78);
   --nav-range-ok: #f6ca45;
@@ -48,6 +51,9 @@
   --nav-accent: #0ea674;
   --nav-accent-strong: #0b8a60;
   --nav-accent-soft: rgb(14 166 116 / 0.14);
+  --nav-metric-distance: var(--nav-accent-strong);
+  --nav-eta-cross-day: #d95d00;
+  --nav-eta-cross-day-soft: rgb(217 93 0 / 0.14);
   --nav-ink: #0f242c;
   --nav-ink-dim: rgb(15 36 44 / 0.66);
   --nav-range-ok: #9e6b00;
@@ -1088,7 +1094,7 @@
   .map-tile.map-navigation {
     --nav-corner-inset: max(6px, calc((var(--panel-radius) - 24px) * var(--corner-inset)));
     --nav-left-card-width: min(
-      328px,
+      368px,
       calc((100% - var(--content-left) - var(--edge) - var(--nav-corner-inset) - 180px) / var(--nav-ui-scale, 1))
     );
   }

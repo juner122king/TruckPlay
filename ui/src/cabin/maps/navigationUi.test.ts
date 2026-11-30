@@ -259,12 +259,13 @@ describe('NavGuidancePanelView unified top-left card & detached lane bar', () =>
     expect(html).toContain('nav-distance-unit">km<')
     expect(html).toContain('nav-then-inline')
     expect(html).toContain('随后')
-    expect(html).toContain('28 km')
-    expect(html).toContain('34 分钟')
-    expect(html).toContain('00:25')
+    expect(html).toContain('nav-metric-distance">28 km<')
+    expect(html).toContain('nav-metric-time">34 分钟<')
+    expect(html).toContain('nav-metric nav-metric-eta is-cross-day')
+    expect(html).toContain('nav-eta-time">00:25<')
     expect(html).toContain('nav-day-delta">+1<')
     expect(html).not.toContain('nav-stops-chip')
-    expect(html).toContain('预计到达剩 62 km')
+    expect(html).toContain('nav-fuel-text">预计到达剩 62 km<')
     expect(html).toContain('nav-exit-btn')
     expect(html).toContain('退出')
     expect(html).toContain('nav-progress-bar')
@@ -274,13 +275,20 @@ describe('NavGuidancePanelView unified top-left card & detached lane bar', () =>
     expect(html).not.toContain('traffic-pill')
   })
 
-  it('locks the exit button on an active freight job and renders actionable danger fuel callout', () => {
+  it('locks the exit button on an active freight job and omits cross-day highlight when arriving same day', () => {
     const html = renderToStaticMarkup(
       createElement(NavGuidancePanelView, {
         shown: null,
         leaving: null,
         closing: false,
-        trip: { ...sampleTrip, onJob: true, fuelStatus: 'insufficient', fuelRemainingText: null },
+        trip: {
+          ...sampleTrip,
+          arrival: '22:58',
+          arrivalDayDelta: 0,
+          onJob: true,
+          fuelStatus: 'insufficient',
+          fuelRemainingText: null,
+        },
         activeLanes: null,
         activeTurn: null,
         camera: null,
@@ -289,11 +297,14 @@ describe('NavGuidancePanelView unified top-left card & detached lane bar', () =>
         text: zhStrings,
       }),
     )
+    expect(html).not.toContain('is-cross-day')
+    expect(html).not.toContain('nav-day-delta')
+    expect(html).toContain('nav-eta-time">22:58<')
     expect(html).toContain('nav-exit-btn is-locked')
     expect(html).toContain('aria-disabled="true"')
     expect(html).toContain('任务中')
     expect(html).toContain('fuel-danger is-action')
-    expect(html).toContain('油量不足 · 需沿途加油')
+    expect(html).toContain('nav-fuel-text">油量不足 · 需沿途加油<')
     expect(html).not.toContain('nav-lane-card')
   })
 })
