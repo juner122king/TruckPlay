@@ -1,4 +1,5 @@
 import { AssistCanvas } from '../assist/AssistCanvas'
+import { ClusterManeuverGlyph, CruiseGlyph } from '../components/ClusterGlyphs'
 import { SpeedLimitSign } from '../components/DialGauge'
 import {
   type ClusterState,
@@ -26,7 +27,7 @@ export function AssistView({ state, preview = false }: Props) {
     <div className="cl-assist-view">
       <AssistCanvas state={state} preview={preview} />
 
-      {/* Top-left clean Tesla-style floating speed + gear + speed limit HUD */}
+      {/* Top-left frameless CarPlay Ultra / Tesla minimalist driving readout */}
       <div className="cl-assist-hud-left">
         <div className="cl-assist-speed-row">
           <span className="cl-assist-speed">{spd}</span>
@@ -50,24 +51,36 @@ export function AssistView({ state, preview = false }: Props) {
               currentSpeedMs={t.speed}
             />
           )}
-          {cruise && <span className="cl-bar-pill cl-bar-cruise">ACC {cruise}</span>}
+          {cruise && (
+            <span className="cl-assist-acc">
+              <CruiseGlyph className="cl-bar-svg" />
+              {cruise}
+            </span>
+          )}
         </div>
       </div>
 
-      {/* Top-right compact floating turn guidance pill */}
+      {/* Top-right compact floating maneuver capsule */}
       {(nav?.active || t.navigationDistance > 50) && (
         <div className="cl-assist-hud-right">
-          <div className="cl-assist-nav-dist">
-            {nav?.distanceToTurn != null
-              ? formatDistance(nav.distanceToTurn, mph)
-              : formatDistance(t.navigationDistance, mph)}
-          </div>
-          <div className="cl-assist-nav-road">{nav?.roadName ?? (zh ? '按路线行驶' : 'Follow Route')}</div>
-          {t.navigationTime > 0 && (
-            <div className="cl-assist-nav-eta">
-              {formatDistance(t.navigationDistance, mph)} · {formatDuration(t.navigationTime)}
+          <ClusterManeuverGlyph
+            turn={nav?.turn}
+            roundaboutExit={nav?.roundaboutExit}
+            className="cl-assist-maneuver"
+          />
+          <div className="cl-assist-nav-copy">
+            <div className="cl-assist-nav-dist">
+              {nav?.distanceToTurn != null
+                ? formatDistance(nav.distanceToTurn, mph)
+                : formatDistance(t.navigationDistance, mph)}
             </div>
-          )}
+            <div className="cl-assist-nav-road">{nav?.roadName ?? (zh ? '按路线行驶' : 'Follow Route')}</div>
+            {t.navigationTime > 0 && (
+              <div className="cl-assist-nav-eta">
+                {formatDistance(t.navigationDistance, mph)} · {formatDuration(t.navigationTime)}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

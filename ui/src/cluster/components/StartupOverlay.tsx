@@ -18,10 +18,12 @@ export function StartupOverlay({ truck, accent, elapsedMs, showStartup }: Props)
 
   return (
     <div className={`cl-startup ${fading ? 'cl-startup-fade' : ''}`}>
-      <div className="cl-startup-glow" style={{ background: `radial-gradient(circle, ${accent}55, transparent 70%)` }} />
       <div className={`cl-startup-title ${isCursive ? 'cl-startup-cursive' : ''}`}>{title}</div>
       {truck?.name && <div className="cl-startup-sub">{truck.name}</div>}
-      <div className="cl-startup-line" style={{ background: `linear-gradient(90deg, transparent, ${accent}, transparent)` }} />
+      <div
+        className="cl-startup-line"
+        style={{ background: `linear-gradient(90deg, transparent, color-mix(in oklab, ${accent} 78%, white), transparent)` }}
+      />
     </div>
   )
 }

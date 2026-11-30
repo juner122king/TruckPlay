@@ -1,3 +1,4 @@
+import { MusicNoteGlyph } from '../components/ClusterGlyphs'
 import { SpeedLimitSign } from '../components/DialGauge'
 import { type ClusterState, formatGearLabel, isZhLang, speedUnit, speedValue } from '../state/clusterStore'
 
@@ -20,13 +21,13 @@ export function MusicView({ state }: Props) {
 
   return (
     <div className="cl-music-layout">
-      {/* Left compact driving telemetry column */}
+      {/* Left frameless CarPlay Ultra driving column */}
       <div className="cl-music-drive">
         <div className="cl-music-speed">{spd}</div>
         <div className="cl-music-unit">{speedUnit(mph)}</div>
         <div className="cl-music-meta">
           {settings.showGear && (
-            <span className="cl-center-pill">
+            <span className="cl-center-chip">
               {gear.mode}
               {gear.number}
             </span>
@@ -42,17 +43,16 @@ export function MusicView({ state }: Props) {
         </div>
       </div>
 
-      {/* Right rich Now Playing stage */}
+      <div className="cl-v-divider" aria-hidden="true" />
+
+      {/* Right clean Now Playing stage */}
       <div className="cl-music-stage">
         <div className="cl-music-cover">
           {media?.artwork ? (
             <img src={media.artwork} alt="" className="cl-music-cover-img" />
           ) : (
-            <div
-              className="cl-music-cover-fallback"
-              style={{ background: `linear-gradient(135deg, ${settings.accentColor}aa, #1e293b)` }}
-            >
-              ♪
+            <div className="cl-music-cover-fallback">
+              <MusicNoteGlyph className="cl-music-fallback-svg" />
             </div>
           )}
         </div>
@@ -61,7 +61,7 @@ export function MusicView({ state }: Props) {
           <div className="cl-music-source">
             <span>{media?.source ?? (zh ? '车机媒体' : 'MEDIA')}</span>
             {media?.playing && (
-              <span className="cl-eq-bars" style={{ color: settings.accentColor }}>
+              <span className="cl-eq-bars" style={{ color: settings.accentColor }} aria-hidden="true">
                 <i />
                 <i />
                 <i />
@@ -69,13 +69,13 @@ export function MusicView({ state }: Props) {
             )}
           </div>
           <div className="cl-music-title">{media?.title ?? (zh ? '当前无正在播放的音乐' : 'Nothing Playing')}</div>
-          <div className="cl-music-artist">{media?.artist ?? (zh ? '打开音乐应用开始播放' : 'Start playback from Cabin apps')}</div>
+          <div className="cl-music-artist">{media?.artist ?? (zh ? '在车机端打开音乐应用开始播放' : 'Start playback from Cabin apps')}</div>
 
           <div className="cl-music-progress-wrap">
             <div className="cl-music-progress-track">
               <div
                 className="cl-music-progress-fill"
-                style={{ width: `${progress}%`, background: settings.accentColor }}
+                style={{ width: `${progress}%`, background: 'rgba(255, 255, 255, 0.92)' }}
               />
             </div>
             <div className="cl-music-times">

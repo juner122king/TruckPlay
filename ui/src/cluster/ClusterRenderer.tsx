@@ -22,13 +22,9 @@ interface Props {
   preview?: boolean
 }
 
-function hexToSoftRgba(hex: string): string {
-  const clean = hex.replace('#', '')
-  if (clean.length !== 6) return 'rgba(56, 189, 248, 0.28)'
-  const r = parseInt(clean.slice(0, 2), 16)
-  const g = parseInt(clean.slice(2, 4), 16)
-  const b = parseInt(clean.slice(4, 6), 16)
-  return `rgba(${r}, ${g}, ${b}, 0.30)`
+function clampInsetPct(fraction: number): string {
+  if (!Number.isFinite(fraction) || fraction <= 0) return '0%'
+  return `${(Math.min(0.25, fraction) * 100).toFixed(2)}%`
 }
 
 export function ClusterRenderer({ state, settingsOverride, preview = false }: Props) {
@@ -38,12 +34,11 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
 
   const insets = preview ? { top: 0, right: 0, bottom: 0, left: 0 } : profile.insets
   const styleVars = {
-    '--accent': settings.accentColor,
-    '--accent-soft': hexToSoftRgba(settings.accentColor),
-    paddingTop: insets.top,
-    paddingRight: insets.right,
-    paddingBottom: insets.bottom,
-    paddingLeft: insets.left,
+    '--cl-accent': settings.accentColor,
+    paddingTop: clampInsetPct(insets.top),
+    paddingRight: clampInsetPct(insets.right),
+    paddingBottom: clampInsetPct(insets.bottom),
+    paddingLeft: clampInsetPct(insets.left),
   } as CSSProperties
 
   const startupElapsed = electricsTurnedOnAt > 0 ? nowMs - electricsTurnedOnAt : -1

@@ -7,31 +7,47 @@ interface Props {
   ambientFromArtwork?: boolean
 }
 
+/**
+ * Restrained Apple CarPlay Ultra optical ambient backgrounds.
+ * Every theme stays anchored to pure optical black (`#000`) so the cluster melts cleanly
+ * into the cab bezel while maintaining high contrast for all foreground typography.
+ */
 const PRESET_GRADIENTS: Record<ClusterBackground, string> = {
-  none: 'linear-gradient(180deg, #05070b 0%, #090d14 100%)',
-  glow: 'radial-gradient(ellipse 70% 80% at 50% 100%, var(--accent-soft), transparent 72%), linear-gradient(180deg, #060911 0%, #0a101d 100%)',
-  aurora: 'radial-gradient(ellipse 65% 60% at 22% 20%, rgba(16,185,129,0.28), transparent 65%), radial-gradient(ellipse 60% 60% at 80% 30%, rgba(56,189,248,0.26), transparent 68%), radial-gradient(ellipse 70% 70% at 52% 95%, rgba(139,92,246,0.22), transparent 70%), #050812',
-  sunset: 'radial-gradient(ellipse 75% 65% at 50% 92%, rgba(251,146,60,0.34), transparent 68%), radial-gradient(ellipse 55% 55% at 20% 18%, rgba(236,72,153,0.24), transparent 65%), linear-gradient(180deg, #0d0816 0%, #1c1020 100%)',
-  ocean: 'radial-gradient(ellipse 75% 70% at 50% 95%, rgba(6,182,212,0.30), transparent 72%), radial-gradient(ellipse 50% 50% at 80% 15%, rgba(37,99,235,0.24), transparent 65%), linear-gradient(180deg, #040b18 0%, #07192d 100%)',
-  forest: 'radial-gradient(ellipse 70% 70% at 50% 95%, rgba(34,197,94,0.26), transparent 72%), radial-gradient(ellipse 55% 50% at 18% 20%, rgba(16,185,129,0.20), transparent 65%), linear-gradient(180deg, #040e0a 0%, #081c15 100%)',
-  midnight: 'radial-gradient(ellipse 80% 65% at 50% 15%, rgba(99,102,241,0.26), transparent 70%), linear-gradient(180deg, #040614 0%, #090d22 100%)',
-  ember: 'radial-gradient(ellipse 75% 70% at 50% 100%, rgba(239,68,68,0.32), transparent 72%), radial-gradient(ellipse 55% 45% at 85% 25%, rgba(245,158,11,0.20), transparent 62%), linear-gradient(180deg, #100608 0%, #1d0c0e 100%)',
-  carbon: 'repeating-linear-gradient(45deg, rgba(255,255,255,0.03) 0 4px, transparent 4px 10px), repeating-linear-gradient(-45deg, rgba(255,255,255,0.025) 0 4px, transparent 4px 10px), radial-gradient(ellipse 65% 75% at 50% 100%, var(--accent-soft), transparent 75%), #090b10',
-  mesh: 'radial-gradient(circle at 18% 26%, var(--accent-soft), transparent 46%), radial-gradient(circle at 82% 28%, rgba(168,85,247,0.22), transparent 46%), radial-gradient(circle at 50% 88%, rgba(14,165,233,0.20), transparent 52%), #070a14',
-  grid: 'linear-gradient(rgba(255,255,255,0.045) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.045) 1px, transparent 1px), radial-gradient(ellipse 70% 65% at 50% 100%, var(--accent-soft), transparent 74%), #050810',
-  horizon: 'linear-gradient(180deg, #060913 0%, #0d1527 48%, rgba(56,189,248,0.22) 50%, #070c17 53%, #04070d 100%)',
+  none: '#000000',
+  glow: 'radial-gradient(ellipse 64% 58% at 50% 108%, var(--cl-accent-wash), transparent 72%), #000000',
+  aurora:
+    'radial-gradient(ellipse 52% 48% at 22% 102%, rgba(48, 209, 88, 0.13), transparent 70%), radial-gradient(ellipse 56% 52% at 78% 100%, rgba(10, 132, 255, 0.14), transparent 72%), #000000',
+  sunset:
+    'radial-gradient(ellipse 66% 54% at 50% 108%, rgba(255, 149, 0, 0.15), transparent 70%), radial-gradient(ellipse 46% 40% at 18% 96%, rgba(255, 55, 95, 0.10), transparent 68%), #000000',
+  ocean:
+    'radial-gradient(ellipse 68% 58% at 50% 108%, rgba(10, 132, 255, 0.16), transparent 72%), radial-gradient(ellipse 48% 42% at 82% 8%, rgba(100, 210, 255, 0.08), transparent 65%), #000000',
+  forest:
+    'radial-gradient(ellipse 64% 56% at 50% 108%, rgba(48, 209, 88, 0.14), transparent 72%), radial-gradient(ellipse 46% 42% at 20% 10%, rgba(0, 218, 195, 0.07), transparent 65%), #000000',
+  midnight:
+    'radial-gradient(ellipse 72% 52% at 50% -8%, rgba(94, 92, 230, 0.16), transparent 70%), radial-gradient(ellipse 50% 42% at 50% 108%, rgba(10, 132, 255, 0.08), transparent 72%), #000000',
+  ember:
+    'radial-gradient(ellipse 66% 56% at 50% 108%, rgba(255, 69, 58, 0.16), transparent 72%), radial-gradient(ellipse 44% 38% at 84% 96%, rgba(255, 159, 10, 0.09), transparent 68%), #000000',
+  carbon:
+    'repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.018) 0 2px, transparent 2px 6px), repeating-linear-gradient(-45deg, rgba(255, 255, 255, 0.014) 0 2px, transparent 2px 6px), radial-gradient(ellipse 68% 60% at 50% 108%, var(--cl-accent-wash-subtle), transparent 74%), #020305',
+  mesh:
+    'radial-gradient(ellipse 52% 48% at 24% 88%, var(--cl-accent-wash), transparent 66%), radial-gradient(ellipse 48% 44% at 78% 18%, rgba(94, 92, 230, 0.11), transparent 66%), #000000',
+  grid:
+    'linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px), radial-gradient(ellipse 64% 58% at 50% 106%, var(--cl-accent-wash-subtle), transparent 72%), #000000',
+  horizon:
+    'radial-gradient(ellipse 68% 34% at 50% 50%, var(--cl-accent-wash-subtle), transparent 70%), linear-gradient(180deg, #000000 0%, #05070c 49.5%, #020306 50.5%, #000000 100%)',
 }
 
 export function BackgroundLayer({ background, accent, artwork, ambientFromArtwork }: Props) {
   const isGrid = background === 'grid'
   return (
     <div
-      className="cl-bg"
+      className={`cl-bg ${isGrid ? 'cl-bg-grid' : ''}`}
       style={{
         background: PRESET_GRADIENTS[background] ?? PRESET_GRADIENTS.glow,
-        backgroundSize: isGrid ? '44px 44px, 44px 44px, 100% 100%' : undefined,
+        backgroundSize: isGrid ? '48px 48px, 48px 48px, 100% 100%' : undefined,
       }}
     >
+      {isGrid && <div className="cl-bg-vignette" />}
       {ambientFromArtwork && artwork && (
         <div
           className="cl-bg-artwork"
@@ -44,7 +60,7 @@ export function BackgroundLayer({ background, accent, artwork, ambientFromArtwor
         <div
           className="cl-bg-horizon-line"
           style={{
-            background: `linear-gradient(90deg, transparent 5%, ${accent}aa 50%, transparent 95%)`,
+            background: `linear-gradient(90deg, transparent 8%, color-mix(in oklab, ${accent} 52%, transparent) 50%, transparent 92%)`,
           }}
         />
       )}

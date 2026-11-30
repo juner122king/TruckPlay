@@ -1,3 +1,4 @@
+import { ClusterLaneArrow, ClusterManeuverGlyph } from '../components/ClusterGlyphs'
 import { SpeedLimitSign } from '../components/DialGauge'
 import {
   type ClusterState,
@@ -24,19 +25,25 @@ export function MapView({ state, preview = false }: Props) {
   return (
     <div className="cl-map-full">
       <ClusterMiniMap state={state} preview={preview} />
+      <div className="cl-map-vignette" aria-hidden="true" />
 
-      {/* Top floating turn-by-turn guidance card */}
+      {/* Top floating CarPlay Ultra turn-by-turn guidance capsule */}
       {nav?.active && (
         <div className="cl-map-turn-banner">
-          <div className="cl-map-turn-dist">
-            {nav.distanceToTurn != null ? formatDistance(nav.distanceToTurn, mph) : formatDistance(t.navigationDistance, mph)}
+          <ClusterManeuverGlyph turn={nav.turn} roundaboutExit={nav.roundaboutExit} className="cl-map-turn-svg" />
+          <div className="cl-map-turn-copy">
+            <div className="cl-map-turn-dist">
+              {nav.distanceToTurn != null
+                ? formatDistance(nav.distanceToTurn, mph)
+                : formatDistance(t.navigationDistance, mph)}
+            </div>
+            <div className="cl-map-turn-road">{nav.roadName ?? (zh ? '沿导航路线行驶' : 'Continue on route')}</div>
           </div>
-          <div className="cl-map-turn-road">{nav.roadName ?? (zh ? '沿导航路线行驶' : 'Continue on route')}</div>
           {nav.lanes.length > 0 && (
             <div className="cl-map-lanes">
               {nav.lanes.map((lane, i) => (
                 <span key={i} className={`cl-lane-chip ${lane.recommended ? 'cl-lane-rec' : ''}`}>
-                  {lane.directions.includes('left') ? '↰' : lane.directions.includes('right') ? '↱' : '↑'}
+                  <ClusterLaneArrow directions={lane.directions} className="cl-lane-svg" />
                 </span>
               ))}
             </div>
@@ -44,14 +51,14 @@ export function MapView({ state, preview = false }: Props) {
         </div>
       )}
 
-      {/* Bottom translucent glass driving HUD */}
-      <div className="cl-map-glass-hud">
+      {/* Bottom minimal dark floating driving pill */}
+      <div className="cl-map-hud">
         <div className="cl-map-hud-speed">
           <strong>{spd}</strong>
           <span>{speedUnit(mph)}</span>
         </div>
         {settings.showGear && (
-          <span className="cl-center-pill">
+          <span className="cl-center-chip">
             {gear.mode}
             {gear.number}
           </span>
@@ -65,9 +72,10 @@ export function MapView({ state, preview = false }: Props) {
             currentSpeedMs={t.speed}
           />
         )}
+        <span className="cl-bar-sep" aria-hidden="true" />
         <div className="cl-map-hud-eta">
+          <strong>{t.navigationTime > 0 ? formatDuration(t.navigationTime) : zh ? '自由巡航' : 'Free Roam'}</strong>
           <span>{t.navigationDistance > 50 ? formatDistance(t.navigationDistance, mph) : zh ? '无路线' : 'No Route'}</span>
-          {t.navigationTime > 0 && <strong>{formatDuration(t.navigationTime)}</strong>}
         </div>
       </div>
     </div>

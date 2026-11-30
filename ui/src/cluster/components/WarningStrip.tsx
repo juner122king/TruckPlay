@@ -1,5 +1,25 @@
 import type { ClusterState } from '../state/clusterStore'
 import { showCheckEngineWarning, showOilPressureWarning } from '../state/clusterStore'
+import {
+  AdBlueGlyph,
+  AirPressureGlyph,
+  BatteryGlyph,
+  BeaconGlyph,
+  CheckEngineGlyph,
+  CoolantTempGlyph,
+  DiffLockGlyph,
+  EngineBrakeGlyph,
+  FuelPumpGlyph,
+  HighBeamGlyph,
+  LiftAxleGlyph,
+  LowBeamGlyph,
+  OilCanGlyph,
+  ParkingBrakeGlyph,
+  PosLightGlyph,
+  RetarderGlyph,
+  TurnSignalGlyph,
+  WiperGlyph,
+} from './ClusterGlyphs'
 
 interface Props {
   state: ClusterState
@@ -28,38 +48,106 @@ export function WarningStrip({ state }: Props) {
   return (
     <div className="cl-warning-strip">
       <div className={`cl-blinker ${leftBlink ? 'cl-blinker-on' : ''}`} aria-label="Left indicator">
-        ◀
+        <TurnSignalGlyph dir="left" className="cl-blinker-svg" />
       </div>
 
       {settings.showWarnings && (
-        <div className="cl-lamps">
-          {t.parkingBrake && <span className="cl-lamp cl-lamp-red">P</span>}
+        <div className="cl-lamps" role="status" aria-label="Vehicle indicators">
+          {t.parkingBrake && (
+            <span className="cl-lamp cl-lamp-red" title="Parking Brake">
+              <ParkingBrakeGlyph className="cl-lamp-svg" />
+            </span>
+          )}
           {t.highBeam ? (
-            <span className="cl-lamp cl-lamp-blue">HIGH</span>
+            <span className="cl-lamp cl-lamp-blue" title="High Beam">
+              <HighBeamGlyph className="cl-lamp-svg" />
+            </span>
           ) : t.lowBeam ? (
-            <span className="cl-lamp cl-lamp-green">LOW</span>
+            <span className="cl-lamp cl-lamp-green" title="Low Beam">
+              <LowBeamGlyph className="cl-lamp-svg" />
+            </span>
           ) : t.lightParking ? (
-            <span className="cl-lamp cl-lamp-green">POS</span>
+            <span className="cl-lamp cl-lamp-green" title="Position Lights">
+              <PosLightGlyph className="cl-lamp-svg" />
+            </span>
           ) : null}
-          {retarderActive && <span className="cl-lamp cl-lamp-amber">RET {t.retarderLevel}</span>}
-          {t.motorBrake && <span className="cl-lamp cl-lamp-amber">ENG BRK</span>}
-          {t.differentialLock && <span className="cl-lamp cl-lamp-amber">DIFF</span>}
-          {t.liftAxleIndicator && <span className="cl-lamp cl-lamp-amber">AXLE</span>}
-          {t.trailerLiftAxleIndicator && <span className="cl-lamp cl-lamp-amber">TRL AXLE</span>}
-          {t.lightBeacon && <span className="cl-lamp cl-lamp-amber">BEACON</span>}
-          {t.wipers && <span className="cl-lamp cl-lamp-cyan">WIPER</span>}
-          {airWarn && <span className="cl-lamp cl-lamp-red">AIR</span>}
-          {oilWarn && <span className="cl-lamp cl-lamp-red">OIL</span>}
-          {waterWarn && <span className="cl-lamp cl-lamp-red">TEMP</span>}
-          {battWarn && <span className="cl-lamp cl-lamp-red">BATT</span>}
-          {checkEngine && <span className="cl-lamp cl-lamp-amber">CHECK</span>}
-          {fuelWarn && <span className="cl-lamp cl-lamp-amber">FUEL</span>}
-          {adblueWarn && <span className="cl-lamp cl-lamp-amber">ADBLUE</span>}
+          {retarderActive && (
+            <span className="cl-lamp cl-lamp-amber" title={`Retarder ${t.retarderLevel}`}>
+              <RetarderGlyph className="cl-lamp-svg" />
+              <span className="cl-lamp-num">{t.retarderLevel}</span>
+            </span>
+          )}
+          {t.motorBrake && (
+            <span className="cl-lamp cl-lamp-amber" title="Engine Brake">
+              <EngineBrakeGlyph className="cl-lamp-svg" />
+            </span>
+          )}
+          {t.differentialLock && (
+            <span className="cl-lamp cl-lamp-amber" title="Differential Lock">
+              <DiffLockGlyph className="cl-lamp-svg" />
+            </span>
+          )}
+          {t.liftAxleIndicator && (
+            <span className="cl-lamp cl-lamp-amber" title="Lift Axle">
+              <LiftAxleGlyph className="cl-lamp-svg" />
+            </span>
+          )}
+          {t.trailerLiftAxleIndicator && (
+            <span className="cl-lamp cl-lamp-amber" title="Trailer Lift Axle">
+              <LiftAxleGlyph className="cl-lamp-svg" />
+              <span className="cl-lamp-num">T</span>
+            </span>
+          )}
+          {t.lightBeacon && (
+            <span className="cl-lamp cl-lamp-amber" title="Warning Beacon">
+              <BeaconGlyph className="cl-lamp-svg" />
+            </span>
+          )}
+          {t.wipers && (
+            <span className="cl-lamp cl-lamp-cyan" title="Wipers">
+              <WiperGlyph className="cl-lamp-svg" />
+            </span>
+          )}
+          {airWarn && (
+            <span className="cl-lamp cl-lamp-red" title="Low Air Pressure">
+              <AirPressureGlyph className="cl-lamp-svg" />
+            </span>
+          )}
+          {oilWarn && (
+            <span className="cl-lamp cl-lamp-red" title="Oil Pressure">
+              <OilCanGlyph className="cl-lamp-svg" />
+            </span>
+          )}
+          {waterWarn && (
+            <span className="cl-lamp cl-lamp-red" title="Coolant Temperature">
+              <CoolantTempGlyph className="cl-lamp-svg" />
+            </span>
+          )}
+          {battWarn && (
+            <span className="cl-lamp cl-lamp-red" title="Battery Voltage">
+              <BatteryGlyph className="cl-lamp-svg" />
+            </span>
+          )}
+          {checkEngine && (
+            <span className="cl-lamp cl-lamp-amber" title="Check Engine">
+              <CheckEngineGlyph className="cl-lamp-svg" />
+            </span>
+          )}
+          {fuelWarn && (
+            <span className="cl-lamp cl-lamp-amber" title="Low Fuel">
+              <FuelPumpGlyph className="cl-lamp-svg" />
+            </span>
+          )}
+          {adblueWarn && (
+            <span className="cl-lamp cl-lamp-amber" title="Low AdBlue">
+              <AdBlueGlyph className="cl-lamp-svg" />
+            </span>
+          )}
         </div>
       )}
 
       <div className={`cl-blinker ${rightBlink ? 'cl-blinker-on' : ''}`} aria-label="Right indicator">
-        ▶
+        <TurnSignalGlyph dir="right" className="cl-blinker-svg" />
       </div>
     </div>
   )

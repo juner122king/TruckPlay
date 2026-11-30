@@ -1,3 +1,4 @@
+import { ClusterManeuverGlyph } from '../components/ClusterGlyphs'
 import { DialGauge, SpeedLimitSign } from '../components/DialGauge'
 import {
   type ClusterState,
@@ -35,13 +36,32 @@ export function MapDialsView({ state, preview = false }: Props) {
           targetValue={cruiseSpd}
           badge={settings.showGear ? `${gear.mode}${gear.number}` : null}
           majorTicks={mph ? 9 : 7}
-          size={preview ? 185 : 370}
         />
       </div>
 
       <div className="cl-mapdials-right">
         <ClusterMiniMap state={state} preview={preview} />
+        <div className="cl-mapdials-fade" aria-hidden="true" />
+
         <div className="cl-mapdials-overlay">
+          {nav?.active && (
+            <ClusterManeuverGlyph
+              turn={nav.turn}
+              roundaboutExit={nav.roundaboutExit}
+              className="cl-mapdials-maneuver"
+            />
+          )}
+          <div className="cl-mapdials-info">
+            <div className="cl-mapdials-road">
+              {nav?.roadName ??
+                (t.navigationDistance > 50 ? (zh ? '导航进行中' : 'Navigating') : zh ? '自由巡航' : 'Free Roam')}
+            </div>
+            <div className="cl-mapdials-eta">
+              {t.navigationDistance > 50
+                ? `${formatDistance(t.navigationDistance, mph)} · ${formatDuration(t.navigationTime)}`
+                : `${Math.round(t.engineRpm)} RPM`}
+            </div>
+          </div>
           {settings.showSpeedLimit && (
             <SpeedLimitSign
               limitMs={t.navigationSpeedLimit}
@@ -51,16 +71,6 @@ export function MapDialsView({ state, preview = false }: Props) {
               currentSpeedMs={t.speed}
             />
           )}
-          <div className="cl-mapdials-info">
-            <div className="cl-mapdials-road">
-              {nav?.roadName ?? (t.navigationDistance > 50 ? (zh ? '导航进行中' : 'Navigating') : zh ? '自由巡航' : 'Free Roam')}
-            </div>
-            <div className="cl-mapdials-eta">
-              {t.navigationDistance > 50
-                ? `${formatDistance(t.navigationDistance, mph)} · ${formatDuration(t.navigationTime)}`
-                : `${Math.round(t.engineRpm)} RPM`}
-            </div>
-          </div>
         </div>
       </div>
     </div>

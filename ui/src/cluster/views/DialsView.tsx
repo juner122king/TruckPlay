@@ -1,3 +1,4 @@
+import { ClusterManeuverGlyph, MusicNoteGlyph, SpeedCameraGlyph } from '../components/ClusterGlyphs'
 import { DialGauge, SpeedLimitSign } from '../components/DialGauge'
 import {
   type ClusterState,
@@ -16,25 +17,6 @@ interface Props {
   preview?: boolean
 }
 
-function turnGlyph(turn: string | null): string {
-  switch (turn) {
-    case 'left':
-      return '↰'
-    case 'slight-left':
-      return '↖'
-    case 'right':
-      return '↱'
-    case 'slight-right':
-      return '↗'
-    case 'roundabout':
-      return '⟳'
-    case 'u-turn':
-      return '↶'
-    default:
-      return '↑'
-  }
-}
-
 export function DialsView({ state, preview = false }: Props) {
   const { telemetry: t, settings, profile, nav, media, job, trip, mph, isAts, language } = state
   const zh = isZhLang(language)
@@ -46,25 +28,28 @@ export function DialsView({ state, preview = false }: Props) {
   const shiftHint = computeShiftHint(t)
   const cruiseSpd = t.cruiseControlSpeed > 0.5 ? speedValue(t.cruiseControlSpeed, mph) : null
 
-  // Priority takeover widgets: reverse camera cue, speed camera warning, imminent maneuver
   const reverseActive = t.gear < 0
   const speedCamActive = Boolean(nav?.speedCameraDistance && nav.speedCameraDistance < 450)
 
   const renderCenter = () => {
     if (reverseActive) {
       return (
-        <div className="cl-center-card cl-center-reverse">
-          <div className="cl-center-tag">{zh ? '倒车档' : 'REVERSE'}</div>
-          <div className="cl-center-big">R</div>
-          <div className="cl-center-sub">{zh ? '请注意车尾盲区' : 'Check mirrors & rear'}</div>
+        <div className="cl-center-focus cl-center-alert-warn">
+          <div className="cl-center-kicker">{zh ? '倒车档' : 'REVERSE'}</div>
+          <div className="cl-center-hero">R</div>
+          <div className="cl-center-sub">{zh ? '注意车尾与盲区' : 'Check mirrors & rear'}</div>
         </div>
       )
     }
+
     if (speedCamActive && nav) {
       return (
-        <div className="cl-center-card cl-center-alert">
-          <div className="cl-center-tag">📷 {zh ? '测速拍照' : 'SPEED CAMERA'}</div>
-          <div className="cl-center-big">{formatDistance(nav.speedCameraDistance ?? 0, mph)}</div>
+        <div className="cl-center-focus cl-center-alert-danger">
+          <div className="cl-center-kicker cl-kicker-icon">
+            <SpeedCameraGlyph className="cl-kicker-svg" />
+            <span>{zh ? '测速拍照' : 'SPEED CAMERA'}</span>
+          </div>
+          <div className="cl-center-hero">{formatDistance(nav.speedCameraDistance ?? 0, mph)}</div>
           {nav.speedCameraLimit ? (
             <div className="cl-center-sub">
               {zh ? '限速' : 'Limit'} {speedValue(nav.speedCameraLimit, mph)} {speedUnit(mph)}
@@ -77,11 +62,11 @@ export function DialsView({ state, preview = false }: Props) {
     switch (settings.centerContent) {
       case 'speed':
         return (
-          <div className="cl-center-card">
-            <div className="cl-center-big">{spd}</div>
-            <div className="cl-center-sub">{speedUnit(mph)}</div>
+          <div className="cl-center-focus">
+            <div className="cl-center-hero">{spd}</div>
+            <div className="cl-center-unit">{speedUnit(mph)}</div>
             {settings.showGear && (
-              <div className="cl-center-pill">
+              <div className="cl-center-chip">
                 {gear.mode}
                 {gear.number}
               </div>
@@ -90,9 +75,9 @@ export function DialsView({ state, preview = false }: Props) {
         )
       case 'gear':
         return (
-          <div className="cl-center-card">
-            <div className="cl-center-tag">{zh ? '当前档位' : 'GEAR'}</div>
-            <div className="cl-center-big">
+          <div className="cl-center-focus">
+            <div className="cl-center-kicker">{zh ? '当前档位' : 'GEAR'}</div>
+            <div className="cl-center-hero">
               {gear.mode}
               {gear.number}
             </div>
@@ -105,7 +90,7 @@ export function DialsView({ state, preview = false }: Props) {
             <ClusterMiniMap state={state} preview={preview} compact />
             {nav?.active && nav.distanceToTurn != null && (
               <div className="cl-center-map-badge">
-                <span>{turnGlyph(nav.turn)}</span>
+                <ClusterManeuverGlyph turn={nav.turn} roundaboutExit={nav.roundaboutExit} className="cl-inline-maneuver" />
                 <span>{formatDistance(nav.distanceToTurn, mph)}</span>
               </div>
             )}
@@ -113,8 +98,11 @@ export function DialsView({ state, preview = false }: Props) {
         )
       case 'music':
         return (
-          <div className="cl-center-card">
-            <div className="cl-center-tag">♪ {media?.source ?? (zh ? '媒体播放' : 'MEDIA')}</div>
+          <div className="cl-center-focus">
+            <div className="cl-center-kicker cl-kicker-icon">
+              <MusicNoteGlyph className="cl-kicker-svg" />
+              <span>{media?.source ?? (zh ? '媒体播放' : 'MEDIA')}</span>
+            </div>
             <div className="cl-center-title">{media?.title ?? (zh ? '未在播放' : 'Not Playing')}</div>
             <div className="cl-center-sub">{media?.artist ?? '—'}</div>
           </div>
@@ -122,8 +110,8 @@ export function DialsView({ state, preview = false }: Props) {
       case 'trip': {
         const avgCons = trip.distanceKm > 0.5 ? (trip.fuelUsedL / trip.distanceKm) * 100 : (t.fuelAvgConsumption ?? 0) * 100
         return (
-          <div className="cl-center-card">
-            <div className="cl-center-tag">{zh ? '本次行程' : 'TRIP'}</div>
+          <div className="cl-center-focus cl-center-ledger">
+            <div className="cl-center-kicker">{zh ? '本次行程' : 'TRIP'}</div>
             <div className="cl-center-kv">
               <span>{zh ? '里程' : 'Dist'}</span>
               <strong>{mph ? `${(trip.distanceKm * 0.621371).toFixed(1)} mi` : `${trip.distanceKm.toFixed(1)} km`}</strong>
@@ -141,13 +129,13 @@ export function DialsView({ state, preview = false }: Props) {
       }
       case 'job':
         return (
-          <div className="cl-center-card">
-            <div className="cl-center-tag">{zh ? '当前任务' : 'ACTIVE JOB'}</div>
+          <div className="cl-center-focus">
+            <div className="cl-center-kicker">{zh ? '当前任务' : 'ACTIVE JOB'}</div>
             {job?.active ? (
               <>
                 <div className="cl-center-title">{job.cargo}</div>
-                <div className="cl-center-sub">→ {job.destinationCity}</div>
-                <div className="cl-center-pill">{formatDistance(t.navigationDistance, mph)}</div>
+                <div className="cl-center-sub">{job.destinationCity}</div>
+                <div className="cl-center-chip">{formatDistance(t.navigationDistance, mph)}</div>
               </>
             ) : (
               <div className="cl-center-sub">{zh ? '自由驾驶模式' : 'Free Roam'}</div>
@@ -157,29 +145,31 @@ export function DialsView({ state, preview = false }: Props) {
       case 'navigation':
       default:
         return (
-          <div className="cl-center-card">
+          <div className="cl-center-focus">
             {nav?.active || t.navigationDistance > 50 ? (
               <>
-                <div className="cl-nav-arrow" style={{ color: settings.accentColor }}>
-                  {turnGlyph(nav?.turn ?? null)}
-                </div>
-                <div className="cl-center-title">
+                <ClusterManeuverGlyph
+                  turn={nav?.turn}
+                  roundaboutExit={nav?.roundaboutExit}
+                  className="cl-center-maneuver"
+                />
+                <div className="cl-center-nav-dist">
                   {nav?.distanceToTurn != null
                     ? formatDistance(nav.distanceToTurn, mph)
                     : formatDistance(t.navigationDistance, mph)}
                 </div>
                 <div className="cl-center-sub">{nav?.roadName ?? (zh ? '按导航行驶' : 'Follow Route')}</div>
                 {t.navigationTime > 0 && (
-                  <div className="cl-center-pill">
+                  <div className="cl-center-meta">
                     {formatDistance(t.navigationDistance, mph)} · {formatDuration(t.navigationTime)}
                   </div>
                 )}
               </>
             ) : (
               <>
-                <div className="cl-center-tag">{zh ? '巡航待命' : 'READY'}</div>
-                <div className="cl-center-big">{spd}</div>
-                <div className="cl-center-sub">{speedUnit(mph)}</div>
+                <div className="cl-center-kicker">{zh ? '巡航待命' : 'READY'}</div>
+                <div className="cl-center-hero">{spd}</div>
+                <div className="cl-center-unit">{speedUnit(mph)}</div>
               </>
             )}
           </div>
@@ -187,9 +177,7 @@ export function DialsView({ state, preview = false }: Props) {
     }
   }
 
-  // Right dial: EV Power/Regen kW mode vs Diesel RPM tachometer
   const evPower = Math.round(((t.effectiveThrottle ?? 0) - (t.effectiveBrake ?? 0) * 0.65) * 420)
-  const dialSize = preview ? 196 : 398
 
   return (
     <div className="cl-dials-layout">
@@ -202,9 +190,8 @@ export function DialsView({ state, preview = false }: Props) {
           style={settings.gaugeStyle}
           targetValue={cruiseSpd}
           badge={cruiseSpd ? `CC ${cruiseSpd}` : null}
-          badgeColor="#22c55e"
+          badgeColor="#30D158"
           majorTicks={mph ? 9 : 7}
-          size={dialSize}
         />
       </div>
 
@@ -232,7 +219,6 @@ export function DialsView({ state, preview = false }: Props) {
             style={settings.gaugeStyle}
             badge={settings.showGear ? `${gear.mode}${gear.number}` : null}
             majorTicks={6}
-            size={dialSize}
             evMode
           />
         ) : (
@@ -248,7 +234,6 @@ export function DialsView({ state, preview = false }: Props) {
             shiftHint={shiftHint}
             majorTicks={Math.max(5, Math.round(maxRpm / 500))}
             tickFormatter={(v) => (v / 1000).toFixed(1).replace(/\.0$/, '')}
-            size={dialSize}
           />
         )}
       </div>
