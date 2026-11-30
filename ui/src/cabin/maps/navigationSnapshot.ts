@@ -121,8 +121,12 @@ export function resetNavigationSnapshotCache(): void {
   tripBaseline = { routeId: null, baseline: 0 }
 }
 
+export type FuelArrivalStatus = 'none' | 'ok' | 'low' | 'insufficient'
+
 export interface QuantizedTripSnapshot {
   arrival: string
+  /** Whole game days crossed between now and estimated arrival (0 = today, 1 = tomorrow `+1`, etc.). */
+  arrivalDayDelta: number
   time: string
   stopTime: string | null
   totalTime: string
@@ -130,7 +134,13 @@ export interface QuantizedTripSnapshot {
   progressPercent: number
   stopCount: number
   onJob: boolean
+  /** Projected remaining fuel range upon arrival, quantized to flat primitives for shallow equality. */
+  fuelStatus: FuelArrivalStatus
+  fuelRemainingText: string | null
 }
+
+/** Remaining fuel range threshold (km) below which arrival range switches to a low-fuel amber warning. */
+const LOW_ARRIVAL_RANGE_KM = 80
 
 let tripBaseline: { routeId: number | null; baseline: number } = { routeId: null, baseline: 0 }
 
@@ -180,8 +190,26 @@ export function quantizedTripOf(
     telemetry.navigationDistance,
   )
   const progressPercent = calculateTripProgress(telemetry.navigationDistance, state.route, state.job, baseline)
+  const nowMinutes = cabClock(telemetry, state.clockShift)
+  const arriveMinutes = Math.round(nowMinutes + minutes)
+  const arrivalDayDelta = Math.max(0, Math.floor(arriveMinutes / 1440) - Math.floor(nowMinutes / 1440))
+
+  let fuelStatus: FuelArrivalStatus = 'none'
+  let fuelRemainingText: string | null = null
+  if (Number.isFinite(telemetry.fuelRange) && telemetry.fuelRange > 0) {
+    const remainingKm = telemetry.fuelRange - telemetry.navigationDistance / 1000
+    if (remainingKm <= 0) {
+      fuelStatus = 'insufficient'
+    } else {
+      const quantizedKm = Math.max(1, Math.round(remainingKm))
+      fuelStatus = quantizedKm < LOW_ARRIVAL_RANGE_KM ? 'low' : 'ok'
+      fuelRemainingText = formatTripDistance(quantizedKm * 1000, text.decimal, state.mph)
+    }
+  }
+
   return {
-    arrival: formatGameTime(Math.round(cabClock(telemetry, state.clockShift) + minutes), clock),
+    arrival: formatGameTime(arriveMinutes, clock),
+    arrivalDayDelta,
     time: stopTime ? `${stopTime} | ${totalTime}` : totalTime,
     stopTime,
     totalTime,
@@ -189,6 +217,8 @@ export function quantizedTripOf(
     progressPercent,
     stopCount: state.routeStops.length,
     onJob: state.job !== null,
+    fuelStatus,
+    fuelRemainingText,
   }
 }
 

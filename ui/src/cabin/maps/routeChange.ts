@@ -93,3 +93,45 @@ export function receiveDetours(id: number, seconds: (number | null)[]): void {
   detouring.get(id)?.(seconds)
   detouring.delete(id)
 }
+
+export interface RoutePreviewResult {
+  line: [number, number][]
+  length: number
+  seconds: number
+}
+
+const previewing = new Map<number, (result: RoutePreviewResult) => void>()
+
+/**
+ * Asks WestPlay's offline road-graph planner (crates/host planner.rs) to preview a chained route through
+ * ordered target nodes without modifying the game's active GPS. Returns an empty line outside the host
+ * or when no road graph is available.
+ */
+export function previewRouteStops(
+  nodes: readonly string[],
+  positions?: readonly [number, number][],
+): Promise<RoutePreviewResult> {
+  if (!isInHost() || nodes.length === 0) return Promise.resolve({ line: [], length: 0, seconds: 0 })
+  const id = nextId++
+  postToHost({
+    type: 'previewStops',
+    id,
+    nodes: [...nodes],
+    positions: positions ? positions.map(([x, z]) => [x, z]) : undefined,
+  })
+  return new Promise((resolve) => {
+    previewing.set(id, resolve)
+    setTimeout(() => {
+      if (previewing.has(id)) {
+        previewing.delete(id)
+        resolve({ line: [], length: 0, seconds: 0 })
+      }
+    }, 6000)
+  })
+}
+
+/** The host's `routePreview`: settles the preview request it answers. */
+export function receiveRoutePreview(id: number, result: RoutePreviewResult): void {
+  previewing.get(id)?.(result)
+  previewing.delete(id)
+}

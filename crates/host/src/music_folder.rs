@@ -275,12 +275,7 @@ pub fn read_all(music: Option<&Path>, videos: Option<&Path>, covers: &Path) -> (
 }
 
 /// `{"type":"musicFolder","folder":"…","videosFolder":"…","songs":[…],"videos":[…]}` for the cabin page.
-pub fn folder_message(
-    music: Option<&Path>,
-    videos: Option<&Path>,
-    songs: &[Song],
-    video_items: &[Song],
-) -> String {
+pub fn folder_message(music: Option<&Path>, videos: Option<&Path>, songs: &[Song], video_items: &[Song]) -> String {
     serde_json::json!({
         "type": "musicFolder",
         "folder": music.map(|folder| folder.display().to_string()),
@@ -324,8 +319,7 @@ impl FolderWatch {
                 let now_videos = folders.videos.as_deref().map(|d| look(d, MediaKind::Video)).unwrap_or_default();
                 let snapshot = (folders.clone(), now_music, now_videos);
                 if seen.as_ref() != Some(&snapshot) {
-                    let (songs, video_items) =
-                        read_all(folders.music.as_deref(), folders.videos.as_deref(), &covers);
+                    let (songs, video_items) = read_all(folders.music.as_deref(), folders.videos.as_deref(), &covers);
                     log!(
                         "[player] {} songs in {:?}, {} videos in {:?}",
                         songs.len(),
@@ -518,8 +512,7 @@ impl MediaServer {
         let port = listener.local_addr()?.port();
 
         let mut random = [0u8; 16];
-        getrandom::fill(&mut random)
-            .map_err(|e| io::Error::other(format!("player token generation failed: {e}")))?;
+        getrandom::fill(&mut random).map_err(|e| io::Error::other(format!("player token generation failed: {e}")))?;
         let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
 
         let shared_folders = Arc::new(RwLock::new(folders));
@@ -1082,7 +1075,10 @@ mod tests {
             Command::Show { x: 10.0, y: 20.0, width: 640, height: 360, crop: true }
         );
         assert_eq!(serde_json::from_str::<Command>(r#"{"action":"hide"}"#).unwrap(), Command::Hide);
-        assert_eq!(serde_json::from_str::<Command>(r#"{"action":"rate","rate":1.5}"#).unwrap(), Command::Rate { rate: 1.5 });
+        assert_eq!(
+            serde_json::from_str::<Command>(r#"{"action":"rate","rate":1.5}"#).unwrap(),
+            Command::Rate { rate: 1.5 }
+        );
         assert!(!is_name("C:x.mp3") && !is_name("..") && !is_name("a/b.mp3") && is_name("a.b.mp3"));
     }
 
@@ -1145,9 +1141,13 @@ mod tests {
             seconds: 60.0,
             cover: None,
         };
-        let message: serde_json::Value =
-            serde_json::from_str(&folder_message(Some(Path::new("music")), Some(Path::new("videos")), &[song], &[video]))
-                .unwrap();
+        let message: serde_json::Value = serde_json::from_str(&folder_message(
+            Some(Path::new("music")),
+            Some(Path::new("videos")),
+            &[song],
+            &[video],
+        ))
+        .unwrap();
         assert_eq!(message["type"], "musicFolder");
         assert_eq!(message["folder"], "music");
         assert_eq!(message["videosFolder"], "videos");
@@ -1155,9 +1155,6 @@ mod tests {
             message["songs"][0],
             serde_json::json!({ "file": "a.mp3", "kind": "audio", "title": "A", "seconds": 12.5 })
         );
-        assert_eq!(
-            message["videos"][0],
-            serde_json::json!({ "file": "v.mp4", "kind": "video", "seconds": 60.0 })
-        );
+        assert_eq!(message["videos"][0], serde_json::json!({ "file": "v.mp4", "kind": "video", "seconds": 60.0 }));
     }
 }

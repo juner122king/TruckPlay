@@ -12,10 +12,13 @@ import {
   type DynamicCameraSettings,
   easeInOut,
   FIXED_FOLLOW_ZOOM,
+  isMapCameraMode,
   isMapZoomIntensity,
+  MAP_CAMERA_MODES,
   navigationCameraFor,
   navSpeedZoom,
   navZoomOffsetFor,
+  nextCameraMode,
   samePadding,
   samePose,
   type TruckSample,
@@ -306,5 +309,15 @@ describe('visualCenterPadding', () => {
     expect(blendPadding(a, b, 0.5)).toEqual({ top: 100, bottom: 0, left: 150, right: 0 })
     expect(samePadding({ top: 200.01, bottom: 0, left: 299.98, right: 0 }, b)).toBe(true)
     expect(samePadding({ top: 200, bottom: 0, left: 290, right: 0 }, b)).toBe(false)
+  })
+})
+
+describe('MapCameraMode cycling', () => {
+  it('validates camera modes and cycles through 3d-heading -> 2d-heading -> 2d-north -> 3d-heading', () => {
+    for (const mode of MAP_CAMERA_MODES) expect(isMapCameraMode(mode)).toBe(true)
+    expect(isMapCameraMode('bird-eye')).toBe(false)
+    expect(nextCameraMode('3d-heading')).toBe('2d-heading')
+    expect(nextCameraMode('2d-heading')).toBe('2d-north')
+    expect(nextCameraMode('2d-north')).toBe('3d-heading')
   })
 })

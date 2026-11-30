@@ -5,6 +5,8 @@
  * can't be read or kept is simply the default one.
  */
 
+import { isMapCameraMode, type MapCameraMode } from './camera'
+
 export interface BrowsedView {
   center: [number, number]
   zoom: number
@@ -18,6 +20,7 @@ export interface SavedView {
   /** How far the player zoomed the following camera from its speed zoom. */
   zoomOffset: number
   browse: BrowsedView | null
+  cameraMode?: MapCameraMode
 }
 
 const KEY = 'westplay.map.view'
@@ -37,12 +40,17 @@ export function loadView(from: Storage | null = storage()): SavedView | null {
   try {
     const value: unknown = JSON.parse(from?.getItem(KEY) ?? 'null')
     if (!isRecord(value) || !finite(value.zoomOffset)) return null
+    const cameraMode = isMapCameraMode(value.cameraMode) ? value.cameraMode : undefined
     const browse = value.browse
-    if (browse === null || browse === undefined) return { zoomOffset: value.zoomOffset, browse: null }
+    if (browse === null || browse === undefined) {
+      return cameraMode
+        ? { zoomOffset: value.zoomOffset, browse: null, cameraMode }
+        : { zoomOffset: value.zoomOffset, browse: null }
+    }
     if (!isRecord(browse) || !Array.isArray(browse.center) || browse.center.length !== 2) return null
     const [lng, lat] = browse.center
     if (![lng, lat, browse.zoom, browse.bearing, browse.pitch, browse.from].every(finite)) return null
-    return {
+    const parsed: SavedView = {
       zoomOffset: value.zoomOffset,
       browse: {
         center: [lng as number, lat as number],
@@ -52,6 +60,8 @@ export function loadView(from: Storage | null = storage()): SavedView | null {
         from: browse.from as number,
       },
     }
+    if (cameraMode) parsed.cameraMode = cameraMode
+    return parsed
   } catch {
     return null
   }

@@ -81,6 +81,19 @@ export function isMapZoomIntensity(value: unknown): value is MapZoomIntensity {
   return typeof value === 'string' && (MAP_ZOOM_INTENSITIES as readonly string[]).includes(value)
 }
 
+/** Driving camera perspective modes in the standalone Maps app: 3D tilted chase, 2D heading-up, 2D north-up. */
+export const MAP_CAMERA_MODES = ['3d-heading', '2d-heading', '2d-north'] as const
+export type MapCameraMode = (typeof MAP_CAMERA_MODES)[number]
+
+export function isMapCameraMode(value: unknown): value is MapCameraMode {
+  return typeof value === 'string' && (MAP_CAMERA_MODES as readonly string[]).includes(value)
+}
+
+export function nextCameraMode(mode: MapCameraMode): MapCameraMode {
+  const index = MAP_CAMERA_MODES.indexOf(mode)
+  return MAP_CAMERA_MODES[(index + 1) % MAP_CAMERA_MODES.length]
+}
+
 export interface DynamicCameraSettings {
   autoZoom: boolean
   intensity: MapZoomIntensity

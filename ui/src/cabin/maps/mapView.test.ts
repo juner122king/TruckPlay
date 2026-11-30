@@ -18,6 +18,8 @@ describe('the kept map view', () => {
     const browse = { center: [-0.27, 0.045] as [number, number], zoom: 16, bearing: 30, pitch: 0, from: 15 }
     saveView({ zoomOffset: 0.5, browse }, store)
     expect(loadView(store)).toEqual({ zoomOffset: 0.5, browse })
+    saveView({ zoomOffset: 0, browse: null, cameraMode: '2d-heading' }, store)
+    expect(loadView(store)).toEqual({ zoomOffset: 0, browse: null, cameraMode: '2d-heading' })
   })
 
   it('takes a view it cannot read as none', () => {

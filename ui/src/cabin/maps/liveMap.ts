@@ -24,8 +24,10 @@ import {
   easeInOut,
   FOLLOW_DELAY_MS,
   GLIDE_MS,
+  type MapCameraMode,
   navigationCameraFor,
   navZoomOffsetFor,
+  nextCameraMode,
   samePadding,
   samePose,
   type TruckSample,
@@ -36,8 +38,15 @@ import {
 } from './camera'
 import { physicalGuidanceFor } from './guidanceDistance'
 import { buildingFilter, type Canopy, canopiesOver } from './buildings'
-import { labelLines, placeLabels } from './labels'
-import { NO_ENTRY_ICON, drawNoEntry, drawPlaceIcon, parsePlaceIcon } from './placeIcons'
+import { type LabelBox, labelLines, placeLabels } from './labels'
+import {
+  NO_ENTRY_ICON,
+  ROUTE_ARROW_ICON,
+  drawNoEntry,
+  drawPlaceIcon,
+  drawRouteArrow,
+  parsePlaceIcon,
+} from './placeIcons'
 import { PlaceIconCache } from './placeIconCache'
 import { type BuildingMeshes, buildingMeshes } from './buildingMeshes'
 import { type RaisedRoads, raisedRoads } from './raisedRoads'
@@ -78,6 +87,7 @@ import {
   SURFACE_SOURCE,
   mapStyle,
   OFFERED_SOURCE,
+  OVERVIEW_PREVIEW_SOURCE,
   PLAYERS_SOURCE,
   paintFor,
   placeImagesFor,
@@ -123,6 +133,11 @@ const LABEL_SIZE = 26
 const LABEL_SECOND_SIZE = 20
 const LABEL_HALO = 4
 const LABEL_GAP = 16
+/** Overview declutter parameters: compact single-line city anchors, generous spacing, capped count. */
+const OVERVIEW_LABEL_SIZE = 16
+const OVERVIEW_LABEL_GAP = 56
+const OVERVIEW_LABEL_MAX = 10
+const OVERVIEW_HIDDEN_LAYERS = ['road-signs', 'places', 'places-badges', 'no-entry', 'players'] as const
 /** How much the player's text size scales the map's names (state/textSize.ts). */
 const nameScale = () => textScale(useCabin.getState().textSize)
 /** How long the text size stays put before the map's names follow it, ms. */
@@ -149,6 +164,9 @@ interface LiveMap {
   /** The map's own container, moved into whichever screen shows it. */
   element: HTMLDivElement
   puck: maplibregl.Marker
+  puckCompass: HTMLDivElement
+  puckCompassLast: { truckBearing: number; mapBearing: number } | null
+  puckCompassLang: string
   /** The roads at their real heights, on a map with them, and how high over the map the puck is drawn, m. */
   raised: RaisedRoads | null
   /** The buildings in their real shapes, on a map with them. */
@@ -233,6 +251,10 @@ interface LiveMap {
   /** Current-route overview is separate from offered-route preview. */
   routeOverviewZoom: number | null
   overviewNeedsFit: boolean
+  /** Active staged waypoint route preview in Overview (`null`: showing live game route). */
+  overviewPreview: OverviewRoutePreview | null
+  /** Whether the destination marker is currently positioned/hidden by `overviewPreview`. */
+  destPreviewActive: boolean
   /** Picks one of the routes offered, by its index, as its line on the map is tapped (`null`: none offered). */
   offeredPick: ((index: number) => void) | null
   /** How far the player zoomed the following camera from its speed zoom. */
@@ -241,9 +263,8 @@ interface LiveMap {
   browsedFrom: number
   /** The glide back onto the truck: where it set off from, its padding, and when. */
   glide: { from: CameraPose; fromPadding: CameraPadding; started: number } | null
-  /** Following north up, from above (the compass tapped), rather than behind the truck; the arrow brings the
-   * chase view back. */
-  northUp: boolean
+  /** Active driving perspective in the Maps app: 3D heading-up, 2D heading-up, or 2D north-up. */
+  cameraMode: MapCameraMode
   /** The view the place names were last placed for (`null`: place them again), and when (ms). */
   labelsPlacedFor: string | null
   labelsPlacedAt: number
@@ -252,17 +273,31 @@ interface LiveMap {
   keptAt: number
 }
 
-/** Whether the map is browsing away from the truck, showing route overview (timed or locked), or locked north up. */
+/** Staged waypoint preview displayed in Route Overview before the user confirms changes to the game's GPS. */
+export interface OverviewRoutePreview {
+  /** Road-following or fallback connector points `[x, z]` in game metres (empty when all stops removed). */
+  line: readonly Point[]
+  /** True when `line` is a straight-line fallback while awaiting or lacking offline road-graph routing. */
+  dashed: boolean
+  /** Ordered intermediate stop world positions `[x, z]` for numbered pins `1..N`. */
+  stops: readonly Point[]
+  /** Final destination world position `[x, z]` for the red flag pin (`null` when all stops removed). */
+  destination: Point | null
+}
+
+/** Whether the map is browsing away from the truck, showing route overview (timed or locked), or its driving camera mode. */
 export const useMapBrowsing = createStore<{
   browsing: boolean
   routeOverview: boolean
   routeOverviewLocked: boolean
   northUp: boolean
+  cameraMode: MapCameraMode
 }>()(() => ({
   browsing: false,
   routeOverview: false,
   routeOverviewLocked: false,
   northUp: false,
+  cameraMode: '3d-heading',
 }))
 
 /** Those following the map's bearing (the compass), told each time it turns. */
@@ -280,6 +315,50 @@ export function followBearing(listener: (bearing: number) => void): () => void {
   return () => bearingListeners.delete(listener)
 }
 
+/** Quantized zoom subscribers (e.g. live map scale bar): notified only when zoom moves by >= 0.05 levels. */
+const zoomListeners = new Set<(zoom: number) => void>()
+let lastZoomBucket = -1
+
+function tellZoom(zoom: number) {
+  const bucket = Math.round(zoom * 20)
+  if (bucket === lastZoomBucket) return
+  lastZoomBucket = bucket
+  for (const listener of zoomListeners) listener(zoom)
+}
+
+/** Follows the map's zoom level (quantized to 0.05-step buckets). Returns the unsubscribe function. */
+export function followZoom(listener: (zoom: number) => void): () => void {
+  zoomListeners.add(listener)
+  listener(live?.map.getZoom() ?? 15)
+  return () => zoomListeners.delete(listener)
+}
+
+function cardinalLabelsFor(language: string | null): readonly [string, string, string, string] {
+  return language?.toLowerCase().startsWith('zh') ? ['北', '东', '南', '西'] : ['N', 'E', 'S', 'W']
+}
+
+function syncPuckCompassLabels(target: LiveMap) {
+  const liveState = useLive.getState()
+  const lang = liveState.chosenLanguage ?? liveState.gameLanguage ?? ''
+  if (lang === target.puckCompassLang) return
+  target.puckCompassLang = lang
+  const labels = cardinalLabelsFor(lang)
+  const nodes = target.puckCompass.querySelectorAll<HTMLElement>('.map-puck-cardinal')
+  nodes.forEach((node, index) => {
+    node.textContent = labels[index] ?? ''
+  })
+}
+
+function syncPuckCompassRotation(target: LiveMap, truckBearing: number, mapBearing: number) {
+  const prev = target.puckCompassLast
+  if (prev && Math.abs(prev.truckBearing - truckBearing) < 0.4 && Math.abs(prev.mapBearing - mapBearing) < 0.4) {
+    return
+  }
+  target.puckCompass.style.transform = `rotate(${(-truckBearing).toFixed(1)}deg)`
+  target.puckCompass.style.setProperty('--compass-upright', `${mapBearing.toFixed(1)}deg`)
+  target.puckCompassLast = { truckBearing, mapBearing }
+}
+
 let live: LiveMap | null = null
 /** Cached horizontal visual occlusion widths pushed by `MapView` (0 DOM layout reads in the 70 FPS loop). */
 let visualInsets: { left: number; right: number } = { left: 0, right: 0 }
@@ -295,6 +374,7 @@ const currentOverview = createOverviewSession(
   (routeOverview) => {
     useMapBrowsing.setState({ routeOverview })
     if (!live) return
+    syncOverviewDeclutter(live)
     if (routeOverview) {
       live.map.dragRotate.disable()
       live.map.touchZoomRotate.disableRotation()
@@ -408,10 +488,23 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     }
   })
 
+  const initialLang = useLive.getState().chosenLanguage ?? useLive.getState().gameLanguage ?? ''
+  const [northLabel, eastLabel, southLabel, westLabel] = cardinalLabelsFor(initialLang)
   const puckElement = document.createElement('div')
   puckElement.className = 'map-puck'
-  puckElement.innerHTML =
-    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.8 18.6 19.4l-6.6-3.4-6.6 3.4Z" fill="currentColor"/></svg>'
+  const puckCompass = document.createElement('div')
+  puckCompass.className = 'map-puck-compass'
+  puckCompass.setAttribute('aria-hidden', 'true')
+  puckCompass.innerHTML =
+    `<span class="map-puck-cardinal cardinal-n">${northLabel}</span>` +
+    `<span class="map-puck-cardinal cardinal-e">${eastLabel}</span>` +
+    `<span class="map-puck-cardinal cardinal-s">${southLabel}</span>` +
+    `<span class="map-puck-cardinal cardinal-w">${westLabel}</span>`
+  const puckArrow = document.createElement('div')
+  puckArrow.className = 'map-puck-arrow'
+  puckArrow.innerHTML =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6 18.8 19.6l-6.8-3.4-6.8 3.4Z" fill="currentColor"/></svg>'
+  puckElement.append(puckCompass, puckArrow)
   const puck = new maplibregl.Marker({ element: puckElement, pitchAlignment: 'viewport', rotationAlignment: 'map' })
   const destinationElement = document.createElement('div')
   destinationElement.className = 'map-destination'
@@ -451,6 +544,9 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     meshes,
     puckHeight: 0,
     puck,
+    puckCompass,
+    puckCompassLast: null,
+    puckCompassLang: initialLang,
     destination,
     stops: { key: '', markers: [] },
     routeShown: null,
@@ -484,11 +580,13 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     overview: false,
     routeOverviewZoom: null,
     overviewNeedsFit: false,
+    overviewPreview: null,
+    destPreviewActive: false,
     offeredPick: null,
     zoomOffset: 0,
     browsedFrom: 0,
     glide: null,
-    northUp: false,
+    cameraMode: '3d-heading',
     labelsPlacedFor: null,
     labelsPlacedAt: -Infinity,
     kept: '',
@@ -500,6 +598,10 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     const pixelRatio = window.devicePixelRatio || 1
     if (id === NO_ENTRY_ICON && !map.hasImage(id)) {
       map.addImage(id, drawNoEntry(pixelRatio), { pixelRatio })
+      return
+    }
+    if (id === ROUTE_ARROW_ICON && !map.hasImage(id)) {
+      map.addImage(id, drawRouteArrow(pixelRatio), { pixelRatio })
       return
     }
     const icon = parsePlaceIcon(id)
@@ -548,10 +650,26 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     clearTimeout(resized)
     unsubscribeTextSize()
   }
-  map.once('style.load', () => showBuildings(map))
+  map.once('style.load', () => {
+    showBuildings(map)
+    syncOverviewDeclutter(created)
+  })
   listen(created)
   restoreView(created)
   return created
+}
+
+/** Hides noisy road shields, POIs/borders, no-entry signs, and player dots during Overview / Directions preview. */
+function syncOverviewDeclutter(target: LiveMap) {
+  const declutter = currentOverview.active() || target.overview
+  target.element.classList.toggle('is-overview-clean', declutter)
+  const visibility = declutter ? 'none' : 'visible'
+  for (const id of OVERVIEW_HIDDEN_LAYERS) {
+    if (target.map.getLayer(id)) {
+      target.map.setLayoutProperty(id, 'visibility', visibility)
+    }
+  }
+  target.labelsPlacedFor = null
 }
 
 /** The map's buildings raised or flat, as the player has it (the companion's Map page). */
@@ -571,6 +689,10 @@ function restoreView(target: LiveMap) {
   const saved = loadView()
   if (!saved) return
   target.zoomOffset = clampZoomOffset(saved.zoomOffset)
+  if (saved.cameraMode) {
+    target.cameraMode = saved.cameraMode
+    useMapBrowsing.setState({ cameraMode: saved.cameraMode, northUp: saved.cameraMode === '2d-north' })
+  }
   if (saved.browse) {
     const { center, zoom, bearing, pitch, from } = saved.browse
     target.map.jumpTo({ center, zoom, bearing, pitch })
@@ -591,7 +713,7 @@ function keepView(target: LiveMap, now: number) {
   saveView(JSON.parse(view) as SavedView)
 }
 
-function viewOf({ map, mode, zoomOffset, browsedFrom }: LiveMap): SavedView {
+function viewOf({ map, mode, zoomOffset, browsedFrom, cameraMode }: LiveMap): SavedView {
   const browse =
     mode === 'browse'
       ? {
@@ -602,7 +724,7 @@ function viewOf({ map, mode, zoomOffset, browsedFrom }: LiveMap): SavedView {
           from: browsedFrom,
         }
       : null
-  return { zoomOffset, browse }
+  return cameraMode === '3d-heading' ? { zoomOffset, browse } : { zoomOffset, browse, cameraMode }
 }
 
 /** The player's hands on the map. */
@@ -639,14 +761,19 @@ function listen(target: LiveMap) {
   })
   map.on('rotatestart', (event: { originalEvent?: unknown }) => {
     if (!event.originalEvent || !target.interactive) return
-    if (target.northUp) {
-      target.northUp = false
-      useMapBrowsing.setState({ northUp: false })
+    if (target.cameraMode === '2d-north') {
+      target.cameraMode = '3d-heading'
+      useMapBrowsing.setState({ cameraMode: '3d-heading', northUp: false })
     }
     browse(target)
   })
-  // The compass (MapControls.tsx) turns with the map.
-  map.on('rotate', () => tellBearing(map.getBearing()))
+  // The compass and vehicle compass ring turn with the map; scale bar tracks zoom buckets.
+  map.on('rotate', () => {
+    const mapBearing = map.getBearing()
+    tellBearing(mapBearing)
+    if (target.puckLast) syncPuckCompassRotation(target, target.puckLast.bearing, mapBearing)
+  })
+  map.on('zoom', () => tellZoom(map.getZoom()))
   // A route offered tapped (Directions): picked, as its row on the card is.
   map.on('click', (event) => {
     if (target.interactive && target.offeredPick) pickOffered(target, event.point, target.offeredPick)
@@ -687,7 +814,11 @@ function follow(target: LiveMap) {
   target.mode = 'follow'
   target.glide = null
   target.map.scrollZoom.disable()
-  useMapBrowsing.setState({ browsing: false, northUp: target.northUp })
+  useMapBrowsing.setState({
+    browsing: false,
+    cameraMode: target.cameraMode,
+    northUp: target.cameraMode === '2d-north',
+  })
 }
 
 /** Switches the gestures for the screen showing the map: the Maps app moves it, the Dashboard doesn't. */
@@ -725,6 +856,8 @@ function syncAppearance(target: LiveMap) {
       target.map.setPaintProperty(layer, property, value)
     }
     target.painted = target.wanted
+    // Re-apply overview draft route dimming if a waypoint preview is currently active.
+    syncRoutePreviewOpacity(target)
     // Drop cached place icons so MapLibre lazily regenerates only currently visible icons in the new theme.
     clearPlaceIcons(target)
   } catch {
@@ -899,8 +1032,15 @@ function disposeLiveMap() {
   if (import.meta.env.DEV)
     Object.assign(window, { westplayMap: undefined, westplayRaised: undefined, westplayMeshes: undefined })
   live = null
+  lastZoomBucket = -1
   postToHost({ type: 'mapResource', resident: false })
-  useMapBrowsing.setState({ browsing: false, routeOverview: false, routeOverviewLocked: false, northUp: false })
+  useMapBrowsing.setState({
+    browsing: false,
+    routeOverview: false,
+    routeOverviewLocked: false,
+    northUp: false,
+    cameraMode: '3d-heading',
+  })
 }
 
 /**
@@ -1034,7 +1174,7 @@ function rightControlsCover(map: maplibregl.Map): number {
   if (box.width === 0) return 0
   const scaleX = container.clientWidth / box.width
   let cover = 0
-  for (const selector of ['.map-tile .speed-stack', '.map-tile .map-controls.map-dock']) {
+  for (const selector of ['.map-tile .speed-stack', '.map-tile .map-controls.map-dock', '.map-tile .map-right-dock']) {
     const rect = document.querySelector(selector)?.getBoundingClientRect()
     if (rect && rect.width > 0 && rect.height > 0) {
       cover = Math.max(cover, (box.right - rect.left) * scaleX)
@@ -1055,6 +1195,7 @@ export function showOfferedRoutes(lines: Point[][], picked: number | null, onPic
   if (lines.length > 0 && !live.overview) {
     browse(live)
     live.overview = true
+    syncOverviewDeclutter(live)
     live.map.dragRotate.disable()
     live.map.touchZoomRotate.disableRotation()
     // (A loop: a long route has too many points to spread into Math.min.)
@@ -1089,6 +1230,7 @@ export function showOfferedRoutes(lines: Point[][], picked: number | null, onPic
     }
   } else if (lines.length === 0 && live.overview) {
     live.overview = false
+    syncOverviewDeclutter(live)
     if (live.interactive && !currentOverview.active()) {
       live.map.dragRotate.enable()
       live.map.touchZoomRotate.enableRotation()
@@ -1174,6 +1316,132 @@ export function holdLiveOverview(held: boolean) {
   currentOverview.hold(held)
 }
 
+const LIVE_ROUTE_LINE_LAYERS = ['route-casing', 'route', 'route-head-casing', 'route-head'] as const
+const LIVE_ROUTE_ARROW_LAYERS = ['route-arrows', 'route-head-arrows'] as const
+const LIVE_ARROW_OPACITY: maplibregl.ExpressionSpecification = ['interpolate', ['linear'], ['zoom'], 12, 0.55, 14, 0.92]
+
+function syncRoutePreviewOpacity(target: LiveMap) {
+  const dimmed = target.overviewPreview !== null
+  for (const id of LIVE_ROUTE_LINE_LAYERS) {
+    if (target.map.getLayer(id)) {
+      target.map.setPaintProperty(id, 'line-opacity', dimmed ? 0.22 : 1)
+    }
+  }
+  for (const id of LIVE_ROUTE_ARROW_LAYERS) {
+    if (target.map.getLayer(id)) {
+      target.map.setPaintProperty(id, 'icon-opacity', dimmed ? 0 : LIVE_ARROW_OPACITY)
+    }
+  }
+}
+
+function syncOverviewMarkers(target: LiveMap) {
+  const { map, destination, overviewPreview } = target
+  if (overviewPreview) {
+    const stopsKey = `preview:${overviewPreview.stops.map(([x, z]) => `${x.toFixed(1)},${z.toFixed(1)}`).join(';')}`
+    if (target.stops.key !== stopsKey) {
+      target.stops.markers.forEach((marker) => marker.remove())
+      const markers = overviewPreview.stops.map((point, index) => {
+        const element = document.createElement('div')
+        element.className = 'map-route-stop is-preview'
+        element.textContent = String(index + 1)
+        return new maplibregl.Marker({ element }).setLngLat(toLngLat(...point)).addTo(map)
+      })
+      target.stops = { key: stopsKey, markers }
+      target.labelsPlacedFor = null
+    }
+    destination.getElement().classList.add('is-preview')
+    if (overviewPreview.destination) {
+      destination.setLngLat(toLngLat(...overviewPreview.destination))
+      target.destLiftLast = null
+      if (!destination.getElement().isConnected) destination.addTo(map)
+    } else {
+      destination.remove()
+    }
+    target.destPreviewActive = true
+    return
+  }
+
+  const { route, routeStops } = useLive.getState()
+  const stopsKey = `${route?.id ?? ''}:${routeStops.join(',')}`
+  if (target.stops.key !== stopsKey) {
+    target.stops.markers.forEach((marker) => marker.remove())
+    const markers = route
+      ? routeStops.flatMap((node, index) => {
+          const point = route.nodes[node]?.position
+          if (!point) return []
+          const element = document.createElement('div')
+          element.className = 'map-route-stop'
+          element.textContent = String(index + 1)
+          return [new maplibregl.Marker({ element }).setLngLat(toLngLat(...point)).addTo(map)]
+        })
+      : []
+    target.stops = { key: stopsKey, markers }
+    if (currentOverview.active()) target.labelsPlacedFor = null
+  }
+  if (target.destPreviewActive) {
+    target.destPreviewActive = false
+    destination.getElement().classList.remove('is-preview')
+    const end = route?.nodes.at(-1)
+    if (end) {
+      destination.setLngLat(toLngLat(...end.position))
+      target.destLiftLast = null
+      if (!destination.getElement().isConnected) destination.addTo(map)
+    } else {
+      destination.remove()
+    }
+  }
+}
+
+function applyOverviewPreview(target: LiveMap) {
+  const source = target.map.getSource<GeoJSONSource>(OVERVIEW_PREVIEW_SOURCE)
+  const preview = target.overviewPreview
+  if (source) {
+    if (preview && preview.line.length >= 2) {
+      source.setData({
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            properties: { dashed: preview.dashed },
+            geometry: {
+              type: 'LineString',
+              coordinates: preview.line.map(([x, z]) => toLngLat(x, z)),
+            },
+          },
+        ],
+      })
+    } else {
+      source.setData(NO_LINE)
+    }
+  }
+  syncRoutePreviewOpacity(target)
+  syncOverviewMarkers(target)
+  if (preview) {
+    target.raised?.showRouteParts([], [], true)
+  } else if (target.routeShown) {
+    target.routeShown.restAfter = null
+    target.routeShown.headFrom = null
+  }
+}
+
+/**
+ * Updates the staged multi-stop route preview on the Overview map without touching the game's active GPS.
+ * Pass `null` to restore the live game route and markers.
+ */
+export function setOverviewRoutePreview(preview: OverviewRoutePreview | null) {
+  if (!live) return
+  live.overviewPreview = preview
+  applyOverviewPreview(live)
+  if (currentOverview.active() && !live.pressed) {
+    frameCurrentRoute(live)
+  }
+}
+
+/** Clears any active Overview waypoint draft preview and restores the live game route display. */
+export function clearOverviewRoutePreview() {
+  setOverviewRoutePreview(null)
+}
+
 /** Reframes the active route overview once an overview HUD overlay mounts or resizes. */
 export function reframeLiveOverview() {
   if (!live || !currentOverview.active() || live.pressed) return
@@ -1183,12 +1451,17 @@ export function reframeLiveOverview() {
 function frameCurrentRoute(target: LiveMap) {
   const route = useLive.getState().route
   if (!route) return
+  const preview = target.overviewPreview
+  const previewPoints: Point[] = preview
+    ? [...preview.line, ...preview.stops, ...(preview.destination ? [preview.destination] : [])]
+    : []
   const spans =
     target.routeShown?.route === route ? target.routeShown.spans : routeSpans(route.nodes, route.paths, route.shifts)
   const progress = target.progress
-  const line = progress
+  const liveLine = progress
     ? [...headLine(spans, progress), ...restLine(spans, progress.span)]
     : restLine(spans, Math.max(-1, useLive.getState().routeNext - 2))
+  const line = previewPoints.length >= 2 ? previewPoints : liveLine
   const truck = useLive.getState().telemetry
   const bounds = routeBounds(truck ? [[truck.x, truck.z], ...line] : line)
   if (!bounds) return
@@ -1218,6 +1491,10 @@ function frameCurrentRoute(target: LiveMap) {
 
 function exitCurrentOverview(target: LiveMap) {
   currentOverview.exit()
+  if (target.overviewPreview !== null) {
+    target.overviewPreview = null
+    applyOverviewPreview(target)
+  }
   if (target.routeOverviewZoom === null) return
   target.map.stop()
   target.zoomOffset = target.routeOverviewZoom
@@ -1236,26 +1513,54 @@ export function recentreLiveMap() {
   useMapBrowsing.setState({ browsing: false })
 }
 
-/** Toggles between heading-up 3D chase and top-down north-up while preserving follow vs browse centering. */
-export function northUpLiveMap() {
+/** Sets the driving perspective mode (`3d-heading`, `2d-heading`, or `2d-north`) while preserving follow vs browse. */
+export function setCameraMode(mode: MapCameraMode) {
   if (!live || currentOverview.active() || live.overview) return
-  const next = !live.northUp
-  live.northUp = next
-  useMapBrowsing.setState({ northUp: next })
+  live.cameraMode = mode
+  useMapBrowsing.setState({ cameraMode: mode, northUp: mode === '2d-north' })
   if (live.mode === 'browse') {
     const truck = truckAt(samples, performance.now() - FOLLOW_DELAY_MS)
     const headingBearing = truck ? bearingOf(truck.heading) : 0
     const settings = navCameraSettings()
     const guidance = settings.autoZoom && settings.junctionZoom ? physicalGuidanceFor(useLive.getState()) : null
-    const pitch = next ? 0 : live.interactive ? navigationCameraFor(truck?.speed ?? 0, settings, guidance).pitch : PITCH
+    const pitch =
+      mode === '3d-heading'
+        ? live.interactive
+          ? navigationCameraFor(truck?.speed ?? 0, settings, guidance).pitch
+          : PITCH
+        : 0
     live.map.easeTo({
-      bearing: next ? 0 : headingBearing,
+      bearing: mode === '2d-north' ? 0 : headingBearing,
       pitch,
       duration: reducedMotion() ? 0 : 300,
     })
     return
   }
   glideToTruck(live)
+}
+
+/** Cycles the Maps app perspective through `3d-heading -> 2d-heading -> 2d-north -> 3d-heading`. */
+export function cycleCameraMode(): MapCameraMode | null {
+  if (!live || currentOverview.active() || live.overview) return null
+  const next = nextCameraMode(live.cameraMode)
+  setCameraMode(next)
+  return next
+}
+
+/** Resets manual zoom offset, exits overview/browse, and glides back to the truck's default driving view. */
+export function resetCameraView() {
+  if (!live) return
+  if (currentOverview.active()) exitCurrentOverview(live)
+  live.zoomOffset = 0
+  live.browsedFrom = live.map.getZoom()
+  glideToTruck(live)
+  useMapBrowsing.setState({ browsing: false })
+}
+
+/** Toggles between heading-up 3D chase and top-down north-up while preserving follow vs browse centering. */
+export function northUpLiveMap() {
+  if (!live || currentOverview.active() || live.overview) return
+  setCameraMode(live.cameraMode === '2d-north' ? '3d-heading' : '2d-north')
 }
 
 function navCameraSettings(): DynamicCameraSettings {
@@ -1310,20 +1615,63 @@ export function zoomLiveMap(direction: 1 | -1) {
 /** Minimum interval (ms) between city-label layout passes while moving. */
 const LABELS_EVERY_MS = 100
 
+const OVERVIEW_OBSTACLE_SELECTORS = [
+  '.map-tile .overview-stops-card',
+  '.map-tile .map-search:not(.closing)',
+  '.map-tile .nav-bottom-dock',
+  '.map-tile .map-right-dock',
+] as const
+
+function overviewObstacles(target: LiveMap): LabelBox[] {
+  const { map, puck, destination, stops } = target
+  const obstacles: LabelBox[] = []
+  if (puck.getElement().isConnected) {
+    const p = map.project(puck.getLngLat())
+    obstacles.push({ x: p.x, y: p.y, width: 64, height: 64 })
+  }
+  if (destination.getElement().isConnected) {
+    const d = map.project(destination.getLngLat())
+    obstacles.push({ x: d.x, y: d.y, width: 54, height: 54 })
+  }
+  for (const marker of stops.markers) {
+    if (!marker.getElement().isConnected) continue
+    const s = map.project(marker.getLngLat())
+    obstacles.push({ x: s.x, y: s.y, width: 42, height: 42 })
+  }
+  const container = map.getContainer()
+  const box = container.getBoundingClientRect()
+  if (box.width > 0 && box.height > 0) {
+    const scaleX = (target.containerSize.width || container.clientWidth) / box.width
+    const scaleY = (target.containerSize.height || container.clientHeight) / box.height
+    for (const selector of OVERVIEW_OBSTACLE_SELECTORS) {
+      const rect = document.querySelector(selector)?.getBoundingClientRect()
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue
+      const w = rect.width * scaleX
+      const h = rect.height * scaleY
+      const x = (rect.left - box.left) * scaleX + w / 2
+      const y = (rect.top - box.top) * scaleY + h / 2
+      obstacles.push({ x, y, width: w, height: h })
+    }
+  }
+  return obstacles
+}
+
 /**
  * Shows the place names that fit: only places near enough to matter at this zoom (the tilted view reaches
  * to the horizon, where everything far away would pile up, and the game's distances between cities are
- * short), and of those, none overlapping a more important one.
+ * short), and of those, none overlapping a more important one. In Overview mode, compacts labels to a single
+ * concise localized line with wider spacing, capped count, and obstacle avoidance around pins and cards.
  */
 function showLabels(target: LiveMap, now: number) {
   const { map, labels, labelGrid, activeLabels } = target
   if (target.labelsPlacedFor !== null && now - target.labelsPlacedAt < LABELS_EVERY_MS) return
+  const declutter = currentOverview.active() || target.overview
   const centre = map.getCenter().toArray() as [number, number]
   const width = target.containerSize.width || map.getContainer().clientWidth
   const height = target.containerSize.height || map.getContainer().clientHeight
   // Quantize view coordinates (~50m centre, 0.05 zoom, 1.5° bearing, 1° pitch) so gentle camera damping
   // does not trigger full O(N) projection passes on every single frame.
-  const view = `${Math.round(centre[0] * 2000)},${Math.round(centre[1] * 2000)} ${Math.round(map.getZoom() * 20)} ${Math.round(map.getBearing() / 1.5)} ${Math.round(map.getPitch())} ${Math.round(width)}x${Math.round(height)}`
+  const view = `${declutter ? 'ov' : 'dr'} ${Math.round(centre[0] * 2000)},${Math.round(centre[1] * 2000)} ${Math.round(map.getZoom() * 20)} ${Math.round(map.getBearing() / 1.5)} ${Math.round(map.getPitch())} ${Math.round(width)}x${Math.round(height)}`
   if (view === target.labelsPlacedFor) return
   target.labelsPlacedFor = view
   target.labelsPlacedAt = now
@@ -1344,6 +1692,8 @@ function showLabels(target: LiveMap, now: number) {
   }
   // Preserve importance order (labels are sorted descending by population).
   candidateIndices.sort((a, b) => a - b)
+  const compactScale = OVERVIEW_LABEL_SIZE / LABEL_SIZE
+  const compactHeight = OVERVIEW_LABEL_SIZE * nameScale() * 1.2 + LABEL_HALO * 2
   const boxes = candidateIndices.map((index) => {
     const label = labels[index]
     if (metresBetween(centre, label.at) > range) return null
@@ -1353,10 +1703,20 @@ function showLabels(target: LiveMap, now: number) {
       label.height = dims.height
     }
     const { x, y } = map.project(label.at)
-    if (x < -label.width || x > width + label.width || y < -label.height || y > height + label.height) return null
-    return { x, y, width: label.width, height: label.height }
+    const boxW = declutter ? label.width * compactScale : label.width
+    const boxH = declutter ? compactHeight : label.height
+    if (declutter) {
+      if (x < boxW / 2 + 12 || x > width - boxW / 2 - 12 || y < boxH / 2 + 12 || y > height - boxH / 2 - 12) {
+        return null
+      }
+    } else if (x < -boxW || x > width + boxW || y < -boxH || y > height + boxH) {
+      return null
+    }
+    return { x, y, width: boxW, height: boxH }
   })
-  const keptLocal = placeLabels(boxes, LABEL_GAP)
+  const keptLocal = declutter
+    ? placeLabels(boxes, OVERVIEW_LABEL_GAP, overviewObstacles(target), OVERVIEW_LABEL_MAX)
+    : placeLabels(boxes, LABEL_GAP)
   const nextActive = new Set<number>()
   for (const localIndex of keptLocal) {
     const index = candidateIndices[localIndex]
@@ -1364,7 +1724,7 @@ function showLabels(target: LiveMap, now: number) {
     const label = labels[index]
     if (!label.marker) {
       const el = document.createElement('div')
-      el.className = `map-label map-label-${label.kind}`
+      el.className = `map-label map-label-${label.kind}${label.second ? ' has-localized' : ''}`
       const line = (text: string, className: string) => {
         const span = document.createElement('span')
         span.className = className
@@ -1476,22 +1836,8 @@ function syncRoute(target: LiveMap, now: number) {
     recentreLiveMap()
   }
   if (!rest || !head) return
-  const { route, routeNext, routeStops } = useLive.getState()
-  const stopsKey = `${route?.id ?? ''}:${routeStops.join(',')}`
-  if (target.stops.key !== stopsKey) {
-    target.stops.markers.forEach((marker) => marker.remove())
-    const markers = route
-      ? routeStops.flatMap((node, index) => {
-          const point = route.nodes[node]?.position
-          if (!point) return []
-          const element = document.createElement('div')
-          element.className = 'map-route-stop'
-          element.textContent = String(index + 1)
-          return [new maplibregl.Marker({ element }).setLngLat(toLngLat(...point)).addTo(map)]
-        })
-      : []
-    target.stops = { key: stopsKey, markers }
-  }
+  const { route, routeNext } = useLive.getState()
+  syncOverviewMarkers(target)
   if (target.routeShown?.route !== route) {
     target.routeShown = {
       route,
@@ -1506,9 +1852,11 @@ function syncRoute(target: LiveMap, now: number) {
     if (currentOverview.active()) target.overviewNeedsFit = true
     const end = route?.nodes.at(-1)
     if (end) {
-      destination.setLngLat(toLngLat(...end.position))
-      target.destLiftLast = null
-      if (!destination.getElement().isConnected) destination.addTo(map)
+      if (!target.overviewPreview) {
+        destination.setLngLat(toLngLat(...end.position))
+        target.destLiftLast = null
+        if (!destination.getElement().isConnected) destination.addTo(map)
+      }
     } else {
       rest.setData(NO_LINE)
       head.setData(NO_LINE)
@@ -1555,7 +1903,9 @@ function syncRoute(target: LiveMap, now: number) {
     head.setData(linesOf(flat))
     shown.headRaised = raised
     shown.headFrom = progress.at
-    target.raised?.showRouteParts(shown.headRaised, shown.restRaised, restChanged)
+    if (!target.overviewPreview) {
+      target.raised?.showRouteParts(shown.headRaised, shown.restRaised, restChanged)
+    }
   }
 }
 
@@ -1613,6 +1963,8 @@ function updateCamera(target: LiveMap, now: number, dt: number) {
     prevPuck.liftY = liftY
   }
   if (!connected) puck.addTo(map)
+  syncPuckCompassLabels(target)
+  syncPuckCompassRotation(target, bearing, map.getBearing())
 
   if (target.mode === 'browse') {
     if (!target.pressed && !target.overview && !currentOverview.active() && now - target.touched > AUTO_RECENTRE_MS)
@@ -1635,15 +1987,23 @@ function updateCamera(target: LiveMap, now: number, dt: number) {
   const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, baseZoom + target.zoomOffset))
   const width = target.containerSize.width || map.getContainer().clientWidth
   const height = target.containerSize.height || map.getContainer().clientHeight
-  // Behind the truck: facing its way, tilted, the truck at the lower third of the unobstructed visual viewport.
-  // North up: from above, vertically centered at 50% while preserving horizontal visual centering.
-  const wanted = target.northUp ? { bearing: 0, pitch: 0 } : { bearing, pitch: basePitch }
+  // 3D heading-up: facing travel direction with dynamic pitch, truck at lower third (66%).
+  // 2D heading-up: flat top-down facing travel direction, truck at lower third (66%).
+  // 2D north-up: flat top-down facing north, vertically centered (50%) while preserving horizontal visual center.
+  const effectiveMode: MapCameraMode = target.interactive ? target.cameraMode : '3d-heading'
+  const isNorthUp = effectiveMode === '2d-north'
+  const wanted =
+    effectiveMode === '2d-north'
+      ? { bearing: 0, pitch: 0 }
+      : effectiveMode === '2d-heading'
+        ? { bearing, pitch: 0 }
+        : { bearing, pitch: basePitch }
   const wantedPadding = visualCenterPadding({
     width,
     height,
     leftOcc: target.interactive ? visualInsets.left : 0,
     rightOcc: target.interactive ? visualInsets.right : 0,
-    northUp: target.northUp,
+    northUp: isNorthUp,
     puckFromTop: PUCK_FROM_TOP,
   })
 
@@ -1703,6 +2063,7 @@ function moveCamera(map: maplibregl.Map, pose: CameraPose, padding: CameraPaddin
   }
   if (samePose(current, pose) && samePadding(map.getPadding(), padding)) return
   map.jumpTo({ ...pose, padding })
+  tellZoom(pose.zoom)
 }
 
 // Development: when this module is replaced (Vite hot reload), the old map goes with it, so a new one

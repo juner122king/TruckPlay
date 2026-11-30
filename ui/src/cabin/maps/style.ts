@@ -8,7 +8,7 @@ import type {
 } from 'maplibre-gl'
 import type { Appearance } from '../state/appearance'
 import type { MapData } from './mapData'
-import { NO_ENTRY_ICON, PLACE_ICON_PREFIX, PLACE_ICON_SIZE, SHADOW_ROOM } from './placeIcons'
+import { NO_ENTRY_ICON, PLACE_ICON_PREFIX, PLACE_ICON_SIZE, ROUTE_ARROW_ICON, SHADOW_ROOM } from './placeIcons'
 import { pixelsPerMetre } from './projection'
 
 /**
@@ -164,39 +164,37 @@ const PALETTES: Record<Appearance, Palette> = {
     roadShadow: 'rgb(50 42 25 / 0.42)',
     bridgeEdge: '#aeb0b4',
     tunnel: '#e0dbcd',
-    route: { fill: '#6035ed', casing: '#3415a5' },
-    offered: { fill: '#a9c7f5', casing: '#7d9fd6' },
+    route: { fill: '#0fbf82', casing: '#067350' },
+    offered: { fill: '#89b7ea', casing: '#5285bf' },
   },
-  // Apple's dark map (sampled from the owner's screenshots of it, 2026-10-22): slate-blue ground, its
-  // buildings a lighter slate, deep blue water, teal parks; the roads light lines further out and dark
-  // bands closer in, darker than the ground, with no shadow.
+  // Deep ocean-slate night navigation map: rich dark teal-navy ground, luminous deep blue water,
+  // crisp low-glare roads, and high-contrast emerald-cyan active route.
   dark: {
-    ground: '#374d64',
-    water: '#1b3479',
-    areas: ['#33465c', '#3b5169', '#4d6785', '#005d5b'],
-    service: '#2f3e52',
-    buildings: '#455f7d',
+    ground: '#122c3f',
+    water: '#0e68ad',
+    areas: ['#153348', '#1a3c54', '#234963', '#0d4e52'],
+    service: '#163549',
+    buildings: '#20445e',
     roads: {
-      rail: { fill: '#56667e', casing: '#56667e' },
-      minor: { fill: '#2e343f', casing: '#29303a' },
-      local: { fill: '#2e343f', casing: '#29303a' },
-      trunk: { fill: '#2e343f', casing: '#29303a' },
-      motorway: { fill: '#2e343f', casing: '#29303a' },
+      rail: { fill: '#335974', casing: '#335974' },
+      minor: { fill: '#1b3549', casing: '#14293a' },
+      local: { fill: '#1e3c52', casing: '#14293a' },
+      trunk: { fill: '#22445d', casing: '#152d40' },
+      motorway: { fill: '#274d68', casing: '#163145' },
     },
     roadsFar: {
-      rail: { fill: '#56667e', casing: '#56667e' },
-      minor: { fill: '#56667e', casing: '#334459' },
-      local: { fill: '#63738b', casing: '#334459' },
-      trunk: { fill: '#6d7e97', casing: '#334459' },
-      motorway: { fill: '#7888a2', casing: '#334459' },
+      rail: { fill: '#335974', casing: '#335974' },
+      minor: { fill: '#2a4d66', casing: '#162f42' },
+      local: { fill: '#325a75', casing: '#162f42' },
+      trunk: { fill: '#3a6684', casing: '#162f42' },
+      motorway: { fill: '#457697', casing: '#162f42' },
     },
     roadShadow: 'rgb(0 0 0 / 0)',
-    bridgeEdge: '#56667e',
-    tunnel: '#334457',
-    tunnelFar: '#56667e',
-    route: { fill: '#a88bff', casing: '#4e3194' },
-    // Lighter than the ground (the old dark grey-blue vanished into the slate).
-    offered: { fill: '#7f9bcb', casing: '#45608f' },
+    bridgeEdge: '#3a6482',
+    tunnel: '#173549',
+    tunnelFar: '#2e5570',
+    route: { fill: '#13d695', casing: '#066d52' },
+    offered: { fill: '#4ea3d9', casing: '#1d5682' },
   },
 }
 
@@ -754,6 +752,8 @@ export const ROUTE_SOURCE = 'westplay-route'
 export const ROUTE_HEAD_SOURCE = 'westplay-route-head'
 /** The routes offered before Go (Directions): lines with `picked` true for the one picked. */
 export const OFFERED_SOURCE = 'westplay-offered'
+/** Staged multi-stop route preview in Route Overview while editing waypoints prior to confirmation. */
+export const OVERVIEW_PREVIEW_SOURCE = 'westplay-overview-preview'
 
 /** The traffic on the route previewed (traffic.ts, TruckersMP): lines with `level` 'slow' or 'jammed'. */
 export const TRAFFIC_SOURCE = 'westplay-traffic'
@@ -827,6 +827,69 @@ function offeredLayers(palette: Palette): LayerSpecification[] {
   ]
 }
 
+/** Staged overview preview route drawn over the dimmed live route while editing waypoints before confirmation. */
+function overviewPreviewLayers(palette: Palette): LayerSpecification[] {
+  const width = (extra: number): ExpressionSpecification =>
+    [
+      'interpolate',
+      ['exponential', 2],
+      ['zoom'],
+      ...ROUTE_WIDTHS.flatMap(([zoom, pixels]) => [zoom, pixels + extra]),
+    ] as ExpressionSpecification
+  return [
+    {
+      id: 'overview-preview-casing',
+      type: 'line',
+      source: OVERVIEW_PREVIEW_SOURCE,
+      filter: ['==', ['get', 'dashed'], false],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': palette.route.casing, 'line-width': width(5), 'line-opacity': 0.96 },
+    },
+    {
+      id: 'overview-preview',
+      type: 'line',
+      source: OVERVIEW_PREVIEW_SOURCE,
+      filter: ['==', ['get', 'dashed'], false],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': palette.route.fill, 'line-width': width(1), 'line-opacity': 1 },
+    },
+    {
+      id: 'overview-preview-arrows',
+      type: 'symbol',
+      source: OVERVIEW_PREVIEW_SOURCE,
+      filter: ['==', ['get', 'dashed'], false],
+      minzoom: 10,
+      layout: {
+        'symbol-placement': 'line',
+        'symbol-spacing': 84,
+        'icon-image': ROUTE_ARROW_ICON,
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.45, 16, 0.82, 19, 1.1],
+        'icon-rotation-alignment': 'map',
+        'icon-pitch-alignment': 'map',
+        'icon-keep-upright': false,
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+      },
+      paint: {
+        'icon-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.65, 14, 0.95],
+      },
+    },
+    {
+      id: 'overview-preview-dashed',
+      type: 'line',
+      source: OVERVIEW_PREVIEW_SOURCE,
+      filter: ['==', ['get', 'dashed'], true],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': palette.route.fill,
+        'line-width': width(0),
+        'line-dasharray': [2.2, 1.8],
+        'line-opacity': 0.9,
+      },
+    },
+  ]
+}
+
 /** The route's width on screen, pixels at each zoom: a little wider than a motorway, so it reads at a
  * glance over whatever road it follows. */
 const ROUTE_WIDTHS: [zoom: number, pixels: number][] = [
@@ -859,11 +922,33 @@ function routeLayers(palette: Palette): LayerSpecification[] {
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': color, 'line-width': width(extra) },
   })
+  const arrows = (id: string, source: string): LayerSpecification => ({
+    id,
+    type: 'symbol',
+    source,
+    minzoom: 12,
+    layout: {
+      'symbol-placement': 'line',
+      'symbol-spacing': 84,
+      'icon-image': ROUTE_ARROW_ICON,
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 12, 0.52, 16, 0.82, 19, 1.1],
+      'icon-rotation-alignment': 'map',
+      'icon-pitch-alignment': 'map',
+      'icon-keep-upright': false,
+      'icon-allow-overlap': true,
+      'icon-ignore-placement': true,
+    },
+    paint: {
+      'icon-opacity': ['interpolate', ['linear'], ['zoom'], 12, 0.55, 14, 0.92],
+    },
+  })
   return [
     layer('route-casing', ROUTE_SOURCE, palette.route.casing, 4),
     layer('route-head-casing', ROUTE_HEAD_SOURCE, palette.route.casing, 4),
     layer('route', ROUTE_SOURCE, palette.route.fill, 0),
     layer('route-head', ROUTE_HEAD_SOURCE, palette.route.fill, 0),
+    arrows('route-arrows', ROUTE_SOURCE),
+    arrows('route-head-arrows', ROUTE_HEAD_SOURCE),
   ]
 }
 
@@ -967,6 +1052,7 @@ export function mapStyle(
           ...(data.world ? { [WORLD_SOURCE]: { type: 'geojson' as const, data: data.world.url } } : {}),
           [ROUTE_SOURCE]: { type: 'geojson', data: NO_LINE },
           [ROUTE_HEAD_SOURCE]: { type: 'geojson', data: NO_LINE },
+          [OVERVIEW_PREVIEW_SOURCE]: { type: 'geojson', data: NO_LINE },
           [OFFERED_SOURCE]: { type: 'geojson', data: NO_LINE },
           [TRAFFIC_SOURCE]: { type: 'geojson', data: NO_LINE },
           [PLAYERS_SOURCE]: { type: 'geojson', data: NO_LINE },
@@ -1011,7 +1097,9 @@ export function mapStyle(
       buildingFlatLayer(palette),
       buildingLayer(palette),
       ...routeLayers(palette),
-      ...(data ? [...offeredLayers(palette), ...trafficLayers(), ...playerLayers()] : []),
+      ...(data
+        ? [...overviewPreviewLayers(palette), ...offeredLayers(palette), ...trafficLayers(), ...playerLayers()]
+        : []),
       noEntryLayer(),
       signLayer(),
       ...placeLayers(),
@@ -1031,6 +1119,7 @@ export function paintFor(
   const layers = [
     ...mapStyle(appearance, null, surfaces).layers,
     ...(surfaces ? Array.from({ length: ROAD_LEVELS }, (_, level) => surfaceLayers(palette, level)).flat() : []),
+    ...overviewPreviewLayers(palette),
     ...offeredLayers(palette),
     ...trafficLayers(),
     ...playerLayers(),

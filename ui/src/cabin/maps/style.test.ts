@@ -25,7 +25,14 @@ describe('the map style', () => {
   // A style MapLibre refuses draws no map at all: the tunnels' colour wrapped round the dark map's zoom curve
   // did (a zoom curve may only be an expression's outermost), and the cab showed none (owner 2026-10-22).
   it.each(['light', 'dark'] as const)('is one MapLibre takes, in %s', (appearance) => {
-    expect(validateStyleMin(mapStyle(appearance, data)).map((error) => error.message)).toEqual([])
+    const style = mapStyle(appearance, data)
+    expect(validateStyleMin(style).map((error) => error.message)).toEqual([])
+    const ids = style.layers.map((layer) => layer.id)
+    expect(ids).toContain('route-arrows')
+    expect(ids).toContain('route-head-arrows')
+    expect(ids).toContain('overview-preview')
+    expect(ids).toContain('overview-preview-arrows')
+    expect(ids).toContain('overview-preview-dashed')
   })
 
   // ATS's: the game's picture of North America, its sea over the page's ground and the sea beyond the picture; the

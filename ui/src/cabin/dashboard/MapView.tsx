@@ -1,22 +1,21 @@
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { hvtMapMessage } from '../maps/blockedMap'
 import { visualCenterPadding, visualShiftXOf } from '../maps/camera'
-import { GuidanceCard } from '../maps/GuidanceCard'
 import { guidanceFor } from '../maps/guidanceDistance'
 import { recentreLiveMap, setLiveMapVisualInsets, useMapBrowsing } from '../maps/liveMap'
 import { MapCacheNotice } from '../maps/MapCacheNotice'
 import { DashboardMapControls, MapControls } from '../maps/MapControls'
 import { useMapData } from '../maps/mapData'
 import { MapSearch } from '../maps/MapSearch'
+import { NavBottomDock } from '../maps/NavBottomDock'
+import { NavGuidancePanel } from '../maps/NavGuidancePanel'
 import { OverviewStopsCard } from '../maps/OverviewStopsCard'
 import { RoadMap } from '../maps/RoadMap'
 import { SpeedCameraPillView } from '../maps/SpeedCameraPill'
 import { SpeedDisplay } from '../maps/SpeedDisplay'
-import { TrafficLightPillView } from '../maps/TrafficLightPill'
 import { TripBar } from '../maps/TripBar'
 import { useLaneHint } from '../maps/useLaneHint'
 import { useUpcomingSpeedCamera } from '../maps/useSpeedCamera'
-import { useUpcomingTrafficLight } from '../maps/useTrafficLight'
 import { useLive } from '../state/store'
 import { useText } from '../state/text'
 import './map.css'
@@ -25,9 +24,12 @@ import './map.css'
 const NOTICE_MS = 2600
 
 /**
- * The map tile (Dashboard and the Maps app): the live map following the truck (with the game's GPS route),
- * the interactive Liquid Glass Trip Bar (arrival, time/distance left, one-tap along-route pit stops, quick
- * route actions), regional speed limit + digital speedometer, and unified turn-by-turn / free-drive alerts.
+ * The map tile (Dashboard and the Maps app):
+ * - Dashboard (`interactive = false`): live map following the truck, compact ETA pill, speed capsule,
+ *   and auto-fading zoom buttons.
+ * - Maps app (`interactive = true`): unified top-left frosted navigation card + detached lane bar,
+ *   bottom-left collapsible action dock (overview + expandable multi-tool pill), streamlined right
+ *   speed capsule + scale bar + compact zoom, plus search & overview waypoint cards.
  */
 export function MapView({ interactive = false }: { interactive?: boolean }) {
   const overview = useMapBrowsing((state) => state.routeOverview) && interactive
@@ -36,15 +38,12 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
   const chosen = useLive((state) => state.chosenLanguage)
   const hasRoute = useLive((state) => state.route !== null && (state.telemetry?.navigationDistance ?? 0) > 0)
   const [searchOpen, setSearchOpen] = useState(false)
-  const [tripCollapsed, setTripCollapsed] = useState(false)
   const [notice, setNotice] = useState<{ text: string; id: number } | null>(null)
   const tileRef = useRef<HTMLDivElement>(null)
 
   if ((!interactive || !data) && searchOpen) setSearchOpen(false)
-  if ((!interactive || !hasRoute) && tripCollapsed) setTripCollapsed(false)
-  const tripExpanded = interactive && hasRoute && !searchOpen && !overview && !tripCollapsed
 
-  useVisualCenterSync(tileRef, { interactive, overview, searchOpen, tripExpanded, hasRoute })
+  useVisualCenterSync(tileRef, { interactive, overview, searchOpen, hasRoute })
 
   useEffect(() => {
     if (!notice) return
@@ -73,7 +72,7 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
 
   // Layered so the Dashboard's map grows and shrinks by transforms alone (dashboard.css): the tile and its clip
   // stand still, the window (the map's right edge, its zoom pair) slides, the content (the map, centred in what
-  // shows of it) slides against it, and the speed capsule moves with the window’s right edge; its shadow in two
+  // shows of it) slides against it, and the speed capsule moves with the window's right edge; its shadow in two
   // parts, the left one still, the rest sliding. In the Maps app, all of them simply the tile.
   return (
     <div
@@ -103,25 +102,34 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
               )
             )}
             <div className="map-shade" />
-            <TripBar
-              interactive={interactive}
-              concealed={overview || searchOpen}
-              hasMapData={Boolean(data)}
-              expanded={tripExpanded}
-              onExpandedChange={(next) => setTripCollapsed(!next)}
+            {!interactive && (
+              <TripBar
+                interactive={false}
+                concealed={false}
+                hasMapData={Boolean(data)}
+                expanded={false}
+                onExpandedChange={() => {}}
+              />
+            )}
+          </div>
+          <div className="map-speed-layer" aria-hidden={overview}>
+            {!overview && <SpeedDisplay />}
+          </div>
+          {interactive && (
+            <div className="map-guidance-layer" aria-hidden={overview || searchOpen}>
+              {!overview && !searchOpen && <NavigationOverlay hasRoute={hasRoute} onNotify={notify} />}
+            </div>
+          )}
+          {interactive && (Boolean(data) || hasRoute) && (
+            <NavBottomDock
+              hasRoute={hasRoute}
+              overview={overview}
+              searchOpen={searchOpen}
               onOpenSearch={toggleSearch}
               onNotify={notify}
             />
-          </div>
-          <div className="map-speed-layer" aria-hidden={overview}>
-            <SpeedDisplay />
-          </div>
-          {interactive && (
-            <div className="map-guidance-layer" aria-hidden={overview}>
-              <NavigationOverlay />
-            </div>
           )}
-          {data && interactive && <MapControls searchOpen={searchOpen} onToggleSearch={toggleSearch} />}
+          {data && interactive && <MapControls />}
           {data && !interactive && <DashboardMapControls />}
           {data && interactive && (
             <MapSearch open={searchOpen} onClose={() => setSearchOpen(false)} onNotify={notify} />
@@ -142,39 +150,26 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
 }
 
 /**
- * Coordinates the top-left Maps HUD without duplicate corridor/telemetry subscriptions:
- * renders the full turn-by-turn GuidanceCard when a route or lane hint is active, and only mounts
- * FreeDriveAlerts when cruising without active guidance.
+ * Coordinates the top-left standalone Maps HUD:
+ * - Active route / guidance / lane hint: renders the unified NavGuidancePanel.
+ * - Free-driving cruise: shows only fixed speed-camera approach alerts (traffic lights stay on the map canvas).
  */
-function NavigationOverlay() {
+function NavigationOverlay({ hasRoute, onNotify }: { hasRoute: boolean; onNotify?: (message: string) => void }) {
   const hasGuidance = useLive((state) => guidanceFor(state) !== null)
   const lane = useLaneHint()
-  const showFreeDrive = !hasGuidance && lane.hint === null
-  return (
-    <>
-      <GuidanceCard variant="banner" />
-      {showFreeDrive && <FreeDriveAlerts />}
-    </>
-  )
+  const showActiveNav = hasRoute || hasGuidance || lane.hint !== null
+  return showActiveNav ? <NavGuidancePanel onNotify={onNotify} /> : <FreeDriveAlerts />
 }
 
 function FreeDriveAlerts() {
   const text = useText()
-  const signal = useUpcomingTrafficLight()
   const camera = useUpcomingSpeedCamera()
-  if (!signal && !camera) return null
+  if (!camera) return null
   return (
     <div className="free-drive-alerts">
-      {signal && (
-        <div className="free-drive-signal glass">
-          <TrafficLightPillView signal={signal} />
-        </div>
-      )}
-      {camera && (
-        <div className="free-drive-signal free-drive-camera glass">
-          <SpeedCameraPillView camera={camera} label={text.speedCamera} standalone />
-        </div>
-      )}
+      <div className="free-drive-signal free-drive-camera glass">
+        <SpeedCameraPillView camera={camera} label={text.speedCamera} standalone />
+      </div>
     </div>
   )
 }
@@ -186,15 +181,15 @@ const SIDEBAR_GAP = 16
 
 /**
  * Event-driven visual-center measurement for full-screen Maps (`interactive = true`):
- * measures left sidebar + active left navigation cards and right corner widgets on resize / DOM mutations
- * (zero per-frame reads), pushing the resulting insets to both MapLibre (`liveMap.ts`) and the CSS fallback
- * `--nav-visual-shift-x` variable.
+ * measures left sidebar + top-left navigation card (or search drawer) and right corner widgets on resize /
+ * DOM mutations (zero per-frame reads), pushing the resulting insets to both MapLibre (`liveMap.ts`) and
+ * the CSS fallback `--nav-visual-shift-x` variable.
  */
 function useVisualCenterSync(
   tileRef: RefObject<HTMLDivElement | null>,
-  deps: { interactive: boolean; overview: boolean; searchOpen: boolean; tripExpanded: boolean; hasRoute: boolean },
+  deps: { interactive: boolean; overview: boolean; searchOpen: boolean; hasRoute: boolean },
 ) {
-  const { interactive, overview, searchOpen, tripExpanded, hasRoute } = deps
+  const { interactive, overview, searchOpen, hasRoute } = deps
   useEffect(() => {
     const tile = tileRef.current
     if (!tile) return
@@ -215,9 +210,7 @@ function useVisualCenterSync(
         leftOcc = Math.max(leftOcc, (sidebar.right - box.left) * scaleX + SIDEBAR_GAP)
       }
       if (!overview) {
-        const leftSelectors = searchOpen
-          ? ['.map-search:not(.closing)']
-          : ['.guidance-banner:not(.closing)', '.nav-trip-cluster .eta-pill', '.nav-trip-cluster .trip-drawer']
+        const leftSelectors = searchOpen ? ['.map-search:not(.closing)'] : ['.nav-main-card', '.nav-lane-card']
         for (const selector of leftSelectors) {
           const rect = tile.querySelector(selector)?.getBoundingClientRect()
           if (rect && rect.width > 0 && rect.height > 0) {
@@ -229,7 +222,7 @@ function useVisualCenterSync(
       let rightOcc = BASE_RIGHT_EDGE
       if (!overview) {
         let rightReach = BASE_RIGHT_EDGE
-        for (const selector of ['.speed-stack', '.map-controls.map-dock']) {
+        for (const selector of ['.speed-stack', '.map-right-dock']) {
           const rect = tile.querySelector(selector)?.getBoundingClientRect()
           if (rect && rect.width > 0 && rect.height > 0) {
             rightReach = Math.max(rightReach, (box.right - rect.left) * scaleX)
@@ -264,18 +257,15 @@ function useVisualCenterSync(
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null
     ro?.observe(tile)
     const guidanceLayer = tile.querySelector('.map-guidance-layer')
-    const tripCluster = tile.querySelector('.nav-trip-cluster')
     if (guidanceLayer) ro?.observe(guidanceLayer)
-    if (tripCluster) ro?.observe(tripCluster)
 
     const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null
     if (guidanceLayer) mo?.observe(guidanceLayer, { childList: true, subtree: true })
-    if (tripCluster) mo?.observe(tripCluster, { childList: true, subtree: true })
 
     return () => {
       if (frame) cancelAnimationFrame(frame)
       ro?.disconnect()
       mo?.disconnect()
     }
-  }, [tileRef, interactive, overview, searchOpen, tripExpanded, hasRoute])
+  }, [tileRef, interactive, overview, searchOpen, hasRoute])
 }

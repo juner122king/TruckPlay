@@ -183,7 +183,17 @@ body,
 .shell[data-lite] .speed-stack,
 .shell[data-lite] .trip-drawer,
 .shell[data-lite] .free-drive-bar,
-.shell[data-lite] .map-controls .glass {
+.shell[data-lite] .map-controls .glass,
+.shell[data-lite] .nav-main-card,
+.shell[data-lite] .nav-lane-card,
+.shell[data-lite] .nav-alert-pill,
+.shell[data-lite] .nav-dock-tile,
+.shell[data-lite] .nav-dock-capsule,
+.shell[data-lite] .nav-dock-resume,
+.shell[data-lite] .nav-cruise-search,
+.shell[data-lite] .nav-popover,
+.shell[data-lite] .overview-stops-card,
+.shell[data-lite] .map-search {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
@@ -198,6 +208,49 @@ body,
 
 .shell[data-lite]:is(.appearance-dark, .appearance-light) .guidance.glass {
   background: linear-gradient(155deg, rgb(14 106 112 / 0.96) 0%, rgb(9 70 78 / 0.98) 100%);
+}
+
+.shell[data-lite].appearance-dark
+  :is(
+    .nav-main-card,
+    .nav-lane-card,
+    .nav-alert-pill,
+    .nav-dock-tile:not([aria-pressed='true']),
+    .nav-dock-capsule,
+    .nav-dock-resume,
+    .nav-cruise-search,
+    .nav-popover,
+    .map-navigation .speed-stack,
+    .map-navigation .map-zoom-compact,
+    .map-navigation .map-recentre-pill,
+    .map-navigation .overview-stops-card,
+    .map-navigation .map-search
+  ) {
+  background: linear-gradient(158deg, rgb(34 60 68 / 0.97) 0%, rgb(24 44 51 / 0.98) 100%);
+}
+
+.shell[data-lite].appearance-light
+  :is(
+    .nav-main-card,
+    .nav-lane-card,
+    .nav-alert-pill,
+    .nav-dock-tile:not([aria-pressed='true']),
+    .nav-dock-capsule,
+    .nav-dock-resume,
+    .nav-cruise-search,
+    .nav-popover,
+    .map-navigation .speed-stack,
+    .map-navigation .map-zoom-compact,
+    .map-navigation .map-recentre-pill,
+    .map-navigation .overview-stops-card,
+    .map-navigation .map-search
+  ) {
+  background: linear-gradient(158deg, rgb(246 251 252 / 0.98) 0%, rgb(235 244 246 / 0.98) 100%);
+}
+
+.shell[data-lite]:is(.appearance-dark, .appearance-light) .nav-dock-tile.glass[aria-pressed='true'] {
+  background: linear-gradient(158deg, #16c68b 0%, #0ea473 100%);
+  color: #ffffff;
 }
 
 .shell[data-lite].appearance-dark .map-controls .glass {

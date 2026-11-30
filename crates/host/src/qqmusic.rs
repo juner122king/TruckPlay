@@ -305,8 +305,7 @@ impl Qqmusic {
                         }
                     }
                     "playback" => {
-                        let pb =
-                            value.get("playback").and_then(|p| serde_json::from_value::<Playback>(p.clone()).ok());
+                        let pb = value.get("playback").and_then(|p| serde_json::from_value::<Playback>(p.clone()).ok());
                         reports.push(Report::Playback(pb));
                     }
                     "answer" => {

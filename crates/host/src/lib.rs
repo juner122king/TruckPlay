@@ -1466,6 +1466,28 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         planner.ask_detours(id, &maps_dir, folder, (t.x as f32, t.z as f32, t.heading), end, stops);
                     }
                 }
+                Some(PageMessage::PreviewStops { id, nodes, positions }) => {
+                    let targets: Vec<(u64, Option<[f32; 2]>)> = nodes
+                        .iter()
+                        .enumerate()
+                        .map(|(i, hex)| {
+                            let uid = u64::from_str_radix(hex, 16).unwrap_or(0);
+                            (uid, positions.get(i).copied())
+                        })
+                        .collect();
+                    let queued = match (&map_shown.0, &last_telemetry) {
+                        (Some(folder), Some(t)) => {
+                            planner.ask_preview(id, &maps_dir, folder, (t.x as f32, t.z as f32, t.heading), targets)
+                        }
+                        _ => false,
+                    };
+                    if !queued {
+                        let _ = webview.post_json(
+                            &serde_json::json!({ "type": "routePreview", "id": id, "line": [], "length": 0.0, "seconds": 0.0 })
+                                .to_string(),
+                        );
+                    }
+                }
                 Some(PageMessage::Follow { id, index }) => {
                     let picked = planner.last.as_ref().filter(|last| last.id == id).and_then(|last| {
                         Some((
@@ -1524,6 +1546,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         }
         if let Some(detours) = planner.detours() {
             let _ = webview.post_json(&detours);
+        }
+        if let Some(preview) = planner.preview() {
+            let _ = webview.post_json(&preview);
         }
         if let Some(answer) = route_changes.answer(&bridge.bridge().route, Instant::now()) {
             let reply: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
@@ -3556,6 +3581,16 @@ enum PageMessage {
     Detours {
         id: u32,
         nodes: Vec<String>,
+    },
+    /// Offline multi-stop route preview through ordered `nodes` (with optional `[x, z]` fallback coordinates)
+    /// while editing stops in Route Overview (`planner`); `{"type":"routePreview"}` comes back with `id`.
+    #[serde(rename = "previewStops")]
+    PreviewStops {
+        id: u32,
+        #[serde(default)]
+        nodes: Vec<String>,
+        #[serde(default)]
+        positions: Vec<[f32; 2]>,
     },
     /// An in-game action triggered by the Phone app (roadside assistance, hazards, garage manager, desktop menu).
     GameAction {

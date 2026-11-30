@@ -1,6 +1,6 @@
 import type { PerformanceMode, Sky } from '../../../shared/host'
 import type { ReturnKind } from '../../keyboard/layouts'
-import type { MapZoomIntensity } from '../../maps/camera'
+import type { MapCameraMode, MapZoomIntensity } from '../../maps/camera'
 import type { TurnKind } from '../../maps/guidance'
 import type { DestinationKind } from '../../maps/places'
 
@@ -48,6 +48,36 @@ export interface Strings {
   search: string
   searchPlaces: string
   close: string
+  /** Standalone Maps navigation HUD, collapsible toolbar & quick popovers. */
+  nav: {
+    toolbarLabel: string
+    overviewShort: string
+    more: string
+    collapse: string
+    alongSearch: string
+    quickStop: string
+    resetView: string
+    settings: string
+    exit: string
+    onJobShort: string
+    resumeNav: string
+    searchDest: string
+    thenShort: string
+    viewResetNotice: string
+    cameraModes: Record<MapCameraMode, string>
+    fuelRemaining: (distance: string) => string
+    fuelLow: (distance: string) => string
+    fuelInsufficient: string
+    scaleLabel: (distance: string) => string
+    settingsPopover: {
+      title: string
+      dynamicView: string
+      junctionZoom: string
+      zoomIntensity: string
+      appearance: string
+      allSettings: string
+    }
+  }
   /** Destinations (Maps' search): its sections, what places are (one, and the nearby lists'), the place
    * card's buttons, and how the game answered. */
   destinations: {
@@ -117,6 +147,16 @@ export interface Strings {
       movedTo: (name: string, position: number, total: number) => string
       dropped: (name: string, position: number, total: number) => string
       cancelled: (name: string) => string
+      pendingBadge: string
+      pendingHint: string
+      pendingEndHint: string
+      cancelChanges: string
+      confirmChanges: string
+      confirmEndRoute: string
+      applying: string
+      discarded: string
+      updated: string
+      previewSummary: (distance: string, time: string) => string
     }
   }
   /** The keyboard: its keys (named for screen readers where they show a symbol), and a field's clear button. */

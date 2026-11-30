@@ -127,6 +127,73 @@ describe('quantizedTripOf', () => {
     expect(a?.stopCount).toBe(1)
     expect(a?.onJob).toBe(false)
     expect(a?.progressPercent).toBe(50)
+    expect(a?.arrivalDayDelta).toBe(0)
+    expect(a?.fuelStatus).toBe('ok')
+    expect(a?.fuelRemainingText).toBe('888 km')
+  })
+
+  it('computes cross-midnight +1 arrival day delta and fuel range status thresholds', () => {
+    const clock = { hours24: true, period: null }
+    const nextDay = quantizedTripOf(
+      {
+        telemetry: {
+          ...baseTelemetry,
+          gameTime: 23 * 60 + 46, // 23:46
+          navigationDistance: 31_000,
+          navigationTime: 38 * 60, // +38 min -> 00:24 next day
+          fuelRange: 92, // 92 - 31 = 61 km remaining (< 80 -> low)
+        },
+        route: null,
+        routeStops: [],
+        routeNext: 0,
+        clockShift: 0,
+        mph: false,
+        job: null,
+      },
+      enStrings,
+      clock,
+    )
+    expect(nextDay?.arrival).toBe('00:24')
+    expect(nextDay?.arrivalDayDelta).toBe(1)
+    expect(nextDay?.fuelStatus).toBe('low')
+    expect(nextDay?.fuelRemainingText).toBe('61 km')
+
+    const insufficient = quantizedTripOf(
+      {
+        telemetry: {
+          ...baseTelemetry,
+          navigationDistance: 120_000,
+          navigationTime: 3600,
+          fuelRange: 80,
+        },
+        route: null,
+        routeStops: [],
+        routeNext: 0,
+        clockShift: 0,
+        mph: false,
+        job: null,
+      },
+      enStrings,
+      clock,
+    )
+    expect(insufficient?.fuelStatus).toBe('insufficient')
+    expect(insufficient?.fuelRemainingText).toBeNull()
+
+    const noFuelData = quantizedTripOf(
+      {
+        telemetry: { ...baseTelemetry, fuelRange: 0 },
+        route: null,
+        routeStops: [],
+        routeNext: 0,
+        clockShift: 0,
+        mph: false,
+        job: null,
+      },
+      enStrings,
+      clock,
+    )
+    expect(noFuelData?.fuelStatus).toBe('none')
+    expect(noFuelData?.fuelRemainingText).toBeNull()
   })
 
   it('returns null when there is no active navigation distance', () => {

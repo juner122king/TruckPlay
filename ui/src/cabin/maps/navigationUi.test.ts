@@ -3,9 +3,13 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { LaneHint, SemaphoreInfo, Telemetry } from '../../shared/host'
 import { strings as zhStrings } from '../state/strings/zh_cn'
+import { splitDistanceText } from './guidanceStep'
 import { matchesTurnDirection } from './laneGuidance'
 import { LaneRibbon } from './LaneRibbon'
 import { MapControlsView } from './MapControls'
+import { MapScaleBarView } from './MapScaleBar'
+import { NavBottomDockView } from './NavBottomDock'
+import { NavGuidancePanelView } from './NavGuidancePanel'
 import { OverviewStopsCardView } from './OverviewStopsCard'
 import { TrafficLightPillView } from './TrafficLightPill'
 import { TripBarView } from './TripBar'
@@ -143,140 +147,215 @@ describe('TrafficLightPill quantization and rendering', () => {
   })
 })
 
-describe('MapControlsView corner dock layout', () => {
+describe('MapControlsView streamlined bottom-right dock', () => {
   const labels = {
     recentre: 'Recenter',
     returnToNavigation: 'Return to navigation',
-    search: 'Search',
-    routeOverview: 'Route overview',
-    northUp: 'North up',
     zoomIn: 'Zoom in',
     zoomOut: 'Zoom out',
   }
 
-  it('renders two stacked vertical capsules with recentre + compass above zoom when following a route', () => {
+  it('hides the recenter button while following and shows compact zoom + scale bar', () => {
     const html = renderToStaticMarkup(
       createElement(MapControlsView, {
         browsing: false,
         overview: false,
-        northUp: false,
-        hasRoute: true,
-        searchOpen: false,
         labels,
+        scaleBar: createElement(MapScaleBarView, {
+          reading: { label: '200m', widthPx: 76 },
+          ariaLabel: '比例尺 200m',
+        }),
       }),
     )
-    expect(html).toContain('map-controls map-dock')
-    expect(html).toContain('map-view-rail map-orient-rail glass')
-    expect(html).toContain('map-recentre-btn centred')
-    expect(html).not.toContain('map-recentre-label')
-    expect(html).toContain('aria-pressed="true"')
-    expect(html).not.toContain('map-compass north-up')
-    expect(html).not.toContain('disabled=""')
-    expect(html).toContain('map-action-bar glass')
-    expect(html).toContain('map-dock-search')
-    expect(html).toContain('map-overview')
-    expect(html).toContain('map-view-rail map-zoom-rail glass')
+    expect(html).toContain('map-controls map-right-dock')
+    expect(html).not.toContain('map-recentre-pill')
+    expect(html).toContain('map-scale-bar')
+    expect(html).toContain('200m')
+    expect(html).toContain('map-zoom-compact glass')
     expect(html).toContain('data-control="zoom-in"')
     expect(html).toContain('data-control="zoom-out"')
   })
 
-  it('shows off-center state while browsing with compass still interactive', () => {
+  it('reveals the recenter pill while browsing or in route overview', () => {
+    const browsingHtml = renderToStaticMarkup(
+      createElement(MapControlsView, { browsing: true, overview: false, labels }),
+    )
+    expect(browsingHtml).toContain('map-recentre-pill')
+    expect(browsingHtml).toContain('aria-label="Recenter"')
+
+    const overviewHtml = renderToStaticMarkup(
+      createElement(MapControlsView, { browsing: true, overview: true, labels }),
+    )
+    expect(overviewHtml).toContain('map-recentre-pill')
+    expect(overviewHtml).toContain('aria-label="Return to navigation"')
+  })
+})
+
+describe('NavGuidancePanelView unified top-left card & detached lane bar', () => {
+  const sampleTrip = {
+    arrival: '00:25',
+    arrivalDayDelta: 1,
+    time: '34 分钟',
+    stopTime: null,
+    totalTime: '34 分钟',
+    distance: '28 km',
+    progressPercent: 64,
+    stopCount: 1,
+    onJob: false,
+    fuelStatus: 'ok' as const,
+    fuelRemainingText: '62 km',
+  }
+
+  it('splits numeric distance values cleanly from units', () => {
+    expect(splitDistanceText('11 km')).toEqual({ value: '11', unit: 'km' })
+    expect(splitDistanceText('现在')).toEqual({ value: '现在', unit: '' })
+  })
+
+  it('renders unified card with maneuver, inline then, +1 day arrival, fuel forecast, exit, progress bar, and detached lane bar', () => {
     const html = renderToStaticMarkup(
-      createElement(MapControlsView, {
-        browsing: true,
-        overview: false,
-        northUp: false,
-        hasRoute: true,
-        searchOpen: false,
-        labels,
+      createElement(NavGuidancePanelView, {
+        shown: {
+          key: '10:straight',
+          step: { kind: 'turn', maneuver: { node: 10, turn: 'straight', angle: 0, exit: null } },
+          distance: '11 km',
+          then: { kind: 'turn', maneuver: { node: 12, turn: 'right', angle: 90, exit: null } },
+        },
+        leaving: null,
+        closing: false,
+        trip: sampleTrip,
+        activeLanes: {
+          node: 10,
+          start: 8,
+          end: 11,
+          lanes: [
+            { directions: ['straight', 'left'], recommended: false },
+            { directions: ['straight', 'right'], recommended: true },
+          ],
+        },
+        activeTurn: 'straight',
+        camera: { limit: 80, distanceText: '200 m', overspeed: false, urgent: false },
+        endingRoute: false,
+        busyFuel: false,
+        text: zhStrings,
       }),
     )
-    expect(html).toContain('map-recentre-btn off-center')
-    expect(html).toContain('aria-label="Recenter"')
-    expect(html).not.toContain('disabled=""')
-    expect(html).not.toContain('map-overview selected')
+    expect(html).toContain('nav-hud-stack')
+    expect(html).toContain('nav-main-card glass')
+    expect(html).toContain('nav-distance-value">11<')
+    expect(html).toContain('nav-distance-unit">km<')
+    expect(html).toContain('nav-then-inline')
+    expect(html).toContain('随后')
+    expect(html).toContain('28 km')
+    expect(html).toContain('34 分钟')
+    expect(html).toContain('00:25')
+    expect(html).toContain('nav-day-delta">+1<')
+    expect(html).not.toContain('nav-stops-chip')
+    expect(html).toContain('预计到达剩 62 km')
+    expect(html).toContain('nav-exit-btn')
+    expect(html).toContain('退出')
+    expect(html).toContain('nav-progress-bar')
+    expect(html).toContain('nav-progress-marker')
+    expect(html).toContain('nav-lane-card glass')
+    expect(html).toContain('speed-camera-pill')
+    expect(html).not.toContain('traffic-pill')
   })
 
-  it('disables compass and suppresses north-up highlight during route overview', () => {
+  it('locks the exit button on an active freight job and renders actionable danger fuel callout', () => {
     const html = renderToStaticMarkup(
-      createElement(MapControlsView, {
-        browsing: true,
-        overview: true,
-        overviewLocked: false,
-        northUp: true,
-        hasRoute: true,
-        searchOpen: true,
-        labels,
+      createElement(NavGuidancePanelView, {
+        shown: null,
+        leaving: null,
+        closing: false,
+        trip: { ...sampleTrip, onJob: true, fuelStatus: 'insufficient', fuelRemainingText: null },
+        activeLanes: null,
+        activeTurn: null,
+        camera: null,
+        endingRoute: false,
+        busyFuel: false,
+        text: zhStrings,
       }),
     )
-    expect(html).toContain('map-recentre-btn off-center')
-    expect(html).toContain('aria-label="Return to navigation"')
-    expect(html).toContain('map-dock-search selected')
-    expect(html).toContain('map-overview selected')
-    expect(html).toContain('data-overview-mode="timed"')
-    expect(html).not.toContain('map-overview-lock')
-    expect(html).toContain('disabled=""')
-    expect(html).not.toContain('map-compass north-up')
+    expect(html).toContain('nav-exit-btn is-locked')
+    expect(html).toContain('aria-disabled="true"')
+    expect(html).toContain('任务中')
+    expect(html).toContain('fuel-danger is-action')
+    expect(html).toContain('油量不足 · 需沿途加油')
+    expect(html).not.toContain('nav-lane-card')
+  })
+})
+
+describe('NavBottomDockView collapsible toolbar, popovers, overview & cruise modes', () => {
+  const baseProps = {
+    hasRoute: true,
+    overview: false,
+    overviewLocked: false,
+    cameraMode: '2d-heading' as const,
+    expanded: false,
+    popover: null as 'stops' | 'settings' | null,
+    busyStop: null,
+    mapAutoZoom: true,
+    mapJunctionZoom: true,
+    mapZoomIntensity: 'standard' as const,
+    appearanceMode: 'dark' as const,
+    text: zhStrings,
+  }
+
+  it('renders compact collapsed navigation toolbar [全览] + [沿途搜 | 更多] and stop count badge', () => {
+    const html = renderToStaticMarkup(createElement(NavBottomDockView, { ...baseProps, stopCount: 2 }))
+    expect(html).toContain('role="toolbar"')
+    expect(html).toContain('全览')
+    expect(html).toContain('class="nav-dock-stop-badge" aria-hidden="true">2<')
+    expect(html).toContain('aria-label="全览 · 2 个途经点"')
+    expect(html).toContain('沿途搜')
+    expect(html).toContain('更多')
+    expect(html).not.toContain('2D车头')
+    expect(html).not.toContain('nav-dock-collapse')
   })
 
-  it('shows locked overview badge and mode when route overview is locked', () => {
-    const html = renderToStaticMarkup(
-      createElement(MapControlsView, {
-        browsing: true,
-        overview: true,
-        overviewLocked: true,
-        northUp: false,
-        hasRoute: true,
-        searchOpen: false,
-        labels,
-      }),
+  it('expands horizontally with camera mode, pit stops, reset, settings, collapse, and anchored popovers', () => {
+    const stopsHtml = renderToStaticMarkup(
+      createElement(NavBottomDockView, { ...baseProps, expanded: true, popover: 'stops' }),
     )
-    expect(html).toContain('map-overview selected locked')
-    expect(html).toContain('data-overview-mode="locked"')
-    expect(html).toContain('map-overview-lock')
-    expect(html).toContain('disabled=""')
+    expect(stopsHtml).toContain('nav-dock-capsule glass expanded')
+    expect(stopsHtml).toContain('2D车头')
+    expect(stopsHtml).toContain('快捷补给')
+    expect(stopsHtml).toContain('复位')
+    expect(stopsHtml).toContain('设置')
+    expect(stopsHtml).toContain('nav-dock-collapse')
+    expect(stopsHtml).toContain('nav-popover-stops')
+    expect(stopsHtml).toContain('加油')
+    expect(stopsHtml).toContain('休息')
+    expect(stopsHtml).toContain('维修')
+
+    const settingsHtml = renderToStaticMarkup(
+      createElement(NavBottomDockView, { ...baseProps, expanded: true, popover: 'settings' }),
+    )
+    expect(settingsHtml).toContain('nav-popover-settings')
+    expect(settingsHtml).toContain('动态视角')
+    expect(settingsHtml).toContain('路口放大')
+    expect(settingsHtml).toContain('全部导航设置')
   })
 
-  it('stays centred while north-up is active if the map has not browsed away', () => {
-    const html = renderToStaticMarkup(
-      createElement(MapControlsView, {
-        browsing: false,
-        overview: false,
-        northUp: true,
-        hasRoute: true,
-        searchOpen: false,
-        labels,
-      }),
+  it('renders locked overview badge + resume button in overview mode and cruise bar without a route', () => {
+    const overviewHtml = renderToStaticMarkup(
+      createElement(NavBottomDockView, { ...baseProps, overview: true, overviewLocked: true }),
     )
-    expect(html).toContain('map-recentre-btn centred')
-    expect(html).toContain('map-compass north-up')
-    expect(html).not.toContain('disabled=""')
-  })
+    expect(overviewHtml).toContain('data-overview-mode="locked"')
+    expect(overviewHtml).toContain('nav-dock-lock-badge')
+    expect(overviewHtml).toContain('继续导航')
 
-  it('hides the redundant dock action bar when free-driving with search closed', () => {
-    const html = renderToStaticMarkup(
-      createElement(MapControlsView, { browsing: false, overview: false, hasRoute: false, searchOpen: false, labels }),
-    )
-    expect(html).toContain('map-view-rail map-orient-rail glass')
-    expect(html).toContain('map-view-rail map-zoom-rail glass')
-    expect(html).not.toContain('map-action-bar')
-    expect(html).not.toContain('map-dock-search')
-    expect(html).not.toContain('map-overview')
-  })
-
-  it('keeps the selected search toggle in the dock when search is open without a route', () => {
-    const html = renderToStaticMarkup(
-      createElement(MapControlsView, { browsing: false, overview: false, hasRoute: false, searchOpen: true, labels }),
-    )
-    expect(html).toContain('map-action-bar glass')
-    expect(html).toContain('map-dock-search selected')
-    expect(html).not.toContain('map-overview')
+    const cruiseHtml = renderToStaticMarkup(createElement(NavBottomDockView, { ...baseProps, hasRoute: false }))
+    expect(cruiseHtml).toContain('nav-cruise-search')
+    expect(cruiseHtml).toContain('搜索目的地')
+    expect(cruiseHtml).toContain('2D车头')
+    expect(cruiseHtml).toContain('设置')
   })
 })
 
 describe('TripBarView Liquid Glass interactive trip & pit-stop controls', () => {
   const sampleTrip = {
     arrival: '16:45',
+    arrivalDayDelta: 0,
     time: '42 分钟',
     stopTime: null,
     totalTime: '42 分钟',
@@ -284,6 +363,8 @@ describe('TripBarView Liquid Glass interactive trip & pit-stop controls', () => 
     progressPercent: 62,
     stopCount: 1,
     onJob: false,
+    fuelStatus: 'ok' as const,
+    fuelRemainingText: '420 km',
   }
 
   it('renders compact Dashboard ETA pill without interactive drawer', () => {
@@ -522,5 +603,100 @@ describe('OverviewStopsCardView job vs non-job rendering', () => {
     expect(html).toContain('overview-stop-lock')
     expect(html).toContain('overview-stops-hint')
     expect(html).not.toContain('overview-stop-delete')
+    expect(html).not.toContain('overview-stops-pending-badge')
+    expect(html).not.toContain('overview-stops-confirm-slot is-open')
+  })
+
+  it('renders pending confirmation footer, modified row accent, live sibling drag shifts, and empty-draft end-route CTA', () => {
+    const items = [
+      {
+        uid: 'b2',
+        key: 'uid:b2',
+        position: [200, 0] as [number, number],
+        nodeIndex: 2,
+        locked: false,
+        isDestination: false,
+        stopNumber: 1,
+        placeKind: 'service' as const,
+        title: '服务站',
+        subtitle: '莱比锡',
+        distance: null,
+        editable: true,
+      },
+      {
+        uid: 'a1',
+        key: 'uid:a1',
+        position: [100, 0] as [number, number],
+        nodeIndex: 1,
+        locked: false,
+        isDestination: true,
+        stopNumber: null,
+        placeKind: 'fuel' as const,
+        title: 'Shell',
+        subtitle: '加油站 · 柏林',
+        distance: null,
+        editable: true,
+      },
+    ]
+
+    const pendingHtml = renderToStaticMarkup(
+      createElement(OverviewStopsCardView, {
+        snapshot: {
+          routeId: 4,
+          onJob: false,
+          movableCount: 2,
+          intermediateCount: 1,
+          items,
+        },
+        text: zhStrings,
+        busy: false,
+        draggingIndex: 0,
+        dragOffsetY: 0,
+        previewIndex: 1,
+        dragShiftStep: 62,
+        slotGhost: { y: 66, height: 56 },
+        keyboardGrabbedIndex: null,
+        statusAnnouncement: '',
+        hasPendingChanges: true,
+        pendingEndsRoute: false,
+        previewSummary: '新路线预览 · 142 km · 1 小时 58 分钟',
+        modifiedKeys: new Set(['uid:b2', 'uid:a1']),
+        onAddStop: () => {},
+      }),
+    )
+    expect(pendingHtml).toContain('overview-stops-card glass is-dragging has-pending')
+    expect(pendingHtml).toContain('overview-stops-pending-badge">待确认<')
+    expect(pendingHtml).toContain('overview-stops-slot-ghost')
+    expect(pendingHtml).toContain('--drag-shift:-62px')
+    expect(pendingHtml).toContain('is-modified')
+    expect(pendingHtml).toContain('overview-stops-confirm-slot is-open')
+    expect(pendingHtml).toContain('overview-stops-confirm-note is-preview')
+    expect(pendingHtml).toContain('新路线预览 · 142 km · 1 小时 58 分钟')
+    expect(pendingHtml).toContain('取消')
+    expect(pendingHtml).toContain('确认路线')
+
+    const endRouteHtml = renderToStaticMarkup(
+      createElement(OverviewStopsCardView, {
+        snapshot: {
+          routeId: 5,
+          onJob: false,
+          movableCount: 0,
+          intermediateCount: 0,
+          items: [],
+        },
+        text: zhStrings,
+        busy: true,
+        draggingIndex: null,
+        dragOffsetY: 0,
+        keyboardGrabbedIndex: null,
+        statusAnnouncement: '',
+        hasPendingChanges: true,
+        pendingEndsRoute: true,
+        onAddStop: () => {},
+      }),
+    )
+    expect(endRouteHtml).toContain('overview-stops-empty-draft')
+    expect(endRouteHtml).toContain('overview-stops-confirm is-danger')
+    expect(endRouteHtml).toContain('更新中…')
   })
 })

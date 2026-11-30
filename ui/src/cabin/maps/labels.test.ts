@@ -16,6 +16,14 @@ describe('placeLabels', () => {
   it('skips names out of view, and lets later ones fill the space', () => {
     expect(placeLabels([null, box(0, 0), box(40, 0), box(0, 100)], 0)).toEqual(new Set([1, 3]))
   })
+
+  it('avoids screen obstacles (puck, route pins, left panel) and enforces maxCount cap in Overview', () => {
+    const obstacles = [box(0, 0, 52, 52), box(200, 0, 40, 40)]
+    const candidates = [box(10, 5), box(205, 0), box(400, 0), box(600, 0), box(800, 0)]
+    // First two collide with obstacles; remaining three are clear, capped to 2 most important.
+    expect(placeLabels(candidates, 40, obstacles, 2)).toEqual(new Set([2, 3]))
+    expect(placeLabels(candidates, 40, obstacles, 0)).toEqual(new Set())
+  })
 })
 
 describe('labelLines', () => {

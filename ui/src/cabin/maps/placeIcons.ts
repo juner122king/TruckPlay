@@ -87,7 +87,7 @@ const SQUARE_CORNER = 0.26
 const GLYPH_COLOURS: Partial<Record<PlaceKind, string>> = { dealer: '#2a2208' }
 
 /** Behind names, so they read over roads: the map's ground (style.ts). */
-const HALOS: Record<Appearance, string> = { light: 'rgb(244 241 235 / 0.92)', dark: 'rgb(55 77 100 / 0.92)' }
+const HALOS: Record<Appearance, string> = { light: 'rgb(244 241 235 / 0.92)', dark: 'rgb(18 44 63 / 0.92)' }
 
 /** The image name for a place of `kind`, named `name` or not. */
 export function placeIconName(kind: PlaceKind, name?: string): string {
@@ -256,6 +256,34 @@ export function drawNoEntry(pixelRatio: number): { width: number; height: number
   context.fill()
   const pixels = context.getImageData(0, 0, side, side)
   return { width: side, height: side, data: new Uint8Array(pixels.data.buffer) }
+}
+
+/** Image name for the directional chevron drawn along active GPS route lines (style.ts). */
+export const ROUTE_ARROW_ICON = 'route-arrow'
+const ROUTE_ARROW_W = 18
+const ROUTE_ARROW_H = 14
+
+/** Crisp white directional chevron pointing right (+x = line travel direction in MapLibre line symbols). */
+export function drawRouteArrow(pixelRatio: number): { width: number; height: number; data: Uint8Array } {
+  const width = Math.ceil(ROUTE_ARROW_W * pixelRatio)
+  const height = Math.ceil(ROUTE_ARROW_H * pixelRatio)
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const context = canvas.getContext('2d')
+  if (!context) return { width, height, data: new Uint8Array(width * height * 4) }
+  context.scale(pixelRatio, pixelRatio)
+  context.strokeStyle = 'rgb(255 255 255 / 0.94)'
+  context.lineWidth = 2.4
+  context.lineCap = 'round'
+  context.lineJoin = 'round'
+  context.beginPath()
+  context.moveTo(5.5, 2.5)
+  context.lineTo(12.5, 7)
+  context.lineTo(5.5, 11.5)
+  context.stroke()
+  const pixels = context.getImageData(0, 0, width, height)
+  return { width, height, data: new Uint8Array(pixels.data.buffer) }
 }
 
 function garageGlyph(context: CanvasRenderingContext2D) {

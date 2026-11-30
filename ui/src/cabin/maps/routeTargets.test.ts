@@ -4,7 +4,14 @@ import { strings as zhStrings } from '../state/strings/zh_cn'
 import type { MapLabel } from './mapData'
 import type { Destination } from './places'
 import { toLngLat } from './projection'
-import { deleteOverviewStop, reorderOverviewStops, resolveOverviewStops } from './routeTargets'
+import {
+  computeDragShift,
+  deleteOverviewStop,
+  editableUidsOf,
+  reorderOverviewStops,
+  resolveOverviewStops,
+  sameStopOrder,
+} from './routeTargets'
 
 const baseTelemetry: Telemetry = {
   x: 0,
@@ -247,5 +254,41 @@ describe('resolveOverviewStops & dual-state stop mutations', () => {
     expect(snap.items[0].subtitle).toBe('地图上的点')
     expect(snap.items[1].title).toBe('Nordic Cargo')
     expect(snap.items[1].subtitle).toBe('取货地 · 汉堡')
+  })
+
+  it('tracks baseEditableUids, compares stop order case-insensitively, and computes live drag parting shifts', () => {
+    const targets: RouteTargetInfo[] = [
+      { uid: 'A1', position: [1000, 0], nodeIndex: 1, locked: false },
+      { uid: 'B2', position: [2000, 0], nodeIndex: 2, locked: false },
+      { uid: 'jobdest', position: [3000, 0], nodeIndex: 3, locked: true },
+    ]
+    const staged = resolveOverviewStops(
+      {
+        route: sampleRoute,
+        routeNext: 0,
+        routeStops: [1, 2],
+        routeTargets: targets,
+        telemetry: baseTelemetry,
+        job: deliveryJob,
+        mph: false,
+      },
+      samplePlaces,
+      sampleLabels,
+      zhStrings,
+      ['b2', 'a1'],
+    )
+
+    expect(staged.baseEditableUids).toEqual(['a1', 'b2'])
+    expect(editableUidsOf(staged.items, staged.onJob)).toEqual(['b2', 'a1'])
+    expect(sameStopOrder(['A1', 'B2'], ['a1', 'b2'])).toBe(true)
+    expect(sameStopOrder(['b2', 'a1'], ['a1', 'b2'])).toBe(false)
+    expect(sameStopOrder(['a1'], ['a1', 'b2'])).toBe(false)
+
+    // Dragging index 0 down to index 2 shifts siblings 1 and 2 up by -60px.
+    expect([0, 1, 2, 3].map((i) => computeDragShift(i, 0, 2, 60))).toEqual([0, -60, -60, 0])
+    // Dragging index 2 up to index 0 shifts siblings 0 and 1 down by +60px.
+    expect([0, 1, 2, 3].map((i) => computeDragShift(i, 2, 0, 60))).toEqual([60, 60, 0, 0])
+    // Dropping back onto own slot produces zero shift everywhere.
+    expect([0, 1, 2].map((i) => computeDragShift(i, 1, 1, 60))).toEqual([0, 0, 0])
   })
 })

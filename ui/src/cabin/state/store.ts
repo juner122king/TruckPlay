@@ -76,7 +76,13 @@ import {
 } from '../apps/safari/safari'
 import { useKeyboard } from '../keyboard/store'
 import { receiveMapFolder } from '../maps/mapData'
-import { receiveDetours, receiveFollowed, receiveRouteAnswer, receiveRoutes } from '../maps/routeChange'
+import {
+  receiveDetours,
+  receiveFollowed,
+  receiveRouteAnswer,
+  receiveRoutePreview,
+  receiveRoutes,
+} from '../maps/routeChange'
 import { type Point, restLine, type RouteNode, routeSpans } from '../maps/route'
 import { DEFAULT_WALLPAPER_ID } from '../wallpapers'
 import { isReleasedApp } from './apps'
@@ -646,6 +652,13 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
         break
       case 'detours':
         receiveDetours(message.id, message.seconds)
+        break
+      case 'routePreview':
+        receiveRoutePreview(message.id, {
+          line: message.line,
+          length: message.length,
+          seconds: message.seconds,
+        })
         break
       case 'typed':
         for (const event of message.events) useKeyboard.getState().typed(event)

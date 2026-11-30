@@ -6,26 +6,36 @@ export interface LabelBox {
   height: number
 }
 
+function boxesOverlap(a: LabelBox, b: LabelBox, padding: number): boolean {
+  return (
+    Math.abs(a.x - b.x) * 2 < a.width + b.width + padding * 2 &&
+    Math.abs(a.y - b.y) * 2 < a.height + b.height + padding * 2
+  )
+}
+
 /**
  * Which names to show, so none overlap: taken in order of importance (the biggest place first), each kept
- * if its box, grown by `padding`, touches none already kept. `boxes` are in that order; `null` for a name
- * not in view. Returns the indices kept.
+ * if its box touches no screen `obstacles` and, grown by `padding`, touches none already kept, up to `maxCount`.
+ * `boxes` are in importance order; `null` for a name not in view. Returns the indices kept.
  */
-export function placeLabels(boxes: readonly (LabelBox | null)[], padding: number): Set<number> {
+export function placeLabels(
+  boxes: readonly (LabelBox | null)[],
+  padding: number,
+  obstacles: readonly LabelBox[] = [],
+  maxCount = Infinity,
+): Set<number> {
   const kept: LabelBox[] = []
   const shown = new Set<number>()
-  boxes.forEach((box, index) => {
-    if (!box) return
-    const overlaps = kept.some(
-      (other) =>
-        Math.abs(box.x - other.x) * 2 < box.width + other.width + padding * 2 &&
-        Math.abs(box.y - other.y) * 2 < box.height + other.height + padding * 2,
-    )
-    if (!overlaps) {
-      kept.push(box)
-      shown.add(index)
-    }
-  })
+  if (maxCount <= 0) return shown
+  for (let index = 0; index < boxes.length; index++) {
+    const box = boxes[index]
+    if (!box) continue
+    if (obstacles.some((obstacle) => boxesOverlap(box, obstacle, 8))) continue
+    if (kept.some((other) => boxesOverlap(box, other, padding))) continue
+    kept.push(box)
+    shown.add(index)
+    if (shown.size >= maxCount) break
+  }
   return shown
 }
 

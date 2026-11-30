@@ -43,6 +43,8 @@ export interface OverviewStopsSnapshot {
   movableCount: number
   /** Number of intermediate stops (excluding final destination). */
   intermediateCount: number
+  /** Committed live-route editable UID order before any local draft/optimistic override. */
+  baseEditableUids?: readonly string[]
 }
 
 const EMPTY_PLACE_MAP: ReadonlyMap<string, Destination> = new Map()
@@ -137,6 +139,8 @@ export function resolveOverviewStops(
     return { routeId: route.id, onJob: state.job !== null, items: [], movableCount: 0, intermediateCount: 0 }
   }
   const onJob = state.job !== null || baseTargets.some((target) => target.locked)
+  const editableBase = onJob ? baseTargets.slice(0, Math.max(0, baseTargets.length - 1)) : baseTargets
+  const baseEditableUids = editableBase.map((target) => target.uid.toLowerCase()).filter((uid) => uid.length > 0)
   let effectiveTargets: readonly RouteTargetInfo[] = baseTargets
   if (optimisticUids !== null) {
     const byUid = new Map<string, RouteTargetInfo>()
@@ -234,7 +238,33 @@ export function resolveOverviewStops(
 
   const movableCount = onJob ? Math.max(0, items.length - 1) : items.length
   const intermediateCount = Math.max(0, items.length - 1)
-  return { routeId: route.id, onJob, items, movableCount, intermediateCount }
+  return { routeId: route.id, onJob, items, movableCount, intermediateCount, baseEditableUids }
+}
+
+/** Extracts the editable stop UID sequence from resolved items (excluding the locked job destination). */
+export function editableUidsOf(items: readonly OverviewStopItem[], onJob: boolean): string[] {
+  const editableSlice = onJob ? items.slice(0, Math.max(0, items.length - 1)) : items
+  return editableSlice.map((item) => item.uid.toLowerCase()).filter((uid) => uid.length > 0)
+}
+
+/** Case-insensitive exact sequence equality for waypoint UID arrays. */
+export function sameStopOrder(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].toLowerCase() !== b[i].toLowerCase()) return false
+  }
+  return true
+}
+
+/**
+ * Pure vertical visual shift (px) for sibling row `index` while dragging row `fromIndex` toward `targetIndex`
+ * without mutating DOM order until release.
+ */
+export function computeDragShift(index: number, fromIndex: number, targetIndex: number, shiftStep: number): number {
+  if (shiftStep <= 0 || fromIndex === targetIndex || index === fromIndex) return 0
+  if (targetIndex > fromIndex && index > fromIndex && index <= targetIndex) return -shiftStep
+  if (targetIndex < fromIndex && index >= targetIndex && index < fromIndex) return shiftStep
+  return 0
 }
 
 /**

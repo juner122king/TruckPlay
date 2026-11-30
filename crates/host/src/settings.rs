@@ -649,10 +649,7 @@ mod tests {
             [with_key(0x34), with_key(0x35)]
         );
         // And from before the previous/next track keys: the interaction key with 6 (previous) and 7 (next).
-        assert_eq!(
-            [partial.keybinds.previous_track, partial.keybinds.next_track],
-            [with_key(0x36), with_key(0x37)]
-        );
+        assert_eq!([partial.keybinds.previous_track, partial.keybinds.next_track], [with_key(0x36), with_key(0x37)]);
         // Files from before the truck strip was a setting keep it on Auto.
         assert_eq!(partial.screen.truck_strip, TruckStrip::Auto);
         // And from before the GPU was: WestPlay picks it.
