@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_CLUSTER_SETTINGS } from '../../shared/host'
 import {
   EMPTY_TELEMETRY,
+  buildDevIdleState,
   computeShiftHint,
+  createDemoState,
   formatClock,
   formatGearLabel,
   nextEnabledDesign,
   showCheckEngineWarning,
   showOilPressureWarning,
+  stepDemoState,
 } from './clusterStore'
 
 describe('clusterStore helpers', () => {
@@ -48,5 +51,34 @@ describe('clusterStore helpers', () => {
   it('formats 24h game clock with multiplayer offset', () => {
     expect(formatClock(1430, 20)).toBe('00:10')
     expect(formatClock(8 * 60 + 5, 0)).toBe('08:05')
+  })
+
+  it('builds dev idle preview state preserving host settings and advances highway demo', () => {
+    const idle = {
+      ...createDemoState(),
+      connected: true,
+      gameRunning: false,
+      telemetry: { ...EMPTY_TELEMETRY },
+      settings: { ...DEFAULT_CLUSTER_SETTINGS, activeDesign: 'assist' as const, accentColor: '#22C55E' },
+      language: 'en_us',
+      mph: true,
+      media: null,
+      nav: null,
+    }
+    const dev = buildDevIdleState(idle)
+    expect(dev.devPreview).toBe(true)
+    expect(dev.gameRunning).toBe(false)
+    expect(dev.settings.activeDesign).toBe('assist')
+    expect(dev.settings.accentColor).toBe('#22C55E')
+    expect(dev.language).toBe('en_us')
+    expect(dev.mph).toBe(true)
+    expect(dev.telemetry.electricEnabled).toBe(true)
+    expect(dev.media).not.toBeNull()
+    expect(dev.nav).not.toBeNull()
+
+    const stepped = stepDemoState(dev, 1.5, 123_456)
+    expect(stepped.nowMs).toBe(123_456)
+    expect(stepped.telemetry.z).toBeLessThan(dev.telemetry.z)
+    expect(stepped.telemetry.speed).toBeGreaterThan(20)
   })
 })

@@ -21,6 +21,7 @@ import {
   type TrafficVehicle,
   type TruckInfo,
   isInHost,
+  postToHost,
   subscribeHostMessages,
 } from '../../shared/host'
 
@@ -48,6 +49,7 @@ export interface NearbyPlayerPoint {
 
 export interface ClusterState {
   connected: boolean
+  devPreview?: boolean
   gameRunning: boolean
   isAts: boolean
   mph: boolean
@@ -59,9 +61,13 @@ export interface ClusterState {
   semaphores: SemaphoreInfo[]
   nearbyPlayers: NearbyPlayerPoint[]
   traffic: TrafficVehicle[]
+  routeId: number | null
   routeNodes: [number, number, number, number, number, number][] | null
+  routePaths: ReadonlyMap<number, [number, number][]>
+  routeShifts: ReadonlyMap<number, number>
   routeNext: number
   mapFolder: string | null
+  mapBuilt: number | null
   settings: ClusterSettings
   profile: ClusterProfile
   media: ClusterMediaSnapshot | null
@@ -207,9 +213,13 @@ export function createDemoState(overrides?: Partial<ClusterState>): ClusterState
       { id: 103, x: 1203.9, y: 12, z: -3398, heading: 0.02, speed: 24.4, accel: 0, width: 1.9, height: 1.5, length: 4.4, kind: 0, flags: 8 },
       { id: 104, x: 1192.4, y: 12, z: -3456, heading: 0.52, speed: 21.0, accel: 0, width: 2.0, height: 1.6, length: 4.7, kind: 5, flags: 8 },
     ],
+    routeId: null,
     routeNodes: null,
+    routePaths: new Map(),
+    routeShifts: new Map(),
     routeNext: 0,
     mapFolder: null,
+    mapBuilt: null,
     settings: { ...DEFAULT_CLUSTER_SETTINGS },
     profile: { ...DEFAULT_CLUSTER_PROFILE, vehicleId: 'vehicle.scania.s_2016' },
     media: {
@@ -392,12 +402,57 @@ export function buildGameplayNotification(ev: GameplayEvent, zh: boolean): Omit<
   }
 }
 
+export function buildDevIdleState(prev: ClusterState): ClusterState {
+  const demo = createDemoState({
+    connected: prev.connected,
+    devPreview: true,
+    gameRunning: false,
+    language: prev.language,
+    mph: prev.mph,
+    settings: prev.settings,
+    profile: prev.profile,
+    mapFolder: prev.mapFolder,
+    mapBuilt: prev.mapBuilt,
+  })
+  return {
+    ...demo,
+    media: prev.media ?? demo.media,
+    nav: prev.nav ?? demo.nav,
+  }
+}
+
+export function stepDemoState(prev: ClusterState, tSec: number, nowMs: number): ClusterState {
+  const speedMs = 22.8 + Math.sin(tSec * 0.35) * 1.4
+  const rpm = 1240 + Math.sin(tSec * 0.35) * 140
+  const posZ = prev.telemetry.z - speedMs * 0.05
+  const mediaPos = prev.media && prev.media.duration > 0 ? (prev.media.position + 0.05) % prev.media.duration : 0
+  return {
+    ...prev,
+    nowMs,
+    telemetry: {
+      ...prev.telemetry,
+      z: posZ,
+      speed: speedMs,
+      engineRpm: rpm,
+      steering: Math.sin(tSec * 0.4) * 0.04,
+      trailerZ: posZ + 12,
+      navigationDistance: Math.max(1000, prev.telemetry.navigationDistance - speedMs * 0.05),
+    },
+    traffic: prev.traffic.map((v, idx) => ({
+      ...v,
+      z: idx === 3 ? posZ - 30 - ((tSec * 36) % 90) : posZ - (24 + idx * 14) + Math.sin(tSec * 0.6 + idx) * 4,
+    })),
+    media: prev.media ? { ...prev.media, position: mediaPos } : null,
+  }
+}
+
 export function useClusterStore(): ClusterState {
   const inHost = isInHost()
   const [state, setState] = useState<ClusterState>(() =>
     inHost
       ? {
           connected: true,
+          devPreview: false,
           gameRunning: false,
           isAts: false,
           mph: false,
@@ -409,9 +464,13 @@ export function useClusterStore(): ClusterState {
           semaphores: [],
           nearbyPlayers: [],
           traffic: [],
+          routeId: null,
           routeNodes: null,
+          routePaths: new Map(),
+          routeShifts: new Map(),
           routeNext: 0,
           mapFolder: null,
+          mapBuilt: null,
           settings: { ...DEFAULT_CLUSTER_SETTINGS },
           profile: { ...DEFAULT_CLUSTER_PROFILE },
           media: null,
@@ -422,7 +481,7 @@ export function useClusterStore(): ClusterState {
           electricsTurnedOnAt: 0,
           nowMs: Date.now(),
         }
-      : createDemoState(),
+      : { ...createDemoState(), devPreview: true },
   )
 
   useEffect(() => {
@@ -432,11 +491,55 @@ export function useClusterStore(): ClusterState {
     let lastTickMs = Date.now()
 
     if (inHost) {
+      const demoTimer = window.setInterval(() => {
+        setState((prev) => {
+          if (!prev.devPreview || prev.gameRunning) return prev
+          return stepDemoState(prev, performance.now() / 1000, Date.now())
+        })
+      }, 50)
+
       const unsub = subscribeHostMessages((msg: HostMessage) => {
         const now = Date.now()
+        if (msg.type === 'devKey') {
+          if (msg.key === 'I' || msg.key === 'ArrowRight') {
+            postToHost({ type: 'clusterCycle' })
+            return
+          }
+          if (msg.key === 'ArrowLeft') {
+            postToHost({ type: 'clusterCyclePrev' })
+            return
+          }
+        }
+
         setState((prev) => {
           switch (msg.type) {
+            case 'clusterDev':
+              if (msg.enabled && !prev.gameRunning) {
+                return buildDevIdleState(prev)
+              }
+              return { ...prev, devPreview: msg.enabled }
+            case 'devKey':
+              if (prev.gameRunning) return prev
+              if (msg.key === 'L') {
+                return {
+                  ...prev,
+                  telemetry: { ...prev.telemetry, leftBlinker: !prev.telemetry.leftBlinker, rightBlinker: false },
+                }
+              }
+              if (msg.key === 'R') {
+                return {
+                  ...prev,
+                  telemetry: { ...prev.telemetry, rightBlinker: !prev.telemetry.rightBlinker, leftBlinker: false },
+                }
+              }
+              if (msg.key === 'M') {
+                return { ...prev, telemetry: { ...prev.telemetry, lowBeam: !prev.telemetry.lowBeam } }
+              }
+              return prev
             case 'game':
+              if (!msg.running && prev.devPreview) {
+                return buildDevIdleState({ ...prev, media: null, nav: null })
+              }
               return {
                 ...prev,
                 gameRunning: msg.running,
@@ -537,14 +640,34 @@ export function useClusterStore(): ClusterState {
             case 'traffic':
               return { ...prev, traffic: msg.vehicles }
             case 'route':
-              return { ...prev, routeNodes: msg.nodes, routeNext: 0 }
+              return {
+                ...prev,
+                routeId: msg.id,
+                routeNodes: msg.nodes,
+                routePaths: new Map(),
+                routeShifts: new Map(),
+                routeNext: 0,
+              }
+            case 'routePaths':
+              if (prev.routeId !== msg.id) return prev
+              return {
+                ...prev,
+                routePaths: new Map(msg.paths),
+                routeShifts: new Map(msg.shifts ?? []),
+              }
             case 'routeNext':
               return { ...prev, routeNext: msg.next }
             case 'map':
-              return { ...prev, mapFolder: msg.folder }
+              return { ...prev, mapFolder: msg.folder, mapBuilt: msg.built }
             case 'clusterMedia':
+              if (msg.data === null && prev.devPreview && !prev.gameRunning) {
+                return { ...prev, media: createDemoState().media }
+              }
               return { ...prev, media: msg.data }
             case 'clusterNav':
+              if (msg.data === null && prev.devPreview && !prev.gameRunning) {
+                return { ...prev, nav: createDemoState().nav }
+              }
               return { ...prev, nav: msg.data }
             case 'gameplayEvent': {
               const built = buildGameplayNotification(msg.data, isZhLang(prev.language))
@@ -564,7 +687,10 @@ export function useClusterStore(): ClusterState {
           }
         })
       })
-      return unsub
+      return () => {
+        window.clearInterval(demoTimer)
+        unsub()
+      }
     }
 
     // Interactive browser preview / demo mode: keyboard `I` cycles views, live simulated highway driving & AI traffic.
@@ -594,31 +720,7 @@ export function useClusterStore(): ClusterState {
     window.addEventListener('keydown', onKeyDown)
 
     const timer = window.setInterval(() => {
-      const t = performance.now() / 1000
-      setState((prev) => {
-        const speedMs = 22.8 + Math.sin(t * 0.35) * 1.4
-        const rpm = 1240 + Math.sin(t * 0.35) * 140
-        const posZ = prev.telemetry.z - speedMs * 0.05
-        const mediaPos = prev.media ? (prev.media.position + 0.05) % prev.media.duration : 0
-        return {
-          ...prev,
-          nowMs: Date.now(),
-          telemetry: {
-            ...prev.telemetry,
-            z: posZ,
-            speed: speedMs,
-            engineRpm: rpm,
-            steering: Math.sin(t * 0.4) * 0.04,
-            trailerZ: posZ + 12,
-            navigationDistance: Math.max(1000, prev.telemetry.navigationDistance - speedMs * 0.05),
-          },
-          traffic: prev.traffic.map((v, idx) => ({
-            ...v,
-            z: idx === 3 ? posZ - 30 - ((t * 36) % 90) : posZ - (24 + idx * 14) + Math.sin(t * 0.6 + idx) * 4,
-          })),
-          media: prev.media ? { ...prev.media, position: mediaPos } : null,
-        }
-      })
+      setState((prev) => stepDemoState(prev, performance.now() / 1000, Date.now()))
     }, 50)
 
     return () => {
