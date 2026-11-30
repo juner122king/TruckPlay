@@ -11,8 +11,14 @@
 
 /* In navigation app: true full-screen with unified frosted slate-teal cockpit glass tokens. */
 .map-tile.map-navigation {
+  --nav-ui-scale: 1;
   --nav-corner-inset: max(8px, calc((var(--panel-radius) - 32px) * var(--corner-inset)));
-  --nav-left-card-width: min(376px, calc(100% - var(--content-left) - var(--edge) - var(--nav-corner-inset) - 210px));
+  --nav-inset-left: calc(var(--content-left) / var(--nav-ui-scale, 1));
+  --nav-inset-edge: calc((var(--edge) + var(--nav-corner-inset, 8px)) / var(--nav-ui-scale, 1));
+  --nav-left-card-width: min(
+    376px,
+    calc((100% - var(--content-left) - var(--edge) - var(--nav-corner-inset) - 210px) / var(--nav-ui-scale, 1))
+  );
   --nav-glass-bg: linear-gradient(158deg, rgb(52 86 94 / 0.84) 0%, rgb(36 64 72 / 0.9) 100%);
   --nav-glass-deep: linear-gradient(158deg, rgb(38 66 74 / 0.92) 0%, rgb(26 48 56 / 0.95) 100%);
   --nav-glass-border: rgb(198 242 246 / 0.22);
@@ -403,8 +409,9 @@
   transform-origin: top right;
 }
 .map-navigation .speed-stack {
-  top: calc(var(--edge) + var(--nav-corner-inset));
-  right: calc(var(--edge) + var(--nav-corner-inset));
+  zoom: var(--nav-ui-scale, 1);
+  top: var(--nav-inset-edge, calc(var(--edge) + var(--nav-corner-inset)));
+  right: var(--nav-inset-edge, calc(var(--edge) + var(--nav-corner-inset)));
   background: var(--nav-glass-bg);
   border-color: var(--nav-glass-border);
   color: var(--nav-ink);
@@ -1080,7 +1087,10 @@
 @container carplay (max-height: 520px) {
   .map-tile.map-navigation {
     --nav-corner-inset: max(6px, calc((var(--panel-radius) - 24px) * var(--corner-inset)));
-    --nav-left-card-width: min(328px, calc(100% - var(--content-left) - var(--edge) - var(--nav-corner-inset) - 180px));
+    --nav-left-card-width: min(
+      328px,
+      calc((100% - var(--content-left) - var(--edge) - var(--nav-corner-inset) - 180px) / var(--nav-ui-scale, 1))
+    );
   }
   .map-navigation .speed-stack {
     transform: scale(0.78);
@@ -1235,8 +1245,9 @@
   pointer-events: none;
 }
 .map-navigation .map-cache-notice {
-  left: calc(var(--content-left) + 6px);
-  bottom: calc(var(--edge) + 2px);
+  zoom: var(--nav-ui-scale, 1);
+  left: calc((var(--content-left) + 6px) / var(--nav-ui-scale, 1));
+  bottom: calc((var(--edge) + 2px) / var(--nav-ui-scale, 1));
 }
 .map-cache-notice[data-empty] {
   left: 50%;
@@ -1246,4 +1257,8 @@
   max-width: 76%;
   padding: 12px 16px;
   text-align: center;
+}
+.map-navigation .map-cache-notice[data-empty] {
+  left: calc(50% / var(--nav-ui-scale, 1));
+  bottom: calc(50% / var(--nav-ui-scale, 1));
 }

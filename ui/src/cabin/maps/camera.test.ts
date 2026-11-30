@@ -13,8 +13,10 @@ import {
   easeInOut,
   FIXED_FOLLOW_ZOOM,
   isMapCameraMode,
+  isMapUiSize,
   isMapZoomIntensity,
   MAP_CAMERA_MODES,
+  mapUiScaleOf,
   navigationCameraFor,
   navSpeedZoom,
   navZoomOffsetFor,
@@ -165,6 +167,18 @@ describe('navigationCameraFor', () => {
     expect(isMapZoomIntensity('dynamic')).toBe(true)
     expect(isMapZoomIntensity('extreme')).toBe(false)
     expect(isMapZoomIntensity(null)).toBe(false)
+  })
+
+  it('validates UI size presets and returns expected scale factors', () => {
+    expect(isMapUiSize('compact')).toBe(false)
+    expect(isMapUiSize('standard')).toBe(true)
+    expect(isMapUiSize('large')).toBe(true)
+    expect(isMapUiSize('xlarge')).toBe(true)
+    expect(isMapUiSize('huge')).toBe(false)
+    expect(isMapUiSize(undefined)).toBe(false)
+    expect(mapUiScaleOf('standard')).toBe(1)
+    expect(mapUiScaleOf('large')).toBe(1.15)
+    expect(mapUiScaleOf('xlarge')).toBe(1.3)
   })
 
   it('locks to fixed zoom and default tilt when dynamic speed view is turned off', () => {

@@ -72,6 +72,7 @@ export const strings: Strings = {
       dynamicView: '动态视角',
       junctionZoom: '路口放大',
       zoomIntensity: '缩放灵敏度',
+      uiSize: '界面大小',
       appearance: '地图外观',
       allSettings: '全部导航设置',
     },
@@ -570,6 +571,10 @@ export const strings: Strings = {
     mapZoomIntensity: '缩放幅度',
     mapZoomIntensityFooter: '柔和变化幅度较小；标准适合日常驾驶；宽广在高速行驶时能看到更远的路线与立交。',
     zoomIntensities: { gentle: '柔和', standard: '标准', dynamic: '宽广' },
+    mapUiSize: '导航界面大小',
+    mapUiSizeFooter:
+      '调整独立「地图」App 中引导卡片、工具栏与车速表等悬浮界面的整体缩放比例，底层地图画布保持清晰不变。',
+    mapUiSizes: { standard: '标准', large: '大', xlarge: '超大' },
     notifications: '通知与驾驶免打扰',
     doNotDisturb: '驾驶免打扰',
     doNotDisturbFooter: '开启后，收到新调度或车况信息时不再在屏幕顶部弹出悬浮横幅；所有消息仍会保留在「信息」中。',

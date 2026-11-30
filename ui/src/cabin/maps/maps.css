@@ -573,10 +573,11 @@
 }
 
 .map-navigation .map-search {
-  left: var(--content-left);
-  top: var(--edge);
-  height: calc(100% - var(--edge) * 2);
-  width: min(464px, calc(100% - var(--content-left) - var(--edge) * 2));
+  zoom: var(--nav-ui-scale, 1);
+  left: var(--nav-inset-left, var(--content-left));
+  top: calc(var(--edge) / var(--nav-ui-scale, 1));
+  height: calc((100% - var(--edge) * 2) / var(--nav-ui-scale, 1));
+  width: min(464px, calc((100% - var(--content-left) - var(--edge) * 2) / var(--nav-ui-scale, 1)));
 }
 
 /* Offering routes (Directions), narrower: the map shows them all beside it (liveMap.ts frames them there). */
@@ -584,7 +585,7 @@
   width: 400px;
 }
 .map-navigation .map-search:has(.directions) {
-  width: min(388px, calc(100% - var(--content-left) - var(--edge) * 2));
+  width: min(388px, calc((100% - var(--content-left) - var(--edge) * 2) / var(--nav-ui-scale, 1)));
 }
 
 .map-search-top {
@@ -1083,6 +1084,12 @@
   pointer-events: none;
 }
 
+.map-navigation .map-confirmation {
+  zoom: var(--nav-ui-scale, 1);
+  left: calc(50% / var(--nav-ui-scale, 1));
+  top: calc(22px / var(--nav-ui-scale, 1));
+}
+
 .appearance-light .map-confirmation {
   color: #14161a;
   background: rgb(255 255 255 / 0.85);
@@ -1558,8 +1565,9 @@
 /* Free-driving standalone traffic light & speed camera HUDs in top-left corner when no route guidance is active. */
 .free-drive-alerts {
   position: absolute;
-  left: var(--content-left);
-  top: calc(var(--edge) + var(--nav-corner-inset, 8px));
+  zoom: var(--nav-ui-scale, 1);
+  left: var(--nav-inset-left, var(--content-left));
+  top: var(--nav-inset-edge, calc(var(--edge) + var(--nav-corner-inset, 8px)));
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2286,11 +2294,12 @@
 .overview-stops-card {
   --drop-marker-color: #409cff;
   position: absolute;
-  left: var(--content-left);
-  top: calc(var(--edge) + var(--nav-corner-inset, 8px));
+  zoom: var(--nav-ui-scale, 1);
+  left: var(--nav-inset-left, var(--content-left));
+  top: var(--nav-inset-edge, calc(var(--edge) + var(--nav-corner-inset, 8px)));
   z-index: 8;
-  width: min(376px, calc(100% - var(--content-left) - var(--edge) - 256px));
-  max-height: calc(100% - (var(--edge) + var(--nav-corner-inset, 8px)) * 2);
+  width: min(376px, calc((100% - var(--content-left) - var(--edge) - 256px) / var(--nav-ui-scale, 1)));
+  max-height: calc((100% - (var(--edge) + var(--nav-corner-inset, 8px)) * 2) / var(--nav-ui-scale, 1));
   padding: 14px;
   border-radius: 26px;
   display: flex;
@@ -3048,8 +3057,9 @@
 /* 1. Top-Left Unified Navigation HUD Stack (NavGuidancePanel.tsx) */
 .nav-hud-stack {
   position: absolute;
-  left: var(--content-left);
-  top: calc(var(--edge) + var(--nav-corner-inset, 8px));
+  zoom: var(--nav-ui-scale, 1);
+  left: var(--nav-inset-left, var(--content-left));
+  top: var(--nav-inset-edge, calc(var(--edge) + var(--nav-corner-inset, 8px)));
   width: var(--nav-left-card-width, 376px);
   max-width: var(--nav-left-card-width, 376px);
   display: flex;
@@ -3493,10 +3503,11 @@
 /* 3. Bottom-Left Collapsible Floating Action Dock (NavBottomDock.tsx) */
 .nav-bottom-dock-anchor {
   position: absolute;
-  left: var(--content-left);
-  bottom: calc(var(--edge) + var(--nav-corner-inset, 8px));
+  zoom: var(--nav-ui-scale, 1);
+  left: var(--nav-inset-left, var(--content-left));
+  bottom: var(--nav-inset-edge, calc(var(--edge) + var(--nav-corner-inset, 8px)));
   z-index: 8;
-  max-width: calc(100% - var(--content-left) - var(--edge) - 160px);
+  max-width: calc((100% - var(--content-left) - var(--edge) - 160px) / var(--nav-ui-scale, 1));
   pointer-events: none;
 }
 
@@ -3974,6 +3985,10 @@
   border: 1px solid var(--nav-glass-border);
 }
 
+.nav-seg-group:has(> :nth-child(4)) {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .nav-popover .nav-seg-btn {
   min-block-size: 32px;
   padding: 3px 8px;
@@ -4022,8 +4037,9 @@
 
 /* 5. Streamlined Bottom-Right Dock (Scale Bar + Compact Zoom + Dynamic Recenter) */
 .map-navigation .map-controls.map-right-dock {
-  right: calc(var(--edge) + var(--nav-corner-inset, 8px));
-  bottom: calc(var(--edge) + var(--nav-corner-inset, 8px));
+  zoom: var(--nav-ui-scale, 1);
+  right: var(--nav-inset-edge, calc(var(--edge) + var(--nav-corner-inset, 8px)));
+  bottom: var(--nav-inset-edge, calc(var(--edge) + var(--nav-corner-inset, 8px)));
   align-items: flex-end;
   gap: 10px;
 }
@@ -4222,7 +4238,7 @@
 /* Compact-height car screens (e.g. 1280x480) */
 @container carplay (max-height: 520px) {
   .nav-hud-stack {
-    top: calc(var(--edge) + var(--nav-corner-inset, 6px));
+    top: var(--nav-inset-edge, calc((var(--edge) + var(--nav-corner-inset, 6px)) / var(--nav-ui-scale, 1)));
     gap: 6px;
   }
   .nav-main-card {
@@ -4273,7 +4289,7 @@
     height: 29px;
   }
   .nav-bottom-dock-anchor {
-    bottom: calc(var(--edge) + var(--nav-corner-inset, 6px));
+    bottom: var(--nav-inset-edge, calc((var(--edge) + var(--nav-corner-inset, 6px)) / var(--nav-ui-scale, 1)));
   }
   .nav-bottom-dock .nav-dock-tile {
     min-inline-size: 56px;
@@ -4316,8 +4332,8 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px 12px;
     min-width: 396px;
-    max-width: min(432px, 84vw);
-    max-height: calc(100cqh - 86px);
+    max-width: min(432px, calc(84vw / var(--nav-ui-scale, 1)));
+    max-height: calc((100cqh - 48px) / var(--nav-ui-scale, 1) - 70px);
     overflow-y: auto;
     padding: 10px 12px;
   }
@@ -4326,8 +4342,8 @@
     grid-column: 1 / -1;
   }
   .map-navigation .map-controls.map-right-dock {
-    right: calc(var(--edge) + var(--nav-corner-inset, 6px));
-    bottom: calc(var(--edge) + var(--nav-corner-inset, 6px));
+    right: var(--nav-inset-edge, calc((var(--edge) + var(--nav-corner-inset, 6px)) / var(--nav-ui-scale, 1)));
+    bottom: var(--nav-inset-edge, calc((var(--edge) + var(--nav-corner-inset, 6px)) / var(--nav-ui-scale, 1)));
   }
   .map-right-dock .map-recentre-pill {
     width: 44px;
@@ -4346,7 +4362,7 @@
     min-block-size: 44px;
   }
   .map-navigation .overview-stops-card {
-    max-height: calc(100% - (var(--edge) + var(--nav-corner-inset, 6px)) * 2 - 68px);
+    max-height: calc((100% - (var(--edge) + var(--nav-corner-inset, 6px)) * 2 - 68px) / var(--nav-ui-scale, 1));
   }
 }
 
@@ -4360,6 +4376,8 @@
     flex-direction: column;
     min-width: 288px;
     max-width: 304px;
+    max-height: calc((100cqh - 48px) / var(--nav-ui-scale, 1) - 70px);
+    overflow-y: auto;
     gap: 6px;
     padding: 10px 12px;
     transform-origin: bottom left;
@@ -4369,7 +4387,7 @@
 /* Narrow width screens: condense cruise stop text labels while keeping large hit targets */
 @container carplay (max-width: 780px) {
   .nav-bottom-dock-anchor {
-    max-width: calc(100% - var(--content-left) - var(--edge) - 90px);
+    max-width: calc((100% - var(--content-left) - var(--edge) - 90px) / var(--nav-ui-scale, 1));
   }
   .nav-cruise-stop .nav-cruise-stop-label {
     display: none;

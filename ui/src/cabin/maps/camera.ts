@@ -81,6 +81,24 @@ export function isMapZoomIntensity(value: unknown): value is MapZoomIntensity {
   return typeof value === 'string' && (MAP_ZOOM_INTENSITIES as readonly string[]).includes(value)
 }
 
+/** Overall HUD UI scale presets for the standalone Maps app. */
+export const MAP_UI_SIZES = ['standard', 'large', 'xlarge'] as const
+export type MapUiSize = (typeof MAP_UI_SIZES)[number]
+
+export const MAP_UI_SCALE: Record<MapUiSize, number> = {
+  standard: 1,
+  large: 1.15,
+  xlarge: 1.3,
+}
+
+export function isMapUiSize(value: unknown): value is MapUiSize {
+  return typeof value === 'string' && (MAP_UI_SIZES as readonly string[]).includes(value)
+}
+
+export function mapUiScaleOf(size: MapUiSize): number {
+  return MAP_UI_SCALE[size]
+}
+
 /** Driving camera perspective modes in the standalone Maps app: 3D tilted chase, 2D heading-up, 2D north-up. */
 export const MAP_CAMERA_MODES = ['3d-heading', '2d-heading', '2d-north'] as const
 export type MapCameraMode = (typeof MAP_CAMERA_MODES)[number]

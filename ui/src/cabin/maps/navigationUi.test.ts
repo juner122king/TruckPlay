@@ -296,6 +296,7 @@ describe('NavBottomDockView collapsible toolbar, popovers, overview & cruise mod
     mapAutoZoom: true,
     mapJunctionZoom: true,
     mapZoomIntensity: 'standard' as const,
+    mapUiSize: 'standard' as const,
     appearanceMode: 'dark' as const,
     text: zhStrings,
   }
@@ -328,11 +329,14 @@ describe('NavBottomDockView collapsible toolbar, popovers, overview & cruise mod
     expect(stopsHtml).toContain('维修')
 
     const settingsHtml = renderToStaticMarkup(
-      createElement(NavBottomDockView, { ...baseProps, expanded: true, popover: 'settings' }),
+      createElement(NavBottomDockView, { ...baseProps, expanded: true, popover: 'settings', mapUiSize: 'large' }),
     )
     expect(settingsHtml).toContain('nav-popover-settings')
     expect(settingsHtml).toContain('动态视角')
     expect(settingsHtml).toContain('路口放大')
+    expect(settingsHtml).toContain('界面大小')
+    expect(settingsHtml).toContain('role="group" aria-label="界面大小"')
+    expect(settingsHtml).toContain('aria-pressed="true">大<')
     expect(settingsHtml).toContain('全部导航设置')
   })
 

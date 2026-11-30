@@ -70,6 +70,7 @@ export const strings: Strings = {
       dynamicView: 'Dynamic view',
       junctionZoom: 'Junction zoom',
       zoomIntensity: 'Zoom response',
+      uiSize: 'UI size',
       appearance: 'Appearance',
       allSettings: 'All map settings',
     },
@@ -571,6 +572,10 @@ export const strings: Strings = {
     mapZoomIntensityFooter:
       'Gentle keeps subtle changes; Standard balances city and highway driving; Dynamic opens a wide horizon view at high speeds.',
     zoomIntensities: { gentle: 'Gentle', standard: 'Standard', dynamic: 'Dynamic' },
+    mapUiSize: 'Navigation UI Size',
+    mapUiSizeFooter:
+      'Scales the floating navigation cards, action dock, and speed readouts in the standalone Maps app while keeping the map canvas crisp.',
+    mapUiSizes: { standard: 'Standard', large: 'Large', xlarge: 'XL' },
     notifications: 'Notifications & DND',
     doNotDisturb: 'Do Not Disturb While Driving',
     doNotDisturbFooter:

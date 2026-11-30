@@ -1,6 +1,6 @@
-import { type RefObject, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type RefObject, useEffect, useRef, useState } from 'react'
 import { hvtMapMessage } from '../maps/blockedMap'
-import { visualCenterPadding, visualShiftXOf } from '../maps/camera'
+import { mapUiScaleOf, visualCenterPadding, visualShiftXOf } from '../maps/camera'
 import { guidanceFor } from '../maps/guidanceDistance'
 import { recentreLiveMap, setLiveMapVisualInsets, useMapBrowsing } from '../maps/liveMap'
 import { MapCacheNotice } from '../maps/MapCacheNotice'
@@ -16,7 +16,7 @@ import { SpeedDisplay } from '../maps/SpeedDisplay'
 import { TripBar } from '../maps/TripBar'
 import { useLaneHint } from '../maps/useLaneHint'
 import { useUpcomingSpeedCamera } from '../maps/useSpeedCamera'
-import { useLive } from '../state/store'
+import { useCabin, useLive } from '../state/store'
 import { useText } from '../state/text'
 import './map.css'
 
@@ -37,13 +37,15 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
   const hvtMap = useLive((state) => state.hvtMap)
   const chosen = useLive((state) => state.chosenLanguage)
   const hasRoute = useLive((state) => state.route !== null && (state.telemetry?.navigationDistance ?? 0) > 0)
+  const mapUiSize = useCabin((state) => state.mapUiSize)
+  const navUiScale = interactive ? mapUiScaleOf(mapUiSize) : 1
   const [searchOpen, setSearchOpen] = useState(false)
   const [notice, setNotice] = useState<{ text: string; id: number } | null>(null)
   const tileRef = useRef<HTMLDivElement>(null)
 
   if ((!interactive || !data) && searchOpen) setSearchOpen(false)
 
-  useVisualCenterSync(tileRef, { interactive, overview, searchOpen, hasRoute })
+  useVisualCenterSync(tileRef, { interactive, overview, searchOpen, hasRoute, navUiScale })
 
   useEffect(() => {
     if (!notice) return
@@ -78,6 +80,7 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
     <div
       ref={tileRef}
       className={`map-tile${interactive ? ' map-navigation' : ''}${overview ? ' route-overview' : ''}`}
+      style={interactive ? ({ '--nav-ui-scale': String(navUiScale) } as CSSProperties) : undefined}
     >
       <div className="map-shadow map-shadow-left" aria-hidden />
       <div className="map-shadow-clip" aria-hidden>
@@ -187,9 +190,9 @@ const SIDEBAR_GAP = 16
  */
 function useVisualCenterSync(
   tileRef: RefObject<HTMLDivElement | null>,
-  deps: { interactive: boolean; overview: boolean; searchOpen: boolean; hasRoute: boolean },
+  deps: { interactive: boolean; overview: boolean; searchOpen: boolean; hasRoute: boolean; navUiScale: number },
 ) {
-  const { interactive, overview, searchOpen, hasRoute } = deps
+  const { interactive, overview, searchOpen, hasRoute, navUiScale } = deps
   useEffect(() => {
     const tile = tileRef.current
     if (!tile) return
@@ -267,5 +270,5 @@ function useVisualCenterSync(
       ro?.disconnect()
       mo?.disconnect()
     }
-  }, [tileRef, interactive, overview, searchOpen, hasRoute])
+  }, [tileRef, interactive, overview, searchOpen, hasRoute, navUiScale])
 }

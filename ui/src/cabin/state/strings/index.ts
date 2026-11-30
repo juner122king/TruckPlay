@@ -1,6 +1,6 @@
 import type { PerformanceMode, Sky } from '../../../shared/host'
 import type { ReturnKind } from '../../keyboard/layouts'
-import type { MapCameraMode, MapZoomIntensity } from '../../maps/camera'
+import type { MapCameraMode, MapUiSize, MapZoomIntensity } from '../../maps/camera'
 import type { TurnKind } from '../../maps/guidance'
 import type { DestinationKind } from '../../maps/places'
 
@@ -74,6 +74,7 @@ export interface Strings {
       dynamicView: string
       junctionZoom: string
       zoomIntensity: string
+      uiSize: string
       appearance: string
       allSettings: string
     }
@@ -560,6 +561,9 @@ export interface Strings {
     mapZoomIntensity: string
     mapZoomIntensityFooter: string
     zoomIntensities: Record<MapZoomIntensity, string>
+    mapUiSize: string
+    mapUiSizeFooter: string
+    mapUiSizes: Record<MapUiSize, string>
     notifications: string
     doNotDisturb: string
     doNotDisturbFooter: string

@@ -334,6 +334,13 @@ interface KeyboardGrab {
   itemTitle: string
 }
 
+/** Ratio between rendered viewport pixels and local CSS pixels (accounts for `--ui-scale` and `--nav-ui-scale`). */
+function effectiveScale(el: HTMLElement | null): number {
+  if (!el || el.offsetHeight <= 0) return 1
+  const ratio = el.getBoundingClientRect().height / el.offsetHeight
+  return Number.isFinite(ratio) && ratio > 0.1 ? ratio : 1
+}
+
 interface PendingFlip {
   rects: Map<string, DOMRect>
   settledKey: string | null
@@ -597,8 +604,9 @@ export function OverviewStopsCard({
       }
 
       const next = el.getBoundingClientRect()
-      const dx = prev.left + prev.width / 2 - (next.left + next.width / 2)
-      const dy = prev.top + prev.height / 2 - (next.top + next.height / 2)
+      const scale = effectiveScale(el)
+      const dx = (prev.left + prev.width / 2 - (next.left + next.width / 2)) / scale
+      const dy = (prev.top + prev.height / 2 - (next.top + next.height / 2)) / scale
       const isSettled = flip.settledKey === key && flip.settledFromLifted
 
       if (isSettled) {
@@ -640,8 +648,9 @@ export function OverviewStopsCard({
     const list = listRef.current
     if (!list) return drag.fromIndex
     const listRect = list.getBoundingClientRect()
+    const scale = effectiveScale(list)
     const clampedY = Math.max(listRect.top, Math.min(listRect.bottom, clientY))
-    const pointerInList = clampedY - listRect.top + list.scrollTop - list.clientTop
+    const pointerInList = (clampedY - listRect.top) / scale + list.scrollTop - list.clientTop
 
     let dropBefore = drag.movableCount
     for (let i = 0; i < drag.movableCount; i++) {
@@ -729,8 +738,9 @@ export function OverviewStopsCard({
       if (!drag || event.pointerId !== drag.pointerId) return
       const list = listRef.current
       drag.lastClientY = event.clientY
+      const scale = effectiveScale(list ?? cardRef.current)
       const scrollDelta = list ? list.scrollTop - drag.startScrollTop : 0
-      applyDragOffset(drag, event.clientY - drag.startClientY + scrollDelta)
+      applyDragOffset(drag, (event.clientY - drag.startClientY) / scale + scrollDelta)
       const nextTarget = computeTargetIndex(event.clientY, drag)
       if (nextTarget !== drag.targetIndex) {
         drag.targetIndex = nextTarget
@@ -851,7 +861,8 @@ export function OverviewStopsCard({
           if (scroller.scrollTop !== prevTop) {
             const draggedEl = itemRefs.current.get(active.itemKey)
             if (draggedEl) {
-              draggedEl.style.translate = `0 ${active.lastClientY - active.startClientY + (scroller.scrollTop - active.startScrollTop)}px`
+              const scale = effectiveScale(scroller)
+              draggedEl.style.translate = `0 ${(active.lastClientY - active.startClientY) / scale + (scroller.scrollTop - active.startScrollTop)}px`
             }
             const nextTarget = computeTargetIndex(active.lastClientY, active)
             if (nextTarget !== active.targetIndex) {

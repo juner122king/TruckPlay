@@ -20,7 +20,7 @@ import {
 import { timeframeName } from '../safari/SafariApp'
 import { DASHBOARD_WIDGETS, type DashboardWidget, useCabin, useLive } from '../../state/store'
 import { useSimulation } from '../../state/simulation'
-import { MAP_ZOOM_INTENSITIES } from '../../maps/camera'
+import { MAP_UI_SIZES, MAP_ZOOM_INTENSITIES } from '../../maps/camera'
 import { useText } from '../../state/text'
 import { TEXT_SIZES } from '../../state/textSize'
 import {
@@ -203,8 +203,20 @@ function MapsPage() {
   const setIntensity = useCabin((state) => state.setMapZoomIntensity)
   const junctionZoom = useCabin((state) => state.mapJunctionZoom)
   const setJunctionZoom = useCabin((state) => state.setMapJunctionZoom)
+  const uiSize = useCabin((state) => state.mapUiSize)
+  const setUiSize = useCabin((state) => state.setMapUiSize)
   return (
     <Page title={text.apps.maps}>
+      <Group header={text.settings.mapUiSize} footer={text.settings.mapUiSizeFooter}>
+        {MAP_UI_SIZES.map((choice) => (
+          <CheckRow
+            key={choice}
+            label={text.settings.mapUiSizes[choice]}
+            on={uiSize === choice}
+            onPick={() => setUiSize(choice)}
+          />
+        ))}
+      </Group>
       <Group footer={text.settings.mapDynamicViewFooter}>
         <SwitchRow label={text.settings.mapDynamicView} on={autoZoom} onToggle={setAutoZoom} />
         {autoZoom && <SwitchRow label={text.settings.mapJunctionZoom} on={junctionZoom} onToggle={setJunctionZoom} />}

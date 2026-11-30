@@ -25,7 +25,7 @@ import {
   type TruckInfo,
 } from '../../shared/host'
 import type { Maneuver, TurnKind } from '../maps/guidance'
-import { isMapZoomIntensity, type MapZoomIntensity } from '../maps/camera'
+import { isMapUiSize, isMapZoomIntensity, type MapUiSize, type MapZoomIntensity } from '../maps/camera'
 import { validLaneHints } from '../maps/laneGuidance'
 import {
   receiveAnswer as receiveAppleMusicAnswer,
@@ -133,6 +133,8 @@ interface CabinState {
   mapZoomIntensity: MapZoomIntensity
   /** Whether approaching an upcoming turn/junction pulls the Maps camera closer & more overhead. */
   mapJunctionZoom: boolean
+  /** Overall HUD UI scale preset in the standalone Maps app (Settings › Maps). */
+  mapUiSize: MapUiSize
   /** The clock in 24-hour time (Settings › Date & Time; owner 2026-10-28): off, 12-hour with AM and PM. */
   hours24: boolean
   /** The apps' text size, a step of `TEXT_SIZES` (Settings › Appearance › Text Size). */
@@ -170,6 +172,7 @@ interface CabinState {
   setMapAutoZoom(on: boolean): void
   setMapZoomIntensity(intensity: MapZoomIntensity): void
   setMapJunctionZoom(on: boolean): void
+  setMapUiSize(size: MapUiSize): void
   setHours24(on: boolean): void
   setTextSize(step: number): void
   /** One band of the curve, set in Settings › Equalizer (choosing Custom): played by every player, and kept with
@@ -201,6 +204,7 @@ type Persisted = Pick<
   | 'mapAutoZoom'
   | 'mapZoomIntensity'
   | 'mapJunctionZoom'
+  | 'mapUiSize'
   | 'hours24'
   | 'textSize'
   | 'brightness'
@@ -220,6 +224,7 @@ export const useCabin = create<CabinState>()(
       mapAutoZoom: true,
       mapZoomIntensity: 'standard',
       mapJunctionZoom: true,
+      mapUiSize: 'standard',
       hours24: true,
       textSize: DEFAULT_TEXT_SIZE,
       oemMode: 'auto',
@@ -245,6 +250,7 @@ export const useCabin = create<CabinState>()(
       setMapAutoZoom: (mapAutoZoom) => set({ mapAutoZoom }),
       setMapZoomIntensity: (mapZoomIntensity) => set({ mapZoomIntensity }),
       setMapJunctionZoom: (mapJunctionZoom) => set({ mapJunctionZoom }),
+      setMapUiSize: (mapUiSize) => set({ mapUiSize }),
       setHours24: (hours24) => set({ hours24 }),
       setTextSize: (step) => set({ textSize: toTextSize(step) }),
       setEqualizerBand: (band, db) => {
@@ -308,6 +314,7 @@ export const useCabin = create<CabinState>()(
         mapAutoZoom: state.mapAutoZoom,
         mapZoomIntensity: state.mapZoomIntensity,
         mapJunctionZoom: state.mapJunctionZoom,
+        mapUiSize: state.mapUiSize,
         hours24: state.hours24,
         textSize: state.textSize,
         brightness: state.brightness,
@@ -347,6 +354,7 @@ function sanitize(stored: Partial<Persisted> | undefined): Partial<Persisted> {
   if (typeof stored.mapAutoZoom === 'boolean') result.mapAutoZoom = stored.mapAutoZoom
   if (isMapZoomIntensity(stored.mapZoomIntensity)) result.mapZoomIntensity = stored.mapZoomIntensity
   if (typeof stored.mapJunctionZoom === 'boolean') result.mapJunctionZoom = stored.mapJunctionZoom
+  if (isMapUiSize(stored.mapUiSize)) result.mapUiSize = stored.mapUiSize
   if (typeof stored.hours24 === 'boolean') result.hours24 = stored.hours24
   if (stored.textSize !== undefined) result.textSize = toTextSize(stored.textSize)
   if (typeof stored.brightness === 'number' && Number.isFinite(stored.brightness)) {

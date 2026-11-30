@@ -5,7 +5,7 @@ import { SearchGlyph } from '../keyboard/glyphs'
 import type { AppearanceMode } from '../state/appearance'
 import { go, useCabin, useLive } from '../state/store'
 import { type Strings, useText } from '../state/text'
-import { MAP_ZOOM_INTENSITIES, type MapCameraMode, type MapZoomIntensity } from './camera'
+import { MAP_UI_SIZES, MAP_ZOOM_INTENSITIES, type MapCameraMode, type MapUiSize, type MapZoomIntensity } from './camera'
 import { cycleCameraMode, overviewLiveRoute, recentreLiveMap, resetCameraView, useMapBrowsing } from './liveMap'
 import { useMapScale } from './mapData'
 import { nameOf, usePlaces } from './places'
@@ -28,6 +28,7 @@ export interface NavBottomDockViewProps {
   mapAutoZoom: boolean
   mapJunctionZoom: boolean
   mapZoomIntensity: MapZoomIntensity
+  mapUiSize?: MapUiSize
   appearanceMode: AppearanceMode
   text: Strings
   onOverview?: () => void
@@ -41,6 +42,7 @@ export interface NavBottomDockViewProps {
   onSetMapAutoZoom?: (on: boolean) => void
   onSetMapJunctionZoom?: (on: boolean) => void
   onSetMapZoomIntensity?: (intensity: MapZoomIntensity) => void
+  onSetMapUiSize?: (size: MapUiSize) => void
   onSetAppearanceMode?: (mode: AppearanceMode) => void
   onOpenAllSettings?: () => void
 }
@@ -64,6 +66,7 @@ export function NavBottomDockView({
   mapAutoZoom,
   mapJunctionZoom,
   mapZoomIntensity,
+  mapUiSize = 'standard',
   appearanceMode,
   text,
   onOverview,
@@ -77,6 +80,7 @@ export function NavBottomDockView({
   onSetMapAutoZoom,
   onSetMapJunctionZoom,
   onSetMapZoomIntensity,
+  onSetMapUiSize,
   onSetAppearanceMode,
   onOpenAllSettings,
 }: NavBottomDockViewProps) {
@@ -214,6 +218,23 @@ export function NavBottomDockView({
               </div>
             </>
           )}
+
+          <div className="nav-set-group">
+            <span className="nav-set-label">{text.nav.settingsPopover.uiSize}</span>
+            <div className="nav-seg-group" role="group" aria-label={text.nav.settingsPopover.uiSize}>
+              {MAP_UI_SIZES.map((choice) => (
+                <button
+                  key={choice}
+                  type="button"
+                  className="nav-seg-btn"
+                  aria-pressed={mapUiSize === choice}
+                  onClick={() => onSetMapUiSize?.(choice)}
+                >
+                  {text.settings.mapUiSizes[choice]}
+                </button>
+              ))}
+            </div>
+          </div>
 
           <div className="nav-set-group">
             <span className="nav-set-label">{text.nav.settingsPopover.appearance}</span>
@@ -440,6 +461,7 @@ export function NavBottomDock({
   const mapAutoZoom = useCabin((s) => s.mapAutoZoom)
   const mapJunctionZoom = useCabin((s) => s.mapJunctionZoom)
   const mapZoomIntensity = useCabin((s) => s.mapZoomIntensity)
+  const mapUiSize = useCabin((s) => s.mapUiSize)
   const appearanceMode = useCabin((s) => s.appearanceMode)
   const places = usePlaces()
   const scale = useMapScale()
@@ -540,6 +562,7 @@ export function NavBottomDock({
         mapAutoZoom={mapAutoZoom}
         mapJunctionZoom={mapJunctionZoom}
         mapZoomIntensity={mapZoomIntensity}
+        mapUiSize={mapUiSize}
         appearanceMode={appearanceMode}
         text={text}
         onOverview={() => {
@@ -568,6 +591,7 @@ export function NavBottomDock({
         onSetMapAutoZoom={(on) => useCabin.getState().setMapAutoZoom(on)}
         onSetMapJunctionZoom={(on) => useCabin.getState().setMapJunctionZoom(on)}
         onSetMapZoomIntensity={(intensity) => useCabin.getState().setMapZoomIntensity(intensity)}
+        onSetMapUiSize={(size) => useCabin.getState().setMapUiSize(size)}
         onSetAppearanceMode={(mode) => useCabin.getState().setAppearanceMode(mode)}
         onOpenAllSettings={handleOpenAllSettings}
       />

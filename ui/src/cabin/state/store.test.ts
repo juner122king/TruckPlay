@@ -53,6 +53,7 @@ describe('the saved Settings choices', () => {
     expect(useCabin.getState().mapAutoZoom).toBe(true)
     expect(useCabin.getState().mapZoomIntensity).toBe('standard')
     expect(useCabin.getState().mapJunctionZoom).toBe(true)
+    expect(useCabin.getState().mapUiSize).toBe('standard')
   })
 
   it('restores valid map camera preferences and rejects invalid values', async () => {
@@ -63,6 +64,7 @@ describe('the saved Settings choices', () => {
           mapAutoZoom: false,
           mapZoomIntensity: 'dynamic',
           mapJunctionZoom: false,
+          mapUiSize: 'large',
         },
         3,
       ),
@@ -71,6 +73,7 @@ describe('the saved Settings choices', () => {
     expect(useCabin.getState().mapAutoZoom).toBe(false)
     expect(useCabin.getState().mapZoomIntensity).toBe('dynamic')
     expect(useCabin.getState().mapJunctionZoom).toBe(false)
+    expect(useCabin.getState().mapUiSize).toBe('large')
 
     vi.resetModules()
     vi.stubGlobal(
@@ -80,6 +83,7 @@ describe('the saved Settings choices', () => {
           mapAutoZoom: 'yes',
           mapZoomIntensity: 'ultra',
           mapJunctionZoom: 1,
+          mapUiSize: 'giant',
         },
         3,
       ),
@@ -88,6 +92,7 @@ describe('the saved Settings choices', () => {
     expect(reloaded.getState().mapAutoZoom).toBe(true)
     expect(reloaded.getState().mapZoomIntensity).toBe('standard')
     expect(reloaded.getState().mapJunctionZoom).toBe(true)
+    expect(reloaded.getState().mapUiSize).toBe('standard')
   })
 })
 
