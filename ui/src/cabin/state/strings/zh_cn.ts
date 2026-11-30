@@ -31,6 +31,7 @@ export const strings: Strings = {
   },
   roundabout: (exit) => `在环岛从第 ${exit} 个出口驶出`,
   recentre: '重新居中',
+  resetZoom: '恢复自动视野',
   routeOverview: '全路线总览',
   returnToNavigation: '返回导航',
   laneGuidance: '车道引导',
@@ -566,7 +567,7 @@ export const strings: Strings = {
     off: '关闭',
     mapDynamicView: '随车速动态视角',
     mapDynamicViewFooter:
-      '仅在「地图」App 中生效：随车速升高自动拉远地图并抬高前瞻视角，低速时自动拉近以便观察细节；仪表板小地图保持原有缩放方式。',
+      '在「地图」App 中结合车速、城区/高速路况与三态视角自动调节视野：出发时预判出库方向，高速长直道平滑扩大前瞻，到达与倒车移库保持清晰俯视；仪表板小地图采用平滑防抖随速缩放。',
     mapJunctionZoom: '临近路口自动拉近',
     mapZoomIntensity: '缩放幅度',
     mapZoomIntensityFooter: '柔和变化幅度较小；标准适合日常驾驶；宽广在高速行驶时能看到更远的路线与立交。',

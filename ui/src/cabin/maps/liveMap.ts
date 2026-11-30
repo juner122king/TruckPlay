@@ -21,22 +21,28 @@ import {
   damp,
   dampBearing,
   type DynamicCameraSettings,
+  DynamicZoomController,
   easeInOut,
   FOLLOW_DELAY_MS,
-  GLIDE_MS,
+  glideDurationFor,
   type MapCameraMode,
+  MAX_CAMERA_ZOOM,
+  MIN_CAMERA_ZOOM,
   navigationCameraFor,
+  navSpeedZoom,
   navZoomOffsetFor,
   nextCameraMode,
+  type RoadContext,
   samePadding,
   samePose,
   type TruckSample,
   truckAt,
+  type ViewportMetrics,
   visualCenterPadding,
   zoomForSpeed,
   zoomOffsetFor,
 } from './camera'
-import { physicalGuidanceFor } from './guidanceDistance'
+import { guidanceDistancesOf, physicalGuidanceFor } from './guidanceDistance'
 import { buildingFilter, type Canopy, canopiesOver } from './buildings'
 import { type LabelBox, labelLines, placeLabels } from './labels'
 import {
@@ -121,11 +127,12 @@ const PITCH = BASE_FOLLOW_PITCH
 const PUCK_FROM_TOP = 0.66
 /** How quickly the map turns after the truck (ms): slow enough to feel calm, quick enough to keep up. */
 const BEARING_TAU_MS = 450
-const ZOOM_TAU_MS = 1500
-const NAV_ZOOM_TAU_MS = 1100
-const NAV_PITCH_TAU_MS = 1000
 /** How smoothly the camera shifts horizontally/vertically as HUD overlays appear or resize, ms. */
 const PADDING_TAU_MS = 280
+/** Double-tap window on the recenter button to also reset manual zoom offset, ms. */
+const RECENTRE_DOUBLE_TAP_MS = 450
+/** Minimum manual zoom offset magnitude treated as an active user zoom override. */
+const CUSTOM_ZOOM_THRESHOLD = 0.05
 const SAMPLES_KEPT = 8
 /** Place names' type size (a second line smaller: labelLines; both times the player's text size,
  * `nameScale`), and halo (maps.css), and the space kept between two names, pixels. */
@@ -149,8 +156,8 @@ let stopTextSize: (() => void) | undefined
 let stopInteractions: (() => void) | undefined
 /** Zoom levels per wheel notch (120 units). */
 const WHEEL_ZOOM = 0.5
-const MIN_ZOOM = 9
-const MAX_ZOOM = 19.5
+const MIN_ZOOM = MIN_CAMERA_ZOOM
+const MAX_ZOOM = MAX_CAMERA_ZOOM
 /** How far the truck moves along the route before the route's head is drawn again from it, metres. */
 const ROUTE_HEAD_STEP = 1.0
 /** Spatial grid cell size (world metres) used to index city labels for O(1) viewport queries. */
@@ -261,8 +268,12 @@ interface LiveMap {
   zoomOffset: number
   /** The zoom when browsing began: a different zoom when it ends is one the player chose, and kept. */
   browsedFrom: number
-  /** The glide back onto the truck: where it set off from, its padding, and when. */
-  glide: { from: CameraPose; fromPadding: CameraPadding; started: number } | null
+  /** Stateful journey-aware zoom/pitch controller (departure, cruise, TTC junctions, arrival, anti-breathing). */
+  zoomController: DynamicZoomController
+  /** Last click timestamp on the right-dock recenter button (for double-tap zoom reset). */
+  lastRecentreClickAt: number
+  /** The glide back onto the truck: where it set off from, its padding, when it started, and its duration. */
+  glide: { from: CameraPose; fromPadding: CameraPadding; started: number; duration: number } | null
   /** Active driving perspective in the Maps app: 3D heading-up, 2D heading-up, or 2D north-up. */
   cameraMode: MapCameraMode
   /** The view the place names were last placed for (`null`: place them again), and when (ms). */
@@ -285,19 +296,21 @@ export interface OverviewRoutePreview {
   destination: Point | null
 }
 
-/** Whether the map is browsing away from the truck, showing route overview (timed or locked), or its driving camera mode. */
+/** Whether the map is browsing away from the truck, showing route overview (timed or locked), has a manual zoom offset, or its driving camera mode. */
 export const useMapBrowsing = createStore<{
   browsing: boolean
   routeOverview: boolean
   routeOverviewLocked: boolean
   northUp: boolean
   cameraMode: MapCameraMode
+  customZoom: boolean
 }>()(() => ({
   browsing: false,
   routeOverview: false,
   routeOverviewLocked: false,
   northUp: false,
   cameraMode: '3d-heading',
+  customZoom: false,
 }))
 
 /** Those following the map's bearing (the compass), told each time it turns. */
@@ -585,6 +598,8 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     offeredPick: null,
     zoomOffset: 0,
     browsedFrom: 0,
+    zoomController: new DynamicZoomController(),
+    lastRecentreClickAt: -Infinity,
     glide: null,
     cameraMode: '3d-heading',
     labelsPlacedFor: null,
@@ -683,12 +698,21 @@ function showBuildings(map: maplibregl.Map) {
 /** How often the view is looked at to be kept, ms. */
 const KEEP_EVERY_MS = 500
 
+function setZoomOffset(target: LiveMap, next: number, manual = false) {
+  target.zoomOffset = clampZoomOffset(next)
+  if (manual) target.zoomController.notifyManualZoom(performance.now())
+  const customZoom = Math.abs(target.zoomOffset) > CUSTOM_ZOOM_THRESHOLD
+  if (useMapBrowsing.getState().customZoom !== customZoom) {
+    useMapBrowsing.setState({ customZoom })
+  }
+}
+
 /** The view the player left the map in, kept from before (a hot reload, a reload, a restart): their
  * follow zoom, and where they'd browsed to (with the full while to look again before it glides back). */
 function restoreView(target: LiveMap) {
   const saved = loadView()
   if (!saved) return
-  target.zoomOffset = clampZoomOffset(saved.zoomOffset)
+  setZoomOffset(target, saved.zoomOffset)
   if (saved.cameraMode) {
     target.cameraMode = saved.cameraMode
     useMapBrowsing.setState({ cameraMode: saved.cameraMode, northUp: saved.cameraMode === '2d-north' })
@@ -792,7 +816,7 @@ function listen(target: LiveMap) {
       target.touched = performance.now()
       currentOverview.touch()
       if (target.mode !== 'browse') {
-        target.zoomOffset = clampZoomOffset(target.zoomOffset - (event.deltaY / 120) * WHEEL_ZOOM)
+        setZoomOffset(target, target.zoomOffset - (event.deltaY / 120) * WHEEL_ZOOM, true)
       }
     },
     { passive: true },
@@ -841,6 +865,7 @@ function setInteractive(target: LiveMap, interactive: boolean) {
     follow(target)
     // Straight onto the truck.
     target.camera = null
+    target.zoomController.reset()
   }
 }
 
@@ -1040,6 +1065,7 @@ function disposeLiveMap() {
     routeOverviewLocked: false,
     northUp: false,
     cameraMode: '3d-heading',
+    customZoom: false,
   })
 }
 
@@ -1098,6 +1124,7 @@ function place() {
     current.containerSize.height = current.element.clientHeight
     // Straight onto the truck, without easing in from wherever the camera was.
     current.camera = null
+    current.zoomController.reset()
   }
   if (current.interactive !== host.interactive) setInteractive(current, host.interactive)
   if (frame === null) {
@@ -1497,20 +1524,66 @@ function exitCurrentOverview(target: LiveMap) {
   }
   if (target.routeOverviewZoom === null) return
   target.map.stop()
-  target.zoomOffset = target.routeOverviewZoom
+  setZoomOffset(target, target.routeOverviewZoom)
   target.routeOverviewZoom = null
   target.overviewNeedsFit = false
   // Programmatic fit and manual overview zoom must not overwrite the driving zoom preference.
   target.browsedFrom = target.map.getZoom()
 }
 
-/** Glides the map back onto the truck and exits overview without overriding the current north-up toggle. */
+function currentRoadContext(): RoadContext | null {
+  const telemetry = useLive.getState().telemetry
+  if (!telemetry) return null
+  return { localScale: telemetry.localScale, speedLimit: telemetry.navigationSpeedLimit }
+}
+
+function currentViewportMetrics(target: LiveMap): ViewportMetrics {
+  const width = target.containerSize.width || target.map.getContainer().clientWidth
+  const height = target.containerSize.height || target.map.getContainer().clientHeight
+  return {
+    width,
+    height,
+    leftOcc: target.interactive ? visualInsets.left : 0,
+    rightOcc: target.interactive ? visualInsets.right : 0,
+  }
+}
+
+/** Glides the map back onto the truck and exits overview without overriding the current north-up toggle or manual zoom offset. */
 export function recentreLiveMap() {
   const wasOverview = currentOverview.active()
   if (live) exitCurrentOverview(live)
   if (!live || (!wasOverview && live.mode !== 'browse')) return
   glideToTruck(live)
   useMapBrowsing.setState({ browsing: false })
+}
+
+/** Resets any manual zoom offset back to automatic dynamic viewport zoom without altering camera mode. */
+export function resetZoomOffsetLiveMap() {
+  if (!live) return
+  setZoomOffset(live, 0, true)
+}
+
+/**
+ * User-triggered right-dock recenter action:
+ * - While browsing or in route overview: returns to the truck (double-tap within 450ms also resets manual zoom offset).
+ * - While already centered with a manual zoom offset: resets manual zoom offset back to 0 cleanly.
+ */
+export function recentreOrResetLiveMap() {
+  if (!live) return
+  const now = performance.now()
+  const isDoubleTap = now - live.lastRecentreClickAt <= RECENTRE_DOUBLE_TAP_MS
+  live.lastRecentreClickAt = now
+  const wasOverview = currentOverview.active()
+  if (wasOverview || live.mode === 'browse') {
+    recentreLiveMap()
+    if (isDoubleTap && Math.abs(live.zoomOffset) > 0.01) {
+      setZoomOffset(live, 0, true)
+    }
+    return
+  }
+  if (Math.abs(live.zoomOffset) > 0.01) {
+    setZoomOffset(live, 0, true)
+  }
 }
 
 /** Sets the driving perspective mode (`3d-heading`, `2d-heading`, or `2d-north`) while preserving follow vs browse. */
@@ -1526,7 +1599,11 @@ export function setCameraMode(mode: MapCameraMode) {
     const pitch =
       mode === '3d-heading'
         ? live.interactive
-          ? navigationCameraFor(truck?.speed ?? 0, settings, guidance).pitch
+          ? navigationCameraFor(truck?.speed ?? 0, settings, guidance, {
+              road: currentRoadContext(),
+              viewport: currentViewportMetrics(live),
+              cameraMode: mode,
+            }).pitch
           : PITCH
         : 0
     live.map.easeTo({
@@ -1547,11 +1624,13 @@ export function cycleCameraMode(): MapCameraMode | null {
   return next
 }
 
-/** Resets manual zoom offset, exits overview/browse, and glides back to the truck's default driving view. */
+/** Resets manual zoom offset, clears transient departure/arrival holds, exits overview/browse, and glides back to the truck's default driving view. */
 export function resetCameraView() {
   if (!live) return
   if (currentOverview.active()) exitCurrentOverview(live)
-  live.zoomOffset = 0
+  const now = performance.now()
+  live.zoomController.clearTransientHolds(now)
+  setZoomOffset(live, 0, true)
   live.browsedFrom = live.map.getZoom()
   glideToTruck(live)
   useMapBrowsing.setState({ browsing: false })
@@ -1571,28 +1650,45 @@ function navCameraSettings(): DynamicCameraSettings {
 /** Glides from where the map is to the following camera ([`updateCamera`]): behind the truck, or north up. */
 function glideToTruck(target: LiveMap) {
   const { map } = target
+  const speed = truckAt(samples, performance.now() - FOLLOW_DELAY_MS)?.speed ?? 0
+  const settings = navCameraSettings()
+  const road = currentRoadContext()
+  const viewport = currentViewportMetrics(target)
+  const effectiveMode: MapCameraMode = target.interactive ? target.cameraMode : '3d-heading'
   // A zoom the player chose while browsing (the wheel, the buttons) stays: the camera follows at it.
   if (target.mode === 'browse' && Math.abs(map.getZoom() - target.browsedFrom) > 0.01) {
-    const speed = truckAt(samples, performance.now() - FOLLOW_DELAY_MS)?.speed ?? 0
-    target.zoomOffset = target.interactive
-      ? navZoomOffsetFor(map.getZoom(), speed, navCameraSettings())
+    const nextOffset = target.interactive
+      ? navZoomOffsetFor(map.getZoom(), speed, settings, { road, viewport, cameraMode: effectiveMode })
       : zoomOffsetFor(map.getZoom(), speed)
+    setZoomOffset(target, nextOffset)
   }
   const currentPad = map.getPadding()
+  const from: CameraPose = {
+    center: map.getCenter().toArray() as [number, number],
+    zoom: map.getZoom(),
+    bearing: map.getBearing(),
+    pitch: map.getPitch(),
+  }
+  const estimatedTargetZoom = Math.min(
+    MAX_ZOOM,
+    Math.max(
+      MIN_ZOOM,
+      (target.interactive
+        ? navSpeedZoom(speed, settings, { road, viewport, cameraMode: effectiveMode })
+        : zoomForSpeed(speed)) + target.zoomOffset,
+    ),
+  )
+  const duration = reducedMotion() ? 0 : glideDurationFor(from, { zoom: estimatedTargetZoom })
   target.glide = {
-    from: {
-      center: map.getCenter().toArray() as [number, number],
-      zoom: map.getZoom(),
-      bearing: map.getBearing(),
-      pitch: map.getPitch(),
-    },
+    from,
     fromPadding: {
       top: currentPad.top ?? 0,
       bottom: currentPad.bottom ?? 0,
       left: currentPad.left ?? 0,
       right: currentPad.right ?? 0,
     },
-    started: performance.now() - (reducedMotion() ? GLIDE_MS : 0),
+    started: performance.now(),
+    duration,
   }
   target.mode = 'return'
   map.scrollZoom.disable()
@@ -1608,7 +1704,7 @@ export function zoomLiveMap(direction: 1 | -1) {
   if (live.mode === 'browse' || !following) {
     live.map.easeTo({ zoom: live.map.getZoom() + direction, duration: 300 })
   } else {
-    live.zoomOffset = clampZoomOffset(live.zoomOffset + direction)
+    setZoomOffset(live, live.zoomOffset + direction, true)
   }
 }
 
@@ -1909,6 +2005,20 @@ function syncRoute(target: LiveMap, now: number) {
   }
 }
 
+function nextPhysicalStopDistance(state: LiveState): number | null {
+  if (!state.route || state.routeStops.length === 0) return null
+  const phys = guidanceDistancesOf(state)
+  if (!phys) return null
+  for (const stop of state.routeStops) {
+    if (stop < state.routeNext) continue
+    const rem = phys.distances[stop]
+    if (rem === undefined) continue
+    const dist = phys.distanceLeft - rem
+    if (dist >= 0) return dist
+  }
+  return null
+}
+
 function updateCamera(target: LiveMap, now: number, dt: number) {
   const truck = truckAt(samples, now - FOLLOW_DELAY_MS)
   const { map, puck } = target
@@ -1972,44 +2082,59 @@ function updateCamera(target: LiveMap, now: number, dt: number) {
     return
   }
 
-  let baseZoom: number
-  let basePitch: number
-  if (target.interactive) {
-    const settings = navCameraSettings()
-    const guidance = settings.autoZoom && settings.junctionZoom ? physicalGuidanceFor(useLive.getState()) : null
-    const targetCam = navigationCameraFor(truck.speed, settings, guidance)
-    baseZoom = targetCam.zoom
-    basePitch = targetCam.pitch
-  } else {
-    baseZoom = zoomForSpeed(truck.speed)
-    basePitch = PITCH
-  }
-  const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, baseZoom + target.zoomOffset))
-  const width = target.containerSize.width || map.getContainer().clientWidth
-  const height = target.containerSize.height || map.getContainer().clientHeight
+  const liveState = useLive.getState()
+  const telemetry = liveState.telemetry
+  const settings = navCameraSettings()
+  const effectiveMode: MapCameraMode = target.interactive ? target.cameraMode : '3d-heading'
+  const isNorthUp = effectiveMode === '2d-north'
+  const viewport = currentViewportMetrics(target)
+  const guidance = target.interactive && settings.autoZoom ? physicalGuidanceFor(liveState) : null
+  const road: RoadContext | null = telemetry
+    ? { localScale: telemetry.localScale, speedLimit: telemetry.navigationSpeedLimit }
+    : null
+  const activeRouteId = liveState.route && (telemetry?.navigationDistance ?? 0) > 0 ? liveState.route.id : null
+  const zoomStep = target.zoomController.step({
+    now,
+    dt,
+    speed: truck.speed,
+    gear: telemetry?.gear,
+    parkingBrake: telemetry?.parkingBrake,
+    bearing,
+    position: shown,
+    currentZoom: target.camera?.zoom ?? map.getZoom(),
+    interactive: target.interactive,
+    settings,
+    cameraMode: effectiveMode,
+    routeId: activeRouteId,
+    routeStopCount: activeRouteId !== null ? liveState.routeStops.length : 0,
+    nextStopDistance: activeRouteId !== null ? nextPhysicalStopDistance(liveState) : null,
+    guidance,
+    road,
+    viewport,
+    zoomOffset: target.zoomOffset,
+  })
+  const zoom = zoomStep.targetZoom
   // 3D heading-up: facing travel direction with dynamic pitch, truck at lower third (66%).
   // 2D heading-up: flat top-down facing travel direction, truck at lower third (66%).
   // 2D north-up: flat top-down facing north, vertically centered (50%) while preserving horizontal visual center.
-  const effectiveMode: MapCameraMode = target.interactive ? target.cameraMode : '3d-heading'
-  const isNorthUp = effectiveMode === '2d-north'
   const wanted =
     effectiveMode === '2d-north'
       ? { bearing: 0, pitch: 0 }
       : effectiveMode === '2d-heading'
         ? { bearing, pitch: 0 }
-        : { bearing, pitch: basePitch }
+        : { bearing, pitch: zoomStep.targetPitch }
   const wantedPadding = visualCenterPadding({
-    width,
-    height,
-    leftOcc: target.interactive ? visualInsets.left : 0,
-    rightOcc: target.interactive ? visualInsets.right : 0,
+    width: viewport.width,
+    height: viewport.height,
+    leftOcc: viewport.leftOcc,
+    rightOcc: viewport.rightOcc,
     northUp: isNorthUp,
     puckFromTop: PUCK_FROM_TOP,
   })
 
   if (target.mode === 'return' && target.glide) {
     // Towards where the following camera is now (the truck moves on while it glides).
-    const t = (now - target.glide.started) / GLIDE_MS
+    const t = target.glide.duration <= 0 ? 1 : (now - target.glide.started) / target.glide.duration
     const eased = easeInOut(t)
     const towards = { center: position, zoom, bearing: wanted.bearing, pitch: wanted.pitch }
     const pad = blendPadding(target.glide.fromPadding, wantedPadding, eased)
@@ -2025,12 +2150,11 @@ function updateCamera(target: LiveMap, now: number, dt: number) {
     const next = reducedMotion() ? dst : damp(cur, dst, dt, PADDING_TAU_MS)
     return Math.abs(next - dst) < 0.1 ? dst : next
   }
-  const zoomTau = target.interactive ? NAV_ZOOM_TAU_MS : ZOOM_TAU_MS
   target.camera = target.camera
     ? {
         bearing: dampBearing(target.camera.bearing, wanted.bearing, dt, BEARING_TAU_MS),
-        zoom: damp(target.camera.zoom, zoom, dt, zoomTau),
-        pitch: target.interactive ? damp(target.camera.pitch, wanted.pitch, dt, NAV_PITCH_TAU_MS) : wanted.pitch,
+        zoom: damp(target.camera.zoom, zoom, dt, zoomStep.zoomTauMs),
+        pitch: target.interactive ? damp(target.camera.pitch, wanted.pitch, dt, zoomStep.pitchTauMs) : wanted.pitch,
         padding: {
           top: dampAxis(target.camera.padding.top, wantedPadding.top),
           bottom: dampAxis(target.camera.padding.bottom, wantedPadding.bottom),

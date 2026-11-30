@@ -4077,6 +4077,15 @@
   fill: currentColor;
 }
 
+.map-right-dock .map-recentre-pill.custom-zoom {
+  color: var(--nav-ink);
+  border-color: color-mix(in srgb, var(--nav-accent) 42%, var(--nav-glass-border));
+}
+
+.map-right-dock .map-recentre-pill.custom-zoom .map-recentre-core {
+  fill: var(--nav-accent);
+}
+
 .map-right-dock .map-zoom-compact {
   display: flex;
   flex-direction: column;

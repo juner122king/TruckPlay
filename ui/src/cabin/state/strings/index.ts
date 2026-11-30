@@ -34,6 +34,7 @@ export interface Strings {
   roundabout: (exit: number) => string
   /** Maps. */
   recentre: string
+  resetZoom: string
   routeOverview: string
   returnToNavigation: string
   laneGuidance: string

@@ -1,24 +1,27 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useText } from '../state/text'
-import { recentreLiveMap, useMapBrowsing, zoomLiveMap } from './liveMap'
+import { recentreOrResetLiveMap, useMapBrowsing, zoomLiveMap } from './liveMap'
 import { MapScaleBar } from './MapScaleBar'
 
 /**
  * Streamlined bottom-right corner controls for the standalone Maps app:
- * - Dynamic Recenter / Return button appears ONLY when browsing away from the truck or in route overview.
+ * - Dynamic Recenter / Return button appears when browsing away from the truck, in route overview,
+ *   or (as a compact auto-zoom reset button) while a manual zoom offset is active.
  * - Bottom row pairs the live map scale bar with a compact vertical `+/-` zoom capsule.
  */
 export function MapControls() {
   const browsing = useMapBrowsing((state) => state.browsing)
   const overview = useMapBrowsing((state) => state.routeOverview)
+  const customZoom = useMapBrowsing((state) => state.customZoom)
   const text = useText()
   return (
     <MapControlsView
       browsing={browsing}
       overview={overview}
+      customZoom={customZoom}
       labels={text}
       scaleBar={<MapScaleBar />}
-      onRecentre={recentreLiveMap}
+      onRecentre={recentreOrResetLiveMap}
       onZoom={zoomLiveMap}
     />
   )
@@ -27,6 +30,7 @@ export function MapControls() {
 export function MapControlsView({
   browsing,
   overview,
+  customZoom = false,
   labels,
   scaleBar,
   onRecentre,
@@ -34,9 +38,11 @@ export function MapControlsView({
 }: {
   browsing: boolean
   overview: boolean
+  customZoom?: boolean
   labels: {
     recentre: string
     returnToNavigation: string
+    resetZoom?: string
     zoomIn: string
     zoomOut: string
   }
@@ -44,22 +50,36 @@ export function MapControlsView({
   onRecentre?: () => void
   onZoom?: (direction: 1 | -1) => void
 }) {
-  const showRecentre = browsing || overview
-  const recentreLabel = overview ? labels.returnToNavigation : labels.recentre
+  const isResetOnly = !browsing && !overview && customZoom
+  const showRecentre = browsing || overview || customZoom
+  const recentreLabel = overview
+    ? labels.returnToNavigation
+    : isResetOnly
+      ? (labels.resetZoom ?? labels.recentre)
+      : labels.recentre
   return (
     <div className="map-controls map-right-dock">
       {showRecentre && (
         <button
           type="button"
-          className="map-control map-recentre-pill glass"
+          className={`map-control map-recentre-pill glass${isResetOnly ? ' custom-zoom' : ''}`}
+          data-action={isResetOnly ? 'reset-zoom' : 'recenter'}
           aria-label={recentreLabel}
           onClick={onRecentre}
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="6.5" />
-            <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3" />
-            <circle className="map-recentre-core" cx="12" cy="12" r="2.5" />
-          </svg>
+          {isResetOnly ? (
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 12a8 8 0 1 1-2.34-5.66" />
+              <path d="M20 4.5v4.5h-4.5" />
+              <circle className="map-recentre-core" cx="12" cy="12" r="2.2" />
+            </svg>
+          ) : (
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="6.5" />
+              <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3" />
+              <circle className="map-recentre-core" cx="12" cy="12" r="2.5" />
+            </svg>
+          )}
         </button>
       )}
       <div className="map-right-dock-row">

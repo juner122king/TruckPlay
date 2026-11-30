@@ -189,6 +189,20 @@ describe('MapControlsView streamlined bottom-right dock', () => {
     expect(overviewHtml).toContain('map-recentre-pill')
     expect(overviewHtml).toContain('aria-label="Return to navigation"')
   })
+
+  it('reveals a compact reset-zoom pill while following only when a manual zoom offset is active', () => {
+    const html = renderToStaticMarkup(
+      createElement(MapControlsView, {
+        browsing: false,
+        overview: false,
+        customZoom: true,
+        labels: { ...labels, resetZoom: 'Reset auto-zoom' },
+      }),
+    )
+    expect(html).toContain('map-recentre-pill glass custom-zoom')
+    expect(html).toContain('data-action="reset-zoom"')
+    expect(html).toContain('aria-label="Reset auto-zoom"')
+  })
 })
 
 describe('NavGuidancePanelView unified top-left card & detached lane bar', () => {

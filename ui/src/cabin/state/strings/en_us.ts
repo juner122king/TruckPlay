@@ -29,6 +29,7 @@ export const strings: Strings = {
   },
   roundabout: (exit) => `At the roundabout, take the ${ENGLISH_ORDINALS[exit - 1] ?? `${exit}th`} exit`,
   recentre: 'Recenter',
+  resetZoom: 'Reset auto-zoom',
   routeOverview: 'Route overview',
   returnToNavigation: 'Return to navigation',
   laneGuidance: 'Lane guidance',
@@ -566,7 +567,7 @@ export const strings: Strings = {
     off: 'Off',
     mapDynamicView: 'Dynamic Speed View',
     mapDynamicViewFooter:
-      'Applies in the Maps app only: pulls the camera back and tilts toward the horizon at highway speeds, and zooms closer at low speeds. The Dashboard map stays unchanged.',
+      'Adapts the Maps camera to truck speed, city vs highway context, and 3D/2D modes: frames yard exits on departure, opens wide on straight highways, and holds overhead clarity on arrival and reversing. The Dashboard map uses smooth anti-pumping speed zoom.',
     mapJunctionZoom: 'Zoom In for Turns',
     mapZoomIntensity: 'Zoom Intensity',
     mapZoomIntensityFooter:
