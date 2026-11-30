@@ -3,6 +3,13 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.1.0 (2026-11-30)
+- **新增全液晶数字仪表盘（Digital Instrument Cluster）**：自动发现并适配 ETS2 / ATS 全系原版全液晶车型（卡车、大巴、乘用车），通过 D3D11 共享纹理实时接管游戏仪表屏幕并监听游戏内置仪表切换键（`display` / `I`），提供 9 种仪表布局（经典双表、线性仪表、媒体音乐、全屏地图、地图表盘、车况诊断、行车电脑、货运任务、驾驶辅助）、6 种表盘风格、12 种光学氛围背景、主题强调色、3D 驾驶辅助与车机「数字仪表」设置应用。
+- **Apple CarPlay Ultra 极简风格重构**：全面重构数字仪表盘与车机「数字仪表」设置界面，采用纯黑 `#000000` 光学底色、开放中心精密几何表盘、ISO 7000 统一矢量图标、流体容器自适应排版与 `oklab` 色彩体系。
+- **数字仪表盘实时开发窗口**：新增桌面实时同步开发窗口（支持 `F12` DevTools、`F5` 热重载、`I` 切换视图），便于调试与预览实车同步状态。
+- **全屏覆盖与实时小地图修复**：修复部分车型（如 Scania Smart Dash 等 `dif.lum` 材质）因网格 UV 携带 UDIM 整数偏移导致左右半屏割裂的问题；修复数字仪表内 MapLibre 矢量地图 Worker、图源协议与实时路线/车头指针渲染。
+- Added full-LCD **Digital Instrument Cluster** support across vanilla ETS2/ATS vehicles with CarPlay Ultra minimalist UI (9 views, 6 gauge styles, 12 optical backgrounds, 3D Driver Assist, and in-cabin Cluster Settings app), added a live in-game desktop DevWindow (`F12`/`F5`/`I`), fixed UDIM UV offset cropping in `westplay-setup` so cluster overlays cover the full LCD, and fixed live MapLibre vector tile, route, and puck rendering inside cluster mini-maps.
+
 ## 1.0.4 (2026-11-30)
 - **独立导航界面全面重构与 HUD 优化**：重构 Maps 独立导航 HUD，整合左上角转向指引主卡（含「随后」转向提示、居中单行不折行行程指标、绿色高亮剩余里程、橙色醒目跨天到达时间及单行油量续航提示）与底部可展开胶囊工具栏（全览、沿途搜/快捷补给、3D 车头/2D 车头/2D 正北视角切换、复位与实时设置弹窗及动态比例尺）；支持标准与 `520px` 紧凑车机高度自适应。
 - **新增 3 级导航界面大小设置**：在导航设置弹窗与全局「设置 -> 地图」中新增 **标准 / 大 / 超大** 三级 HUD 界面缩放，底层地图画布保持清晰不变。
