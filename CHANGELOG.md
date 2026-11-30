@@ -3,6 +3,13 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.0.4 (2026-11-30)
+- **独立导航界面全面重构与 HUD 优化**：重构 Maps 独立导航 HUD，整合左上角转向指引主卡（含「随后」转向提示、居中单行不折行行程指标、绿色高亮剩余里程、橙色醒目跨天到达时间及单行油量续航提示）与底部可展开胶囊工具栏（全览、沿途搜/快捷补给、3D 车头/2D 车头/2D 正北视角切换、复位与实时设置弹窗及动态比例尺）；支持标准与 `520px` 紧凑车机高度自适应。
+- **新增 3 级导航界面大小设置**：在导航设置弹窗与全局「设置 -> 地图」中新增 **标准 / 大 / 超大** 三级 HUD 界面缩放，底层地图画布保持清晰不变。
+- **概览模式途经点暂存预览与图层降噪**：概览模式下支持编辑途经点后先离线计算并预览新路线与里程用时对比，确认后再提交重算或取消还原；精简概览地图图层与标注杂乱度。
+- **全旅程动态自动视野与路口信号灯精确匹配**：升级「地图」App 全旅程动态自动缩放（出发预判出库方向、高速长直道扩大前瞻、到达与倒车移库保持清晰俯视，支持「恢复自动视野」）并优化 Dashboard 小地图随速缩放；修复 ATS T 字路口信号灯按车头朝向与转向意图匹配、保护性左转箭头识别、Prism3D 相位时长偏移与偏航角计算，排除道闸/护栏误匹配并升级共享内存桥接至 v34。
+- Redesigned the standalone Maps navigation HUD (left guidance card with single-line centered trip metrics, green remaining distance, high-contrast cross-day ETA, single-line fuel alert, and compact bottom pill dock with quick stops, camera mode switcher, live settings popover, dynamic scale bar, and 3-level HUD UI size presets: Standard / Large / Extra Large), added staged offline route preview when reordering overview waypoints (`previewStops` / `routePreview`), upgraded full-journey dynamic auto-zoom, and fixed ATS T-junction & protected left-turn traffic light matching (bumping shared bridge to v34).
+
 ## 1.0.3 (2026-11-27)
 - **导航界面与运行性能全面升级**：以 CarPlay Ultra Liquid Glass 风格重构 Maps 与 Dashboard 导航浮层，新增交互式行程条（TripBar）及可展开抽屉、沿途一键停靠点（加油 / 休息 / 维修）、路线概览切换与货运任务锁定状态；升级转向指引卡片、车速显示、4×2 Bento 搜索面板与多路线选择卡片，并支持紧凑高度自适应与轻量模式毛玻璃降级。
 - **动态视觉中心与概览途经点管理**：将车辆镜头锚点从物理中心动态偏移至无遮挡走廊的视觉中心（支持四边平滑阻尼与预览同步）；新增概览模式途经点列表卡片（支持拖拽/键盘重排、删除与添加停靠点，货运任务锁定终点、自由驾驶可编辑终点），同步升级共享内存桥接至 v33（`RouteAction::SetStops`）；重组右下角地图控制栏为双竖向胶囊并优化按钮触控尺寸。
