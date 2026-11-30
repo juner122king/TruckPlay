@@ -19,15 +19,28 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_F5, VK_F12,
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_F5, VK_F12, VK_LEFT, VK_RIGHT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Interface, PCWSTR, w};
+use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 use crate::webview::{OffscreenWebView, PageSize, Stage};
 
 const CLASS: PCWSTR = w!("westplay-cabin-dev-window");
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const DEFAULT_TITLE: &str = "WestPlay Cabin (Live In-Game Sync) - Press F12 for DevTools";
+
+pub struct DevWindowOptions<'a> {
+    pub title: &'a str,
+    pub offset: (i32, i32),
+    pub forward_cluster_keys: bool,
+}
+
+impl Default for DevWindowOptions<'_> {
+    fn default() -> Self {
+        Self { title: DEFAULT_TITLE, offset: (0, 0), forward_cluster_keys: false }
+    }
+}
 
 thread_local! {
     static DEV_WINDOWS: RefCell<Vec<Rc<WindowState>>> = const { RefCell::new(Vec::new()) };
@@ -44,12 +57,15 @@ struct WindowState {
     webview: ICoreWebView2,
     controller: ICoreWebView2Controller,
     page_size: PageSize,
+    forward_cluster_keys: bool,
     cursor: Cell<windows::Win32::UI::WindowsAndMessaging::HCURSOR>,
     tracking: Cell<bool>,
 }
 
 pub struct DevWindow {
     window: HWND,
+    composition: ICoreWebView2CompositionController,
+    cursor_token: i64,
 }
 
 impl DevWindow {
@@ -58,6 +74,16 @@ impl DevWindow {
         webview: &OffscreenWebView,
         width: u32,
         height: u32,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::open_with(stage, webview, width, height, DevWindowOptions::default())
+    }
+
+    pub fn open_with(
+        stage: &Stage,
+        webview: &OffscreenWebView,
+        width: u32,
+        height: u32,
+        options: DevWindowOptions<'_>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let instance = unsafe { GetModuleHandleW(None)? };
         let class = WNDCLASSW {
@@ -82,14 +108,17 @@ impl DevWindow {
 
         let screen_width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
         let screen_height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-        let x = (screen_width - win_width).max(0) / 2;
-        let y = (screen_height - win_height).max(0) / 2;
+        let max_x = (screen_width - win_width).max(0);
+        let max_y = (screen_height - win_height).max(0);
+        let x = (max_x / 2 + options.offset.0).clamp(0, max_x);
+        let y = (max_y / 2 + options.offset.1).clamp(0, max_y);
+        let title = HSTRING::from(options.title);
 
         let window = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 CLASS,
-                w!("WestPlay Cabin (Live In-Game Sync) - Press F12 for DevTools"),
+                &title,
                 style | WS_VISIBLE,
                 x,
                 y,
@@ -102,7 +131,7 @@ impl DevWindow {
             )?
         };
 
-        // Accurately adjust window size so the client area is strictly width x height (1280x720) on any DPI.
+        // Accurately adjust window size so the client area is strictly width x height on any DPI.
         let mut client_rect = RECT::default();
         let mut win_rect = RECT::default();
         if unsafe { GetClientRect(window, &mut client_rect) }.is_ok()
@@ -113,14 +142,20 @@ impl DevWindow {
             let border_w = (win_rect.right - win_rect.left) - current_w;
             let border_h = (win_rect.bottom - win_rect.top) - current_h;
             if current_w != width as i32 || current_h != height as i32 {
+                let adjusted_w = width as i32 + border_w;
+                let adjusted_h = height as i32 + border_h;
+                let adj_max_x = (screen_width - adjusted_w).max(0);
+                let adj_max_y = (screen_height - adjusted_h).max(0);
+                let adj_x = (adj_max_x / 2 + options.offset.0).clamp(0, adj_max_x);
+                let adj_y = (adj_max_y / 2 + options.offset.1).clamp(0, adj_max_y);
                 let _ = unsafe {
                     SetWindowPos(
                         window,
                         None,
-                        x,
-                        y,
-                        width as i32 + border_w,
-                        height as i32 + border_h,
+                        adj_x,
+                        adj_y,
+                        adjusted_w,
+                        adjusted_h,
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     )
                 };
@@ -139,10 +174,11 @@ impl DevWindow {
         let state = Rc::new(WindowState {
             hwnd: window.0 as isize,
             _target: target,
-            composition,
+            composition: composition.clone(),
             webview: core_webview,
             controller,
             page_size: stage.page_size(),
+            forward_cluster_keys: options.forward_cluster_keys,
             cursor: Cell::new(unsafe { LoadCursorW(None, IDC_ARROW)? }),
             tracking: Cell::new(false),
         });
@@ -155,7 +191,9 @@ impl DevWindow {
                 let mut cursor = windows::Win32::UI::WindowsAndMessaging::HCURSOR::default();
                 if unsafe { composition.Cursor(&mut cursor) }.is_ok() {
                     state_for_cursor.cursor.set(cursor);
-                    unsafe { SetCursor(Some(cursor)) };
+                    if state_for_cursor.tracking.get() {
+                        unsafe { SetCursor(Some(cursor)) };
+                    }
                 }
             }
             Ok(())
@@ -166,7 +204,7 @@ impl DevWindow {
 
         DEV_WINDOWS.with(|wins| wins.borrow_mut().push(state));
 
-        Ok(Self { window })
+        Ok(Self { window, composition, cursor_token })
     }
 }
 
@@ -175,6 +213,7 @@ impl Drop for DevWindow {
         let hwnd = self.window.0 as isize;
         DEV_WINDOWS.with(|wins| wins.borrow_mut().retain(|w| w.hwnd != hwnd));
         unsafe {
+            let _ = self.composition.remove_CursorChanged(self.cursor_token);
             if IsWindow(Some(self.window)).as_bool() {
                 let _ = DestroyWindow(self.window);
             }
@@ -206,6 +245,13 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 LRESULT(0)
             } else if wparam.0 == VK_F5.0 as usize {
                 let _ = unsafe { state.webview.Reload() };
+                LRESULT(0)
+            } else if state.forward_cluster_keys
+                && (lparam.0 & (1 << 30)) == 0
+                && let Some(key) = cluster_dev_key(wparam.0)
+            {
+                let msg = HSTRING::from(format!(r#"{{"type":"devKey","key":"{key}"}}"#));
+                let _ = unsafe { state.webview.PostWebMessageAsJson(&msg) };
                 LRESULT(0)
             } else {
                 unsafe { DefWindowProcW(window, message, wparam, lparam) }
@@ -286,5 +332,17 @@ unsafe fn handle_mouse(window: HWND, state: &WindowState, message: u32, wparam: 
             POINT { x: page_x.clamp(0, page_width as i32 - 1), y: page_y.clamp(0, page_height as i32 - 1) };
 
         let _ = state.composition.SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND(message as i32), keys, data, page_point);
+    }
+}
+
+fn cluster_dev_key(vk: usize) -> Option<&'static str> {
+    match vk {
+        0x49 => Some("I"),
+        0x4C => Some("L"),
+        0x52 => Some("R"),
+        0x4D => Some("M"),
+        x if x == VK_LEFT.0 as usize => Some("ArrowLeft"),
+        x if x == VK_RIGHT.0 as usize => Some("ArrowRight"),
+        _ => None,
     }
 }

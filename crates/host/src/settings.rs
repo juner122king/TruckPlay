@@ -230,6 +230,16 @@ impl ClusterSettings {
         }
     }
 
+    /// Returns the previous design in `enabled_designs` (wrapping around), falling back to `ClusterDesign::ALL` if empty.
+    pub fn prev_design(&self) -> ClusterDesign {
+        let list: &[ClusterDesign] =
+            if self.enabled_designs.is_empty() { &ClusterDesign::ALL } else { &self.enabled_designs };
+        match list.iter().position(|&d| d == self.active_design) {
+            Some(idx) => list[(idx + list.len() - 1) % list.len()],
+            None => list[list.len() - 1],
+        }
+    }
+
     /// Normalizes invalid accent colors or empty design cycle lists before persisting.
     pub fn normalized(mut self) -> Self {
         if !is_hex_color(&self.accent_color) {

@@ -1,8 +1,8 @@
 //! Secondary offscreen WebView2 + Windows Graphics Capture host for the Digital Instrument Cluster.
 //!
 //! Designed for zero overhead when unused:
-//! - Lazily spawned only when `settings.cluster.enabled` is true AND a full-LCD vehicle is active (or
-//!   `WESTPLAY_DEV_CLUSTER=1` is set for desktop previewing).
+//! - Lazily spawned only when `settings.cluster.enabled` is true AND a full-LCD vehicle is active (or in debug
+//!   builds / when `WESTPLAY_DEV_CLUSTER=1` is set for live desktop previewing).
 //! - Shares the cabin host's STA thread, `Compositor`, `ICoreWebView2Environment`, and `Gpu` adapter.
 //! - Uses a lightweight WGC capture loop (no cursor compositing or under-cursor luminance readback) that
 //!   publishes directly to `Local\WestPlay.Cluster.v1.{gen}` and dims smoothly with the truck's dashboard backlight.
@@ -37,10 +37,10 @@ use windows::core::{IInspectable, Interface, Result as WinResult};
 
 use crate::brightness::{self, Dimmer};
 use crate::capture::{LITE_FPS, MAX_FPS};
-use crate::dev_window::DevWindow;
+use crate::dev_window::{DevWindow, DevWindowOptions};
 use crate::gpu::{Gpu, Lock, SharedFrame};
 use crate::webview::{Error, Failure, OffscreenWebView, Stage};
-use crate::{Content, log};
+use crate::Content;
 
 const POOL_FRAMES: i32 = 3;
 const FRAME_JITTER: Duration = Duration::from_micros(1_500);
@@ -308,6 +308,14 @@ struct RunningCluster {
     page_place: westplay_shared::PagePlace,
 }
 
+/// Events drained from `cluster.html` via `chrome.webview.postMessage`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClusterPageEvents {
+    pub ready: bool,
+    pub cycle: bool,
+    pub cycle_prev: bool,
+}
+
 /// Manages the secondary Digital Instrument Cluster WebView2 + capture lifecycle on the host STA thread.
 pub struct ClusterHost {
     running: Option<RunningCluster>,
@@ -334,8 +342,19 @@ impl Default for ClusterHost {
             last_slot: 0,
             last_truck_id: String::new(),
             profile_message: None,
-            dev_window_wanted: std::env::var("WESTPLAY_DEV_CLUSTER").is_ok(),
+            dev_window_wanted: dev_window_enabled(),
         }
+    }
+}
+
+fn dev_window_enabled() -> bool {
+    parse_dev_cluster_flag(std::env::var("WESTPLAY_DEV_CLUSTER").ok().as_deref(), cfg!(debug_assertions))
+}
+
+fn parse_dev_cluster_flag(env_value: Option<&str>, debug_default: bool) -> bool {
+    match env_value.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"),
+        None => debug_default,
     }
 }
 
@@ -384,6 +403,7 @@ impl ClusterHost {
     pub fn sync_lifecycle(
         &mut self,
         should_be_active: bool,
+        hibernate_immediately: bool,
         parent_stage: &Stage,
         cabin_webview: &OffscreenWebView,
         content: &Content,
@@ -396,7 +416,8 @@ impl ClusterHost {
         let now = Instant::now();
         if !should_be_active {
             if self.running.is_some()
-                && self.last_active.is_none_or(|at| now.saturating_duration_since(at) >= HIBERNATE_AFTER)
+                && (hibernate_immediately
+                    || self.last_active.is_none_or(|at| now.saturating_duration_since(at) >= HIBERNATE_AFTER))
             {
                 self.hibernate(bridge);
             }
@@ -448,9 +469,14 @@ impl ClusterHost {
         stage.add(&webview, true)?;
 
         let dev_window = if self.dev_window_wanted {
-            match DevWindow::open(&stage, &webview, CLUSTER_WIDTH, CLUSTER_HEIGHT) {
+            let options = DevWindowOptions {
+                title: "WestPlay Cluster (Live In-Game Sync) - F12: DevTools | F5: Reload | I: Cycle View",
+                offset: (0, 200),
+                forward_cluster_keys: true,
+            };
+            match DevWindow::open_with(&stage, &webview, CLUSTER_WIDTH, CLUSTER_HEIGHT, options) {
                 Ok(win) => {
-                    log!("cluster: opened live desktop dev window (WESTPLAY_DEV_CLUSTER)");
+                    log!("cluster: opened live desktop dev window (F12: DevTools, F5: Reload, I: Cycle View)");
                     Some(win)
                 }
                 Err(e) => {
@@ -615,18 +641,21 @@ impl ClusterHost {
         }
     }
 
-    /// Drains messages posted by `cluster.html`, returning `true` if `{"type":"ready"}` was received.
-    pub fn take_ready(&self) -> bool {
-        let Some(running) = &self.running else { return false };
-        let mut ready = false;
+    /// Drains messages posted by `cluster.html` (ready handshake and dev-window view cycling).
+    pub fn take_events(&self) -> ClusterPageEvents {
+        let mut events = ClusterPageEvents::default();
+        let Some(running) = &self.running else { return events };
         for msg in running.webview.take_page_messages() {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&msg)
-                && val.get("type").and_then(|t| t.as_str()) == Some("ready")
-            {
-                ready = true;
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&msg) {
+                match val.get("type").and_then(|t| t.as_str()) {
+                    Some("ready") => events.ready = true,
+                    Some("clusterCycle") => events.cycle = true,
+                    Some("clusterCyclePrev") => events.cycle_prev = true,
+                    _ => {}
+                }
             }
         }
-        ready
+        events
     }
 
     /// Samples frames sent in the last second (called once per second from host stats).
@@ -654,11 +683,23 @@ fn cluster_url_from(cabin_url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::cluster_url_from;
+    use super::{cluster_url_from, parse_dev_cluster_flag};
 
     #[test]
     fn derives_cluster_url_from_cabin_url() {
         assert_eq!(cluster_url_from("http://localhost:5173/cabin.html"), "http://localhost:5173/cluster.html");
         assert_eq!(cluster_url_from("https://westplay.cabin/cabin.html"), "https://westplay.cabin/cluster.html");
+    }
+
+    #[test]
+    fn parses_dev_cluster_env_flag_with_debug_fallback() {
+        assert!(parse_dev_cluster_flag(None, true));
+        assert!(!parse_dev_cluster_flag(None, false));
+        assert!(parse_dev_cluster_flag(Some(""), true));
+        assert!(!parse_dev_cluster_flag(Some("0"), true));
+        assert!(!parse_dev_cluster_flag(Some("false"), true));
+        assert!(!parse_dev_cluster_flag(Some("OFF"), true));
+        assert!(parse_dev_cluster_flag(Some("1"), false));
+        assert!(parse_dev_cluster_flag(Some("true"), false));
     }
 }

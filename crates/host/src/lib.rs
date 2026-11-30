@@ -616,7 +616,11 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
         cluster_host.flush(&bridge);
-        if cluster_host.take_ready() {
+        let cluster_events = cluster_host.take_events();
+        if cluster_events.ready {
+            cluster_host.post_json(
+                &serde_json::json!({ "type": "clusterDev", "enabled": cluster_host.dev_window_wanted() }).to_string(),
+            );
             cluster_host.post_json(&game_message(game_running));
             cluster_host.post_json(&truckersmp_message(truckersmp, truckersmp_game));
             cluster_host.post_json(&maps::map_message(map_shown.0.as_deref(), map_shown.1));
@@ -647,6 +651,17 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             {
                 cluster_host.post_json(msg);
             }
+        }
+        if cluster_events.cycle || cluster_events.cycle_prev {
+            let mut settings = config.settings.get();
+            settings.cluster.active_design = if cluster_events.cycle_prev {
+                settings.cluster.prev_design()
+            } else {
+                settings.cluster.next_design()
+            };
+            status.cluster_active_design = settings.cluster.active_design;
+            config.settings.set(settings.clone());
+            (config.on_settings)(&settings);
         }
         // The page told whether the host draws the cursor (it draws its own where the host can't).
         let drawn = pipeline.as_ref().is_some_and(|pipeline| pipeline.capture.draws_cursor());
@@ -982,6 +997,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 cluster_enabled && ((game_running && cluster_supported_now) || cluster_host.dev_window_wanted());
             cluster_host.sync_lifecycle(
                 want_cluster,
+                !cluster_enabled,
                 &stage,
                 &webview,
                 &config.content,
@@ -4476,6 +4492,7 @@ mod tests {
                 "language": null,
                 "performance": "auto",
                 "lite": false,
+                "cluster": settings.cluster,
             })
         );
         settings.screen.truck_strip = crate::settings::TruckStrip::Off;
@@ -4541,6 +4558,7 @@ mod tests {
             language: Some("tr_tr".into()),
             time_zones: true,
             mph: Some(true),
+            display_key_vk: 0,
         };
         let messages = super::player_messages_for(&player);
         assert_eq!(messages.len(), 5);

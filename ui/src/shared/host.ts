@@ -455,6 +455,8 @@ export type HostMessage =
     }
   | ({ type: 'clusterProfile' } & ClusterProfile)
   | ({ type: 'clusterStatus' } & ClusterStatus)
+  | { type: 'clusterDev'; enabled: boolean }
+  | { type: 'devKey'; key: string }
   | { type: 'traffic'; vehicles: TrafficVehicle[] }
   | { type: 'clusterMedia'; data: ClusterMediaSnapshot | null }
   | { type: 'clusterNav'; data: ClusterNavSnapshot | null }
@@ -720,6 +722,8 @@ export type PageMessage =
   | { type: 'clusterSettings'; settings: ClusterSettings }
   /** Manually advance to the next enabled cluster design from the in-cabin Cluster app. */
   | { type: 'clusterCycle' }
+  /** Step backward to the previous enabled cluster design (e.g. from Cluster DevWindow). */
+  | { type: 'clusterCyclePrev' }
   /** Unified media snapshot bridged from cabin UI to cluster.html. */
   | { type: 'clusterMedia'; data: ClusterMediaSnapshot | null }
   /** Active navigation guidance snapshot bridged from cabin UI to cluster.html. */
