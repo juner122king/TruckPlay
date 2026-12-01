@@ -168,7 +168,7 @@ export interface ClusterSettings {
 }
 
 export const DEFAULT_CLUSTER_SETTINGS: ClusterSettings = {
-  enabled: true,
+  enabled: false,
   activeDesign: 'dials',
   enabledDesigns: [...CLUSTER_DESIGNS],
   background: 'glow',

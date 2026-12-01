@@ -157,7 +157,7 @@ pub enum ClusterIndicatorsMode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClusterSettings {
-    #[serde(deserialize_with = "lenient_true")]
+    #[serde(deserialize_with = "lenient")]
     pub enabled: bool,
     #[serde(deserialize_with = "lenient")]
     pub active_design: ClusterDesign,
@@ -198,7 +198,7 @@ const DEFAULT_CLUSTER_ACCENT: &str = "#38BDF8";
 impl Default for ClusterSettings {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             active_design: ClusterDesign::Dials,
             enabled_designs: ClusterDesign::ALL.to_vec(),
             background: ClusterBackground::Glow,
@@ -921,9 +921,9 @@ mod tests {
     }
 
     #[test]
-    fn cluster_settings_default_enabled_and_cycle_cleanly() {
+    fn cluster_settings_default_disabled_and_cycle_cleanly() {
         let defaults = parse("{}").unwrap().cluster;
-        assert!(defaults.enabled);
+        assert!(!defaults.enabled);
         assert_eq!(defaults.active_design, ClusterDesign::Dials);
         assert_eq!(defaults.enabled_designs.len(), 9);
         assert_eq!(defaults.next_design(), ClusterDesign::Bars);
@@ -933,6 +933,7 @@ mod tests {
         )
         .unwrap()
         .cluster;
+        assert!(custom.enabled);
         assert_eq!(custom.accent_color, "#38BDF8");
         assert_eq!(custom.enabled_designs, vec![ClusterDesign::Dials, ClusterDesign::Map, ClusterDesign::Assist]);
         assert_eq!(custom.next_design(), ClusterDesign::Assist);
