@@ -13,6 +13,8 @@ import { TextField } from '../../keyboard/TextField'
 import { useLook } from '../../state/hooks'
 import { useText } from '../../state/text'
 import {
+  clearToast,
+  consumeUnplayed,
   goBack,
   openTab,
   openView,
@@ -72,11 +74,14 @@ export function MusicApp() {
   useSongsEnd()
   useRememberPlayback()
 
-  // A play Apple Music didn't confirm: said.
+  // A play Apple Music didn't confirm: said once, then cleared so returning from another app never replays it.
   const unplayed = useAppleMusic((state) => state.unplayed)
   useEffect(() => {
-    if (unplayed > 0) showToast(text.appleMusic.cantPlay)
+    if (unplayed > 0 && consumeUnplayed()) showToast(text.appleMusic.cantPlay)
   }, [unplayed, text])
+
+  // Clear any transient toast when leaving Music so returning doesn't replay its fade-in animation.
+  useEffect(() => () => clearToast(), [])
 
   // Typing in the search field is being in Search.
   useEffect(() => {

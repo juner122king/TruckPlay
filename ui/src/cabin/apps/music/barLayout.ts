@@ -15,7 +15,7 @@ export const INNER = 14
 export const GAP = 16
 
 /** Apple Music foot dock defaults. */
-export const DOCK_CIRCLE = 72
+export const DOCK_CIRCLE = 68
 export const DOCK_INNER = 12
 export const DOCK_MAX_GROUP = 780
 
@@ -91,6 +91,7 @@ export function dockLayout(sizes: DockSizes, mode: DockMode): DockLayout {
   const bar = Math.max(circle * 3 + DOCK_INNER * 2, sizes.bar)
   const tabsNatural = Math.min(sizes.tabs, Math.max(circle, bar - circle - DOCK_INNER))
   const expandedGroup = tabsNatural + DOCK_INNER + circle
+  const tabsLeft = Math.max(0, (bar - expandedGroup) / 2)
   const dockWidth = Math.min(bar, Math.max(expandedGroup, DOCK_MAX_GROUP))
   const dockLeft = Math.max(0, (bar - dockWidth) / 2)
 
@@ -99,7 +100,7 @@ export function dockLayout(sizes: DockSizes, mode: DockMode): DockLayout {
     return {
       tabs: { left: dockLeft, width: circle },
       search: { left: fieldLeft, width: Math.max(circle, dockWidth - circle - DOCK_INNER) },
-      mini: { left: dockLeft, width: dockWidth },
+      mini: { left: tabsLeft, width: expandedGroup },
       inline: false,
     }
   }
@@ -115,12 +116,11 @@ export function dockLayout(sizes: DockSizes, mode: DockMode): DockLayout {
     }
   }
 
-  // Expanded: tab bar + search circle centred on the bottom row; mini player centred directly above them.
-  const tabsLeft = Math.max(0, (bar - expandedGroup) / 2)
+  // Expanded: tab bar + search circle centred on the bottom row; mini player flush above them.
   return {
     tabs: { left: tabsLeft, width: tabsNatural },
     search: { left: tabsLeft + tabsNatural + DOCK_INNER, width: circle },
-    mini: { left: dockLeft, width: dockWidth },
+    mini: { left: tabsLeft, width: expandedGroup },
     inline: false,
   }
 }

@@ -77,7 +77,7 @@ export function MiniPlayer({ folded, aside, style }: { folded: boolean; aside: b
         <Cover key={track.id} item={trackCover(track)} className="am-mini-cover" />
       ) : (
         <span className="am-mini-cover am-mini-placeholder" aria-hidden>
-          <NoteGlyph size={26} />
+          <NoteGlyph size={22} />
         </span>
       )}
       <span className="am-mini-text">
@@ -99,7 +99,7 @@ export function MiniPlayer({ folded, aside, style }: { folded: boolean; aside: b
           playOrPause()
         }}
       >
-        {playback?.playing ? <PauseGlyph size={32} /> : <PlayGlyph size={32} />}
+        {playback?.playing ? <PauseGlyph size={26} /> : <PlayGlyph size={26} />}
       </button>
       {!folded && (
         <button
@@ -112,7 +112,7 @@ export function MiniPlayer({ folded, aside, style }: { folded: boolean; aside: b
             skip(1)
           }}
         >
-          <NextGlyph size={34} />
+          <NextGlyph size={28} />
         </button>
       )}
       {hasTrack && playback && (

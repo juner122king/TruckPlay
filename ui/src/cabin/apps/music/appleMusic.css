@@ -25,9 +25,9 @@
   /* Unified margin & bar metrics: titles, top buttons, shelves, songs and foot dock share `--am-margin`. */
   --am-margin: 28px;
   --am-top-btn: 58px;
-  --am-bar: 72px;
-  --am-mini-h: 74px;
-  --am-dock-gap: 10px;
+  --am-bar: 68px;
+  --am-mini-h: 58px;
+  --am-dock-gap: 14px;
   --am-dock-space: calc(var(--am-margin) + var(--am-bar) + var(--am-dock-gap) + var(--am-mini-h));
 }
 
@@ -1484,6 +1484,23 @@
   visibility: hidden;
 }
 
+.shell .am-dock .glass {
+  box-shadow:
+    inset 0 1.5px 0 var(--glass-rim),
+    inset 0 -1px 0 rgb(255 255 255 / 0.06),
+    0 1px 2px rgb(0 0 0 / 0.08),
+    0 6px 16px rgb(0 0 0 / 0.11);
+}
+
+.shell.appearance-light .am-dock .glass {
+  box-shadow:
+    inset 0 1.5px 0 var(--glass-rim),
+    inset 0 -1px 0 rgb(255 255 255 / 0.12),
+    0 0 0 0.5px rgb(0 0 0 / 0.05),
+    0 1px 2px rgb(0 0 0 / 0.06),
+    0 6px 16px rgb(0 0 0 / 0.09);
+}
+
 .shell .am-tabs {
   position: relative;
   width: 100%;
@@ -1496,7 +1513,7 @@
   position: absolute;
   top: 0;
   height: var(--am-bar);
-  overflow: hidden;
+  overflow: clip;
   border-radius: calc(var(--am-bar) / 2);
   pointer-events: auto;
 }
@@ -1570,10 +1587,10 @@
   align-items: center;
   justify-content: center;
   gap: 2px;
-  min-width: 92px;
+  min-width: 96px;
   padding-inline: 16px;
   border-radius: 999px;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 650;
   line-height: 1.1;
   color: var(--dock-ink, var(--am-label));
@@ -1654,10 +1671,10 @@
   z-index: 2;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
   height: var(--am-mini-h);
-  padding: 8px 14px 8px 10px;
-  overflow: hidden;
+  padding: 7px 8px 7px 7px;
+  overflow: clip;
   border-radius: 999px;
   color: var(--mini-ink);
   pointer-events: auto;
@@ -1677,7 +1694,7 @@
   bottom: 0;
   height: var(--am-bar);
   gap: 12px;
-  padding: 6px 10px 6px 8px;
+  padding: 8px 12px 8px 8px;
 }
 
 .shell .am-mini.empty {
@@ -1702,14 +1719,14 @@
 
 .shell .am-mini-cover {
   flex: none;
-  width: 56px;
-  height: 56px;
-  border-radius: 14px !important;
+  width: 44px;
+  height: 44px;
+  border-radius: 50% !important;
 }
 
 .shell .am-mini.folded .am-mini-cover {
-  width: 54px;
-  height: 54px;
+  width: 52px;
+  height: 52px;
   border-radius: 50% !important;
 }
 
@@ -1724,13 +1741,14 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  min-width: 0;
+  min-inline-size: 0;
 }
 
 .shell .am-mini-name {
   overflow: hidden;
-  font-size: calc(22px * var(--text-scale, 1));
+  font-size: calc(19px * var(--text-scale, 1));
   font-weight: 650;
+  line-height: 1.18;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -1743,9 +1761,10 @@
 .shell .am-mini-by {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   overflow: hidden;
-  font-size: calc(18px * var(--text-scale, 1));
+  font-size: calc(15px * var(--text-scale, 1));
+  line-height: 1.18;
   color: var(--mini-dim);
   white-space: nowrap;
   transition: color 500ms ease;
@@ -1755,10 +1774,15 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 54px;
-  height: 54px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   color: var(--mini-ink);
+}
+
+.shell .am-mini.folded .am-mini-button {
+  width: 48px;
+  height: 48px;
 }
 
 .shell .am-mini-button:disabled {
@@ -1772,7 +1796,7 @@
 
 .shell .am-mini-time {
   position: absolute;
-  inset: auto 36px 0;
+  inset: auto 29px 0;
   height: 3px;
   border-radius: 2px;
   background-color: var(--mini-dim);
@@ -2369,9 +2393,37 @@
   .shell .am-app {
     --am-margin: 18px;
     --am-top-btn: 50px;
-    --am-bar: 60px;
-    --am-mini-h: 64px;
-    --am-dock-gap: 8px;
+    --am-bar: 58px;
+    --am-mini-h: 50px;
+    --am-dock-gap: 10px;
+  }
+
+  .shell .am-mini {
+    gap: 10px;
+    padding: 6px 8px 6px 6px;
+  }
+
+  .shell .am-mini.folded {
+    padding: 7px 10px 7px 7px;
+  }
+
+  .shell .am-mini-cover {
+    width: 38px;
+    height: 38px;
+  }
+
+  .shell .am-mini.folded .am-mini-cover {
+    width: 44px;
+    height: 44px;
+  }
+
+  .shell .am-mini-button {
+    width: 38px;
+    height: 38px;
+  }
+
+  .shell .am-mini-time {
+    inset: auto 25px 0;
   }
 
   .shell .am-tab-list {

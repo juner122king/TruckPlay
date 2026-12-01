@@ -16,13 +16,14 @@ describe('the shared top bar', () => {
 })
 
 describe('the Music foot dock', () => {
-  it('centres the tab bar and search circle when expanded, with the mini player over them', () => {
+  it('centres the tab bar and search circle when expanded, with the mini player aligned flush above them', () => {
     const { tabs, search, mini, inline } = dockLayout(dockSizes, 'expanded')
     const group = 440 + DOCK_INNER + DOCK_CIRCLE
     expect(inline).toBe(false)
     expect(tabs).toEqual({ left: (1000 - group) / 2, width: 440 })
     expect(search).toEqual({ left: tabs.left + 440 + DOCK_INNER, width: DOCK_CIRCLE })
-    expect(mini).toEqual({ left: (1000 - DOCK_MAX_GROUP) / 2, width: DOCK_MAX_GROUP })
+    expect(mini).toEqual({ left: tabs.left, width: group })
+    expect(mini.left + mini.width).toBe(search.left + search.width)
   })
 
   it('folds tab bar, mini player and search into one row when scrolled', () => {

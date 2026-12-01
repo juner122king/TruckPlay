@@ -398,7 +398,7 @@ export function signIn(): void {
 export function signOut(): void {
   stopExpecting()
   clearSavedPlayback()
-  useAppleMusic.setState({ playback: null, nowPlaying: false, avatar: null })
+  useAppleMusic.setState({ playback: null, nowPlaying: false, avatar: null, unplayed: 0 })
   if (isInHost()) appleMusic({ action: 'signOut' })
   else useAppleMusic.setState({ signedIn: false })
 }
@@ -422,6 +422,7 @@ useAppleMusic.subscribe((state, before) => {
     useAppleMusic.setState({
       playback: null,
       nowPlaying: false,
+      unplayed: 0,
       favorites: {},
       added: {},
       recent: [],
@@ -658,7 +659,7 @@ export function playFrom(
     volume: was?.volume ?? (isInHost() ? null : PREVIEW_VOLUME),
     direction: 1,
   }
-  useAppleMusic.setState({ playback: next })
+  useAppleMusic.setState({ playback: next, unplayed: 0 })
   savePlayback(next)
 }
 
@@ -699,7 +700,7 @@ export function play(item: AppleMusicItem): void {
       volume: was?.volume ?? null,
       direction: 1,
     }
-    useAppleMusic.setState({ playback: next })
+    useAppleMusic.setState({ playback: next, unplayed: 0 })
     savePlayback(next)
     return
   }
@@ -951,10 +952,18 @@ export function receivePlayback(playback: AppleMusicPlayback | null): void {
   }
   useAppleMusic.setState({
     playback: next,
+    ...(playback.playing ? { unplayed: 0 } : {}),
     // What Apple Music says of the song's favourite is the latest (not said: what was known stays).
     favorites: favorite == null ? favorites : { ...favorites, [playback.track.id]: favorite },
   })
   savePlayback(next, now)
+}
+
+/** Consumes a pending unplayed-playback notice once so returning to Music never replays stale errors. */
+export function consumeUnplayed(): boolean {
+  if (useAppleMusic.getState().unplayed <= 0) return false
+  useAppleMusic.setState({ unplayed: 0 })
+  return true
 }
 
 let toastId = 0
@@ -964,6 +973,11 @@ export function showToast(text: string): void {
   clearTimeout(toastTimer)
   useAppleMusic.setState({ toast: { text, id: ++toastId } })
   toastTimer = setTimeout(() => useAppleMusic.setState({ toast: null }), 2600)
+}
+
+export function clearToast(): void {
+  clearTimeout(toastTimer)
+  if (useAppleMusic.getState().toast) useAppleMusic.setState({ toast: null })
 }
 
 /** Whether a song is a favourite: as changed here, else as Apple Music said. */

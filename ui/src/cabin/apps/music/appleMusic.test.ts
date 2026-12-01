@@ -6,6 +6,8 @@ import {
   type AppleMusicItem,
   type AppleMusicTrack,
   clearSavedPlayback,
+  clearToast,
+  consumeUnplayed,
   cycleRepeat,
   jumpTo,
   LAST_PLAYED_KEY,
@@ -16,6 +18,7 @@ import {
   releaseResource,
   savePlayback,
   seek,
+  showToast,
   signOut,
   upNextTracks,
   useAppleMusic,
@@ -306,6 +309,38 @@ describe('Apple Music persistence & Repeat Up Next', () => {
       stopFade('apple music')
       vi.useRealTimers()
     }
+  })
+
+  it('consumes unplayed notices once and clears them when playback succeeds or toast is cleared', () => {
+    useAppleMusic.setState({ unplayed: 1 })
+    expect(consumeUnplayed()).toBe(true)
+    expect(useAppleMusic.getState().unplayed).toBe(0)
+    // Subsequent remounts see 0 and never re-flash the stale error toast.
+    expect(consumeUnplayed()).toBe(false)
+
+    // Confirmed playback also clears any pending unplayed notice.
+    const tracks = [makeTrack(1), makeTrack(2)]
+    useAppleMusic.setState({ unplayed: 2 })
+    receivePlayback({
+      track: tracks[0],
+      context: { id: PLAYLIST.id, name: PLAYLIST.name, kind: 'playlist' },
+      playing: true,
+      loading: false,
+      position: 1,
+      duration: 200,
+      preview: false,
+      shuffle: false,
+      repeat: 'off',
+      volume: 0.8,
+      queueIndex: 0,
+      next: [tracks[1]],
+    })
+    expect(useAppleMusic.getState().unplayed).toBe(0)
+
+    showToast('Apple Music can’t play this right now.')
+    expect(useAppleMusic.getState().toast).not.toBeNull()
+    clearToast()
+    expect(useAppleMusic.getState().toast).toBeNull()
   })
 
   it('formats English album/playlist duration with singular "1 minute" after hours', () => {
