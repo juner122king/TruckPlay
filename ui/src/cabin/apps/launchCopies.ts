@@ -35,8 +35,8 @@ export function isCopied(app: AppId): boolean {
 /** The copies' layout version: a change to how they're made or shown leaves the old ones unread (1: built
  * apart, signed out; 2: saved at any opening, with its content; 4: redesigned CarPlay Radio UI;
  * 5: refactored CarPlay Bilibili UI; 6: refactored CarPlay NetEase Cloud Music UI;
- * 7: restored and refactored CarPlay Liquid Glass Douyin UI). */
-const VERSION = 7
+ * 7: restored and refactored CarPlay Liquid Glass Douyin UI; 8: iOS 27 Apple Music redesign). */
+const VERSION = 8
 
 // The copies of an older layout, gone (they'd only take room).
 try {

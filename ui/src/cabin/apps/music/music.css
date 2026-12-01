@@ -188,7 +188,7 @@
   margin-top: 4px;
 }
 
-/* Bare glyphs (no circles), like CarPlay; a soft disc shows under the cursor and when pressed. */
+/* Bare glyphs (no circles), like CarPlay; a soft disc shows only when pressed, as on a touch screen. */
 .music-button {
   display: grid;
   place-items: center;
@@ -209,10 +209,6 @@
   width: 60px;
   height: 60px;
   color: var(--text-dim);
-}
-
-.shell .music-button:hover {
-  background: color-mix(in srgb, var(--text) 10%, transparent);
 }
 
 .shell .music-button:active,

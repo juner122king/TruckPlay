@@ -1,6 +1,8 @@
-import { type CSSProperties, type ReactNode, useState } from 'react'
+import { type CSSProperties, type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useText } from '../../state/text'
 import {
+  addToLibrary,
   type AppleMusicItem,
   type AppleMusicSection,
   type AppleMusicTrack,
@@ -8,12 +10,15 @@ import {
   openItem,
   openView,
   playFrom,
+  toggleFavorite,
+  useAdded,
   useAppleMusic,
+  useFavorite,
 } from './appleMusic'
-import { ChevronRightGlyph, NoteGlyph, RadioGlyph } from './glyphs'
+import { CheckGlyph, ChevronRightGlyph, MoreGlyph, NoteGlyph, PlusGlyph, RadioGlyph, StarGlyph } from './glyphs'
 import { type Covered, trackCover } from './look'
 
-/** The pieces the Music app's pages share: covers, cards and their shelves, song rows. */
+/** The pieces the Music app's pages share: covers, cards and their shelves, Top Picks, Radio tiles, song rows. */
 
 /**
  * A cover: Apple Music's picture, or (the preview's, which has none) one drawn in the cover's colour: a note
@@ -86,8 +91,54 @@ export function Tile({ item }: { item: AppleMusicItem }) {
   )
 }
 
-/** A big card (New's and Radio's first): its label over its name and who it's by, then the editors' wide
- * picture with their note on it. */
+/** Home's Top Picks featured card: tall rounded card with the cover over a colour-tinted footer band. */
+export function TopPickCard({ item }: { item: AppleMusicItem }) {
+  const text = useText()
+  const caption = item.label || text.appleMusic.kinds[item.kind]
+  return (
+    <button
+      type="button"
+      className="am-pick"
+      style={{ '--cover': item.color } as CSSProperties}
+      onClick={() => openItem(item)}
+    >
+      <span className="am-pick-label">{caption}</span>
+      <span className="am-pick-card">
+        <Cover item={item} className="am-pick-cover" />
+        <span className="am-pick-foot">
+          <span className="am-pick-name">
+            {item.name}
+            {item.explicit && <Explicit />}
+          </span>
+          {(item.by || item.note) && <span className="am-pick-by">{item.by || item.note}</span>}
+        </span>
+      </span>
+    </button>
+  )
+}
+
+/** Radio's live station tile: square station artwork with a crisp LIVE badge, its name and tagline under. */
+export function RadioTile({ item }: { item: AppleMusicItem }) {
+  const text = useText()
+  return (
+    <button
+      type="button"
+      className="am-station-tile"
+      style={{ '--cover': item.color } as CSSProperties}
+      onClick={() => openItem(item)}
+    >
+      <span className="am-station-art">
+        <Cover item={item} className="am-station-cover" />
+        {item.live && <span className="am-live-pill">{text.appleMusic.live}</span>}
+      </span>
+      <span className="am-tile-name">{item.name}</span>
+      {(item.by || item.note) && <span className="am-tile-by">{item.by || item.note}</span>}
+    </button>
+  )
+}
+
+/** A big card (New's first): its label over its name and who it's by, then the editors' wide picture with their
+ * note on it. */
 export function HeroCard({ item }: { item: AppleMusicItem }) {
   const text = useText()
   // A picture that doesn't load: the cover on its colour instead.
@@ -127,11 +178,50 @@ export function SectionHead({ title, onAll }: { title: string; onAll?(): void })
 /** How many cards a shelf shows before its See All. */
 const SHELF_MOST = 12
 
-/** A section of a page: big cards, a shelf of covers (what was played lately, bigger), or songs in columns. */
-export function Section({ section, title }: { section: AppleMusicSection; title?: string }) {
+/** A section of a page: Top Picks, Radio live station tiles, big cards, a shelf of covers, or songs in columns. */
+export function Section({
+  section,
+  title,
+  stationsAsTiles = false,
+}: {
+  section: AppleMusicSection
+  title?: string
+  stationsAsTiles?: boolean
+}) {
   const name = title ?? section.title
   const more = section.items.length > SHELF_MOST || section.songs.length > 12
   const onAll = more ? () => openView({ kind: 'section', section: { ...section, title: name } }) : undefined
+
+  if (section.style === 'picks') {
+    return (
+      <section className="am-section">
+        <SectionHead title={name} onAll={onAll} />
+        <div className="am-shelf am-picks">
+          {section.items.slice(0, SHELF_MOST).map((item, i) => (
+            <TopPickCard key={`${item.id}:${i}`} item={item} />
+          ))}
+        </div>
+      </section>
+    )
+  }
+
+  const liveStationSection =
+    stationsAsTiles &&
+    section.items.length > 0 &&
+    section.items.every((item) => item.kind === 'station' && (item.live || section.style === 'hero'))
+  if (liveStationSection) {
+    return (
+      <section className="am-section">
+        <SectionHead title={name} onAll={onAll} />
+        <div className="am-radio-tiles">
+          {section.items.map((item, i) => (
+            <RadioTile key={`${item.id}:${i}`} item={item} />
+          ))}
+        </div>
+      </section>
+    )
+  }
+
   if (section.style === 'hero') {
     return (
       <section className="am-section">
@@ -144,6 +234,7 @@ export function Section({ section, title }: { section: AppleMusicSection; title?
       </section>
     )
   }
+
   if (section.style === 'songs') {
     return (
       <section className="am-section">
@@ -156,6 +247,7 @@ export function Section({ section, title }: { section: AppleMusicSection; title?
       </section>
     )
   }
+
   return (
     <section className="am-section">
       <SectionHead title={name} onAll={onAll} />
@@ -195,8 +287,99 @@ export function Bars({ playing }: { playing: boolean }) {
   )
 }
 
-/** A song in a list: its number on its album (or its cover), its name and artist, its length; the bars
- * while it plays. Pressed, it plays from there. */
+/** A song's ••• menu (Add to Library, Favorite), portalled into `.am-app` so its glass blurs cleanly. */
+function SongMenuButton({ track }: { track: AppleMusicTrack }) {
+  const text = useText()
+  const added = useAdded(track.id)
+  const favorite = useFavorite(track)
+  const [open, setOpen] = useState(false)
+  const [place, setPlace] = useState<{ app: HTMLElement; top?: number; bottom?: number; right: number } | null>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+
+  useLayoutEffect(() => {
+    if (!open || !buttonRef.current) return
+    const app = buttonRef.current.closest<HTMLElement>('.am-app')
+    if (!app) return
+    const outer = app.getBoundingClientRect()
+    const inner = buttonRef.current.getBoundingClientRect()
+    const scale = outer.width / app.offsetWidth || 1
+    const spaceBelow = (outer.bottom - inner.bottom) / scale
+    const right = Math.max(12, (outer.right - inner.right) / scale)
+    if (spaceBelow < 180) {
+      setPlace({ app, bottom: (outer.bottom - inner.top) / scale + 8, right })
+    } else {
+      setPlace({ app, top: (inner.bottom - outer.top) / scale + 8, right })
+    }
+  }, [open])
+
+  const words = text.appleMusic
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="am-song-more"
+        aria-label={words.more}
+        aria-expanded={open}
+        onClick={(event) => {
+          event.stopPropagation()
+          setOpen((was) => !was)
+        }}
+      >
+        <MoreGlyph size={26} />
+      </button>
+      {open &&
+        place &&
+        createPortal(
+          <>
+            <div className="am-menu-veil" onClick={() => setOpen(false)} />
+            <div
+              className={`am-popover am-song-popover glass${place.bottom !== undefined ? ' up' : ''}`}
+              role="menu"
+              style={{
+                ...(place.top !== undefined ? { top: place.top } : {}),
+                ...(place.bottom !== undefined ? { bottom: place.bottom } : {}),
+                right: place.right,
+              }}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="am-menu-item"
+                disabled={added}
+                onClick={() => {
+                  setOpen(false)
+                  addToLibrary(track.id, { added: words.added })
+                }}
+              >
+                <span className="am-menu-glyph">{added ? <CheckGlyph size={26} /> : <PlusGlyph size={26} />}</span>
+                <span>{words.addToLibrary}</span>
+              </button>
+              <hr />
+              <button
+                type="button"
+                role="menuitem"
+                className="am-menu-item"
+                onClick={() => {
+                  setOpen(false)
+                  toggleFavorite(track, favorite, { on: words.favorited, off: words.unfavorited })
+                }}
+              >
+                <span className="am-menu-glyph">
+                  <StarGlyph size={26} on={favorite} />
+                </span>
+                <span>{words.favorite}</span>
+              </button>
+            </div>
+          </>,
+          place.app,
+        )}
+    </>
+  )
+}
+
+/** A song in a list: its number on its album (or its cover), its name and artist, optional aside, and its
+ * ••• menu (Add to Library, Favorite); the bars while it plays. Pressed, it plays from there. */
 export function SongRow({
   track,
   onPlay,
@@ -204,6 +387,7 @@ export function SongRow({
   number = null,
   contextId = null,
   end,
+  menu = true,
 }: {
   track: AppleMusicTrack
   onPlay(): void
@@ -211,27 +395,31 @@ export function SongRow({
   number?: number | null
   contextId?: string | null
   end?: ReactNode
+  menu?: boolean
 }) {
   const state = usePlayingSong(track, contextId)
   return (
-    <button type="button" className={state ? 'am-song am-current' : 'am-song'} onClick={onPlay}>
-      {cover ? (
-        <span className="am-song-cover">
-          <Cover item={trackCover(track)} />
-          {state && <Bars playing={state === 'playing'} />}
+    <div className={state ? 'am-song am-current' : 'am-song'}>
+      <button type="button" className="am-song-main" onClick={onPlay}>
+        {cover ? (
+          <span className="am-song-cover">
+            <Cover item={trackCover(track)} />
+            {state && <Bars playing={state === 'playing'} />}
+          </span>
+        ) : (
+          <span className="am-song-number">{state ? <Bars playing={state === 'playing'} /> : number}</span>
+        )}
+        <span className="am-song-text">
+          <span className="am-song-name">
+            {track.name}
+            {track.explicit && <Explicit />}
+          </span>
+          {(cover || !number) && <span className="am-song-by">{track.artist}</span>}
         </span>
-      ) : (
-        <span className="am-song-number">{state ? <Bars playing={state === 'playing'} /> : number}</span>
-      )}
-      <span className="am-song-text">
-        <span className="am-song-name">
-          {track.name}
-          {track.explicit && <Explicit />}
-        </span>
-        {(cover || !number) && <span className="am-song-by">{track.artist}</span>}
-      </span>
-      {end}
-    </button>
+        {end}
+      </button>
+      {menu && <SongMenuButton track={track} />}
+    </div>
   )
 }
 

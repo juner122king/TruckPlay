@@ -32,6 +32,9 @@ export interface MusicPlayer {
   sendVolume(share: number): void
   /** Sets the volume it plays at (0 to 1) as the player's choice, as its own slider does: a keybind. */
   setVolume(share: number): void
+  /** True when the player's own on-screen volume slider is currently visible, so keybind volume changes don't
+   * need to pop a redundant Volume HUD over it. */
+  volumeShown?(): boolean
   /** Its own Next (1) or Back (-1), as its buttons do. Returns `false` when no skip could be performed. */
   skip(direction: 1 | -1): boolean | void
   /** Called whenever the app's music changes: `started` when it just began playing here. */

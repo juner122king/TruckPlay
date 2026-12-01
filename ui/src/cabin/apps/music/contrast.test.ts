@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { DARK, goesLight, LIGHT, lightness, luminance, wordsOver } from './contrast'
+import {
+  coverLookFromColor,
+  coverLookFromRgb,
+  DARK,
+  goesLight,
+  LIGHT,
+  lightness,
+  luminance,
+  SCROLL_THROTTLE_MS,
+  wordsOver,
+  wordsOverColor,
+} from './contrast'
 
 describe('the glass bar over light things', () => {
   it('reads colours', () => {
@@ -44,5 +55,35 @@ describe('wordsOver', () => {
     expect(wordsOver([40, 30, 60], 'dark', veiled)).toBe('dark')
     expect(wordsOver([128, 128, 128], 'dark', veiled)).toBe('dark')
     expect(wordsOver([30, 30, 30], 'light', whitened)).toBe('light')
+  })
+})
+
+describe('wordsOverColor', () => {
+  it('picks white text on dark cover colours and dark text on light cover colours', () => {
+    expect(wordsOverColor('#1f4e8c', 'dark')).toBe('dark')
+    expect(wordsOverColor('#1f4e8c', 'light')).toBe('dark')
+    expect(wordsOverColor('#f2ece1', 'dark')).toBe('light')
+    expect(wordsOverColor('#e8c84a', 'dark')).toBe('light')
+  })
+
+  it('falls back to the appearance when the colour cannot be parsed', () => {
+    expect(wordsOverColor('invalid', 'dark')).toBe('dark')
+    expect(wordsOverColor('invalid', 'light')).toBe('light')
+  })
+})
+
+describe('coverLook (Now Playing independent of cab appearance)', () => {
+  it('treats dark covers as dark (white ink) and light covers as light (dark ink)', () => {
+    expect(coverLookFromRgb([18, 22, 34])).toBe('dark')
+    expect(coverLookFromRgb([120, 24, 30])).toBe('dark')
+    expect(coverLookFromRgb([245, 240, 232])).toBe('light')
+    expect(coverLookFromRgb([210, 225, 240])).toBe('light')
+    expect(coverLookFromColor('#1f4e8c')).toBe('dark')
+    expect(coverLookFromColor('#f4ede1')).toBe('light')
+    expect(coverLookFromColor('invalid')).toBe('dark')
+  })
+
+  it('throttles scroll backdrop sampling to at most 10 times per second', () => {
+    expect(SCROLL_THROTTLE_MS).toBe(100)
   })
 })

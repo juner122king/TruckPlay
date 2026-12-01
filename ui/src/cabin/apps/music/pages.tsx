@@ -10,6 +10,7 @@ import {
   type AppleMusicTrack,
   clearRecent,
   type LibraryLook,
+  noteViewColor,
   openArtist,
   openItem,
   openView,
@@ -82,8 +83,8 @@ function Answered<T>({
   return <>{children(asked.answer)}</>
 }
 
-/** Sections, the first of Home (what was played lately) named here. */
-function Sections({ sections }: { sections: AppleMusicSection[] }) {
+/** Sections, Home's Recently Played named here; Radio renders live stations as tiles. */
+function Sections({ sections, stationsAsTiles = false }: { sections: AppleMusicSection[]; stationsAsTiles?: boolean }) {
   const text = useText()
   return (
     <>
@@ -92,6 +93,7 @@ function Sections({ sections }: { sections: AppleMusicSection[] }) {
           key={`${section.title}:${i}`}
           section={section}
           title={section.style === 'recent' ? text.appleMusic.recentlyPlayed : undefined}
+          stationsAsTiles={stationsAsTiles}
         />
       ))}
     </>
@@ -174,7 +176,7 @@ export function Radio() {
     <Answered asked={asked} title={text.appleMusic.tabs.radio}>
       {(page) => (
         <Scroll title={text.appleMusic.tabs.radio}>
-          <Sections sections={dedupe(page.sections)} />
+          <Sections sections={dedupe(page.sections)} stationsAsTiles />
         </Scroll>
       )}
     </Answered>
@@ -447,7 +449,8 @@ export function Page({ view, shown }: { view: View; shown: boolean }) {
   }
 }
 
-/** An album's or playlist's page: the cover beside its name, who it's by, Play and Shuffle; its songs under. */
+/** An album's or playlist's page: opens on its cover's own colour, with a white Play, a round Shuffle,
+ * Add to Library, and a ••• menu on each song. */
 function CollectionPage({ item }: { item: AppleMusicItem }) {
   const text = useText()
   const asked = useAsked({ ask: 'collection', id: item.id })
@@ -457,8 +460,11 @@ function CollectionPage({ item }: { item: AppleMusicItem }) {
   const album = shown.kind === 'album'
   const length = tracks.reduce((sum, track) => sum + track.duration, 0)
   const words = text.appleMusic
+  useEffect(() => {
+    if (page?.item.color) noteViewColor(item.id, page.item.color)
+  }, [item.id, page?.item.color])
   return (
-    <div className="am-scroll" style={{ '--cover': shown.color } as CSSProperties}>
+    <div className="am-scroll am-collection" style={{ '--cover': shown.color } as CSSProperties}>
       <header className="am-collection-head">
         <Cover item={shown} className="am-collection-cover" />
         <div className="am-collection-text">
@@ -483,7 +489,7 @@ function CollectionPage({ item }: { item: AppleMusicItem }) {
           <div className="am-actions">
             <button
               type="button"
-              className="am-pill key"
+              className="am-play-white"
               disabled={tracks.length === 0}
               onClick={() => playFrom(shown, tracks, null, false)}
             >
@@ -492,14 +498,14 @@ function CollectionPage({ item }: { item: AppleMusicItem }) {
             </button>
             <button
               type="button"
-              className="am-pill key"
+              className="am-round am-collection-btn"
+              aria-label={words.shuffle}
               disabled={tracks.length === 0}
               onClick={() => playFrom(shown, tracks, null, true)}
             >
-              <ShuffleGlyph size={26} />
-              {words.shuffle}
+              <ShuffleGlyph size={28} />
             </button>
-            <AddButton id={shown.id} />
+            <AddButton id={shown.id} className="am-collection-btn" />
           </div>
           {page?.description && <p className="am-collection-note">{plain(page.description)}</p>}
         </div>
@@ -543,13 +549,13 @@ function plain(html: string): string {
 }
 
 /** Add to Library (+), a check once added. */
-function AddButton({ id }: { id: string }) {
+function AddButton({ id, className = '' }: { id: string; className?: string }) {
   const text = useText()
   const added = useAdded(id)
   return (
     <button
       type="button"
-      className="am-round"
+      className={`am-round${className ? ` ${className}` : ''}`}
       aria-label={text.appleMusic.addToLibrary}
       disabled={added}
       onClick={() => addToLibrary(id, { added: text.appleMusic.added })}
@@ -559,18 +565,27 @@ function AddButton({ id }: { id: string }) {
   )
 }
 
-/** An artist's page: their picture across the top, their name on it and Play; their top songs, then their
- * albums and more. */
+/** An artist's page: full-bleed picture across the top, their name and white Play on it; their top songs,
+ * then their albums and more, colouring the whole screen behind it. */
 function ArtistPage({ item }: { item: AppleMusicItem }) {
   const text = useText()
   const asked = useAsked({ ask: 'artist', id: item.id })
   const page = asked.answer
   const shown = page?.item ?? item
   const picture = shown.wide ?? shown.image
+  useEffect(() => {
+    if (page?.item.color) noteViewColor(item.id, page.item.color)
+  }, [item.id, page?.item.color])
   return (
     <div className="am-scroll am-artist" style={{ '--cover': shown.color } as CSSProperties}>
       <header className="am-artist-head">
-        {picture && <img src={picture} alt="" draggable={false} />}
+        {picture ? (
+          <img src={picture} alt="" draggable={false} />
+        ) : (
+          <div className="am-artist-drawn" aria-hidden>
+            <span>{shown.name.slice(0, 1)}</span>
+          </div>
+        )}
         <div className="am-artist-name">
           <button
             type="button"
@@ -579,7 +594,7 @@ function ArtistPage({ item }: { item: AppleMusicItem }) {
             disabled={!page || page.top.length === 0}
             onClick={() => page && playFrom(shown, page.top, null, false)}
           >
-            <PlayGlyph size={34} />
+            <PlayGlyph size={32} />
           </button>
           <h1>{shown.name}</h1>
         </div>
@@ -873,7 +888,7 @@ function MenuItem({
   )
 }
 
-/** The Library's songs: Play and Shuffle over them, as Apple's list has. */
+/** The Library's songs: Play and round Shuffle over them. */
 function SongList({ songs }: { songs: AppleMusicTrack[] }) {
   const text = useText()
   return (
@@ -883,9 +898,13 @@ function SongList({ songs }: { songs: AppleMusicTrack[] }) {
           <PlayGlyph size={26} />
           {text.appleMusic.play}
         </button>
-        <button type="button" className="am-pill key" onClick={() => playFrom(null, songs, null, true)}>
-          <ShuffleGlyph size={26} />
-          {text.appleMusic.shuffle}
+        <button
+          type="button"
+          className="am-round"
+          aria-label={text.appleMusic.shuffle}
+          onClick={() => playFrom(null, songs, null, true)}
+        >
+          <ShuffleGlyph size={28} />
         </button>
       </div>
       <div className="am-songs">

@@ -1,6 +1,16 @@
-import { type CSSProperties, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+  type UIEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { useKeyboard } from '../../keyboard/store'
 import { TextField } from '../../keyboard/TextField'
+import { useLook } from '../../state/hooks'
 import { useText } from '../../state/text'
 import {
   goBack,
@@ -13,9 +23,12 @@ import {
   TABS,
   useAccount,
   useAppleMusic,
+  useRememberPlayback,
   useSongsEnd,
   useWebPlayer,
 } from './appleMusic'
+import { dockLayout, type DockMode, type DockSizes } from './barLayout'
+import { useBackdropLight, wordsClass, wordsOverColor } from './contrast'
 import {
   BackGlyph,
   CloseGlyph,
@@ -26,7 +39,6 @@ import {
   RadioGlyph,
   SearchGlyph,
 } from './glyphs'
-import { type BarSizes, barLayout, framed } from './barLayout'
 import { MiniPlayer, NowPlaying } from './NowPlaying'
 import { Home, Library, New, Page, Radio, Search, Typing } from './pages'
 import './music.css'
@@ -35,33 +47,64 @@ import './appleMusic.css'
 const FIELD = 'apple-music-search'
 
 /**
- * Music: Apple Music, WestPlay's own app in the look of Apple's own on iPadOS 26, sized for the cab. On top,
- * the floating glass tab bar (Home, New, Radio, Library: each glyph over its word, as iOS 26's), Search its own glass circle beside it that opens
- * into the search field; each tab keeps its pages where they were left (Back, on the left, goes back through
- * them). Signed out, Sign In on the right. At the foot the glass mini player; pressed, Now Playing (CarPlay's
- * own) rises over all.
+ * Music: Apple Music in iOS 27's monochrome black-and-white look (Apple's blue only on the chosen tab), sized
+ * for the cab. Its window has rounded corners like every other app's, with titles and buttons aligned on one
+ * margin. At the top: Back (on pushed pages) and Sign In / Account. At the foot: the mini player and the
+ * floating glass tab bar + Search, folding into one row as you scroll. Albums, playlists and artists colour
+ * the whole screen behind the app so the sidebar's glass takes on their colour.
  */
 export function MusicApp() {
   const text = useText()
+  const { appearance } = useLook()
   const tab = useAppleMusic((state) => state.tab)
   const views = useAppleMusic((state) => state.views)
+  const viewColors = useAppleMusic((state) => state.viewColors)
   const account = useAccount()
   const signingIn = useAppleMusic((state) => state.signingIn)
   const [query, setQuery] = useState('')
   // The tab Search was opened from: closing Search goes back to it.
   const [before, setBefore] = useState<Tab>('home')
-  const typing = useKeyboard((state) => state.field?.id === FIELD)
+  const [folded, setFolded] = useState(false)
+  const keyboardField = useKeyboard((state) => state.field?.id ?? null)
+  const typing = keyboardField === FIELD
+  const typingOther = keyboardField !== null && !typing
   useWebPlayer()
   useSongsEnd()
+  useRememberPlayback()
+
   // A play Apple Music didn't confirm: said.
   const unplayed = useAppleMusic((state) => state.unplayed)
   useEffect(() => {
     if (unplayed > 0) showToast(text.appleMusic.cantPlay)
   }, [unplayed, text])
-  // Typing in the field is being in Search.
+
+  // Typing in the search field is being in Search.
   useEffect(() => {
     if (typing) useAppleMusic.setState({ tab: 'search' })
   }, [typing])
+
+  // Reset the folded dock when switching tabs or navigating between pages.
+  const pages = views[tab]
+  const topView = !typing && pages.length > 0 ? pages[pages.length - 1] : null
+  const topKey = `${tab}:${topView?.id ?? 'root'}`
+  useEffect(() => {
+    setFolded(false)
+  }, [topKey])
+
+  // Track each scroller's last position to fold the foot dock on downward scroll and unfold on upward scroll.
+  const scrollPositions = useRef(new WeakMap<HTMLElement, number>())
+  const onBodyScroll = (event: UIEvent<HTMLDivElement>) => {
+    const target = event.target
+    if (!(target instanceof HTMLElement) || !target.classList.contains('am-scroll')) return
+    if (target.closest('.am-layer.away')) return
+    const top = target.scrollTop
+    const prev = scrollPositions.current.get(target) ?? top
+    scrollPositions.current.set(target, top)
+    const delta = top - prev
+    if (top <= 20) setFolded(false)
+    else if (delta > 8 && top > 44) setFolded(true)
+    else if (delta < -12) setFolded(false)
+  }
 
   // The keyboard put away by the player while results show (its own hide key): those results stay, as a page
   // (as Search pressed); put away by the app (a result picked, Search pressed, a tab), nothing more.
@@ -105,83 +148,48 @@ export function MusicApp() {
     setQuery('')
     openTab(before)
   }
+
   const searching = tab === 'search'
-  const barRef = useRef<HTMLDivElement>(null)
-  const startRef = useRef<HTMLDivElement>(null)
-  const endRef = useRef<HTMLDivElement>(null)
+  const mode: DockMode = searching ? 'searching' : folded ? 'folded' : 'expanded'
+  const dockRef = useRef<HTMLDivElement>(null)
   const tabsRef = useRef<HTMLDivElement>(null)
-  const bar = useBar({ bar: barRef, start: startRef, end: endRef, tabs: tabsRef }, searching)
-  const pages = views[tab]
+  const tabBarRef = useRef<HTMLDivElement>(null)
+  const searchBarRef = useRef<HTMLDivElement>(null)
+  const nowPlayingOpen = useAppleMusic((state) => state.nowPlaying)
+  const dockVisible = !nowPlayingOpen && !typingOther && !typing
+  const tabsLight = useBackdropLight(tabBarRef, dockVisible, appearance === 'light')
+  const searchLight = useBackdropLight(searchBarRef, dockVisible && !searching, appearance === 'light')
+  const dock = useDock({ dock: dockRef, tabs: tabsRef }, mode)
   const words = text.appleMusic
-  // Signed out, Home and the Library are Apple's asks to sign in; the tabs stay as Apple's.
   const tabs = TABS.filter((each) => each !== 'search')
+
+  // Full-screen colour backdrop behind the whole window & sidebar on album, playlist and artist pages.
+  const coloredItem = topView && (topView.kind === 'collection' || topView.kind === 'artist') ? topView.item : null
+  const backdropColor = coloredItem ? (viewColors[coloredItem.id] ?? coloredItem.color) : null
+  const backdropLook = backdropColor ? wordsOverColor(backdropColor, appearance) : null
+  const activeTab: Tab = tab === 'search' ? before : tab
 
   return (
     <>
-      <section className="app-panel am-app" aria-label={text.apps.music}>
-        <div ref={barRef} className={bar.ready ? 'am-bar ready' : 'am-bar'}>
-          <div ref={startRef} className="am-bar-side">
+      <div
+        className={`am-backdrop${backdropColor && backdropLook ? ` shown ${wordsClass(backdropLook)}` : ''}`}
+        style={backdropColor ? ({ '--cover': backdropColor } as CSSProperties) : undefined}
+        aria-hidden
+      />
+      <section
+        className={`app-panel am-app${backdropColor && backdropLook ? ` colored ${wordsClass(backdropLook)}` : ''}`}
+        aria-label={text.apps.music}
+      >
+        <div className="am-top-bar">
+          <div className="am-top-side">
             {pages.length > 0 && !typing && (
               <button type="button" className="am-round glass" aria-label={words.back} onClick={goBack}>
-                <BackGlyph size={34} />
+                <BackGlyph size={32} />
               </button>
             )}
           </div>
-          {/* Searching, the tabs fold into a close button and the field takes their room (iOS 26's). */}
-          <nav className={searching ? 'am-tabs searching' : 'am-tabs'}>
-            <div className="am-tab-bar glass" style={bar.tabs}>
-              <div ref={tabsRef} className="am-tab-list" aria-hidden={searching}>
-                {tabs.map((each) => (
-                  <button
-                    key={each}
-                    type="button"
-                    className={each === tab && !typing ? 'am-tab on' : 'am-tab'}
-                    aria-pressed={each === tab}
-                    tabIndex={searching ? -1 : undefined}
-                    onClick={() => go(each)}
-                  >
-                    <TabGlyph tab={each} on={each === tab && !typing} />
-                    <span>{words.tabs[each]}</span>
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                className="am-close-search"
-                aria-label={words.close}
-                aria-hidden={!searching}
-                tabIndex={searching ? undefined : -1}
-                onClick={closeSearch}
-              >
-                <CloseGlyph size={30} />
-              </button>
-            </div>
-            <div className={searching ? 'am-search glass open' : 'am-search glass'} style={bar.search}>
-              {searching ? (
-                <TextField
-                  id={FIELD}
-                  value={query}
-                  onChange={setQuery}
-                  onSubmit={() => search(query)}
-                  returnKind="search"
-                  hint={words.searchHint}
-                  label={words.tabs.search}
-                  icon={<SearchGlyph size={30} />}
-                />
-              ) : (
-                <button
-                  type="button"
-                  className="am-search-button"
-                  aria-label={words.tabs.search}
-                  onClick={() => go('search')}
-                >
-                  <SearchGlyph size={32} />
-                </button>
-              )}
-            </div>
-          </nav>
-          <div ref={endRef} className="am-bar-side end">
-            {account === 'out' && (
+          <div className="am-top-side end">
+            {account === 'out' && !typing && (
               <button type="button" className="am-sign-in glass" onClick={signIn} disabled={signingIn}>
                 {words.signIn}
               </button>
@@ -189,9 +197,10 @@ export function MusicApp() {
             {account === 'in' && !typing && <Account />}
           </div>
         </div>
+
         {/* Layers, each kept as it is under the one over it (a tab left, or a page gone back from, is found
             as it was, its scroll and all): each tab's own page, the pages over it, then what's typed. */}
-        <div className="am-body">
+        <div className="am-body" onScrollCapture={onBodyScroll}>
           {TABS.map((each) => (
             <TabLayers key={each} tab={each} shown={each === tab && !typing} />
           ))}
@@ -201,9 +210,83 @@ export function MusicApp() {
             </Layer>
           )}
         </div>
+
         {signingIn && <p className="am-signing-in glass">{words.finishOnPc}</p>}
-        {/* What floats at the foot steps aside for the keyboard. */}
-        <MiniPlayer aside={typing} />
+
+        {/* Foot dock: the mini player over the tab bar + Search, folding smoothly into one row as you scroll. */}
+        <div
+          ref={dockRef}
+          className={`am-dock${dock.ready ? ' ready' : ''} mode-${mode}${typing ? ' typing' : ''}${typingOther ? ' aside' : ''}`}
+        >
+          <MiniPlayer folded={mode === 'folded'} aside={searching || typingOther} style={dock.mini} />
+          <nav className={`am-tabs mode-${mode}`} aria-label={text.apps.music}>
+            <div ref={tabBarRef} className={`am-tab-bar glass ${tabsLight ? 'on-light' : 'on-dark'}`} style={dock.tabs}>
+              <div ref={tabsRef} className="am-tab-list" aria-hidden={mode !== 'expanded'}>
+                {tabs.map((each) => (
+                  <button
+                    key={each}
+                    type="button"
+                    className={each === tab && !typing ? 'am-tab on' : 'am-tab'}
+                    aria-pressed={each === tab}
+                    tabIndex={mode !== 'expanded' ? -1 : undefined}
+                    onClick={() => go(each)}
+                  >
+                    <TabGlyph tab={each} on={each === tab && !typing} />
+                    <span>{words.tabs[each]}</span>
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="am-tab-folded"
+                aria-label={words.tabs[activeTab]}
+                aria-hidden={mode !== 'folded'}
+                tabIndex={mode === 'folded' ? undefined : -1}
+                onClick={() => setFolded(false)}
+              >
+                <TabGlyph tab={activeTab} on />
+              </button>
+              <button
+                type="button"
+                className="am-close-search"
+                aria-label={words.close}
+                aria-hidden={mode !== 'searching'}
+                tabIndex={mode === 'searching' ? undefined : -1}
+                onClick={closeSearch}
+              >
+                <CloseGlyph size={28} />
+              </button>
+            </div>
+            <div
+              ref={searchBarRef}
+              className={searching ? 'am-search glass open' : `am-search glass ${searchLight ? 'on-light' : 'on-dark'}`}
+              style={dock.search}
+            >
+              {searching ? (
+                <TextField
+                  id={FIELD}
+                  value={query}
+                  onChange={setQuery}
+                  onSubmit={() => search(query)}
+                  returnKind="search"
+                  hint={words.searchHint}
+                  label={words.tabs.search}
+                  icon={<SearchGlyph size={28} />}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className="am-search-button"
+                  aria-label={words.tabs.search}
+                  onClick={() => go('search')}
+                >
+                  <SearchGlyph size={30} />
+                </button>
+              )}
+            </div>
+          </nav>
+        </div>
+
         {!typing && <Toast />}
         <SignInPrompt />
       </section>
@@ -213,55 +296,41 @@ export function MusicApp() {
 }
 
 /**
- * The bar's tab bar and search field, placed by measure (barLayout.ts): the bar's width, its sides' things
- * and the tabs' own, measured as they change. Placed only once measured (`ready`); from then on, a change of
- * place is a smooth move (appleMusic.css).
+ * The foot dock's tab bar, mini player and search field, placed by measure (`barLayout.ts`): each piece is
+ * laid out at its larger box, then slid and clipped between expanded, folded (one row), and searching.
  */
-function useBar(parts: Record<'bar' | 'start' | 'end' | 'tabs', RefObject<HTMLDivElement | null>>, searching: boolean) {
-  const [sizes, setSizes] = useState<BarSizes | null>(null)
+function useDock(parts: Record<'dock' | 'tabs', RefObject<HTMLDivElement | null>>, mode: DockMode) {
+  const [sizes, setSizes] = useState<DockSizes | null>(null)
   const [ready, setReady] = useState(false)
   useLayoutEffect(() => {
-    const { bar, start, end, tabs } = parts
-    if (!bar.current || !start.current || !end.current || !tabs.current) return
-    const measure = () =>
+    const { dock, tabs } = parts
+    if (!dock.current || !tabs.current) return
+    const measure = () => {
+      const rowHeight = dock.current?.querySelector<HTMLElement>('.am-tabs')?.offsetHeight || undefined
       setSizes({
-        bar: bar.current?.clientWidth ?? 0,
-        start: start.current?.offsetWidth ?? 0,
-        end: end.current?.offsetWidth ?? 0,
+        bar: dock.current?.clientWidth ?? 0,
         tabs: tabs.current?.offsetWidth ?? 0,
-        // The bar's height: the circles' size (smaller on a short screen's, appleMusic.css).
-        circle: bar.current?.offsetHeight || undefined,
+        circle: rowHeight,
       })
+    }
     measure()
     const observer = new ResizeObserver(measure)
-    for (const part of [bar.current, start.current, end.current, tabs.current]) observer.observe(part)
-    // Moves only once placed: never from nowhere to the first place.
+    observer.observe(dock.current)
+    observer.observe(tabs.current)
     const timer = setTimeout(() => setReady(true), 80)
     return () => {
       observer.disconnect()
       clearTimeout(timer)
     }
-    // The parts are the component's own refs, the same throughout.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  if (!sizes) return { ready, tabs: undefined, search: undefined }
-  // The tab bar laid out whole, the field laid out open; each slid and cut to how it shows now.
-  const closed = barLayout(sizes, false)
-  const open = barLayout(sizes, true)
-  const now = searching ? open : closed
+  if (!sizes) return { ready, tabs: undefined, search: undefined, mini: undefined }
+  const now = dockLayout(sizes, mode)
   return {
     ready,
-    tabs: style(framed(closed.tabs, now.tabs)),
-    search: style(framed(open.search, now.search)),
-  }
-}
-
-function style(frame: ReturnType<typeof framed>): CSSProperties {
-  return {
-    left: frame.left,
-    width: frame.width,
-    transform: `translateX(${frame.shift}px)`,
-    clipPath: `inset(0 ${frame.cut}px 0 0 round calc(var(--am-bar) / 2))`,
+    tabs: { left: now.tabs.left, width: now.tabs.width } as CSSProperties,
+    search: { left: now.search.left, width: now.search.width } as CSSProperties,
+    mini: { left: now.mini.left, width: now.mini.width } as CSSProperties,
   }
 }
 
@@ -269,15 +338,15 @@ function style(frame: ReturnType<typeof framed>): CSSProperties {
 function TabGlyph({ tab, on }: { tab: Tab; on: boolean }) {
   switch (tab) {
     case 'home':
-      return <HomeGlyph size={30} on={on} />
+      return <HomeGlyph size={28} on={on} />
     case 'new':
-      return <NewGlyph size={30} on={on} />
+      return <NewGlyph size={28} on={on} />
     case 'radio':
-      return <RadioGlyph size={30} />
+      return <RadioGlyph size={28} />
     case 'library':
-      return <LibraryGlyph size={30} />
+      return <LibraryGlyph size={28} />
     case 'search':
-      return <SearchGlyph size={30} />
+      return <SearchGlyph size={28} />
   }
 }
 
@@ -317,9 +386,13 @@ function TabPage({ tab, shown }: { tab: Tab; shown: boolean }) {
  * tab chosen again) only fades up, where it was. */
 function Layer({ shown, opened, children }: { shown: boolean; opened: boolean; children: ReactNode }) {
   const [fresh, setFresh] = useState(opened)
-  const className = !shown ? 'am-layer away' : fresh ? 'am-layer fresh' : 'am-layer'
+  const className = `am-layer${opened ? ' pushed' : ''}${!shown ? ' away' : fresh ? ' fresh' : ''}`
   return (
-    <div className={className} onAnimationEnd={(event) => event.target === event.currentTarget && setFresh(false)}>
+    <div
+      className={className}
+      aria-hidden={!shown}
+      onAnimationEnd={(event) => event.target === event.currentTarget && setFresh(false)}
+    >
       {children}
     </div>
   )
@@ -339,10 +412,10 @@ function Account() {
         aria-expanded={menu}
         onClick={() => setMenu(!menu)}
       >
-        {avatar ? <img src={avatar} alt="" draggable={false} /> : <PersonGlyph size={34} />}
+        {avatar ? <img src={avatar} alt="" draggable={false} /> : <PersonGlyph size={32} />}
       </button>
       {menu && (
-        <div className="am-menu" role="menu">
+        <div className="am-menu glass" role="menu">
           <button
             type="button"
             role="menuitem"
@@ -359,7 +432,7 @@ function Account() {
   )
 }
 
-/** "Added to Library": a moment over the mini player. */
+/** "Added to Library": a moment over the foot dock. */
 function Toast() {
   const toast = useAppleMusic((state) => state.toast)
   return toast ? (

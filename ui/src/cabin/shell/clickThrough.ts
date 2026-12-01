@@ -21,11 +21,28 @@ export function routeClicksDuringTransitions(): () => void {
   return () => window.removeEventListener('click', onClick, true)
 }
 
-/** The enabled button at a point of the page, by layout: the sidebar's first, otherwise the last in order. */
+/** Whether `button` is actually visible and interactive (never one hidden on a page kept behind the current view). */
+function isVisibleButton(button: HTMLButtonElement): boolean {
+  if (button.disabled) return false
+  if (button.closest('[aria-hidden="true"], [inert]')) return false
+  const style = getComputedStyle(button)
+  if (
+    style.display === 'none' ||
+    style.visibility !== 'visible' ||
+    style.pointerEvents === 'none' ||
+    parseFloat(style.opacity) === 0
+  ) {
+    return false
+  }
+  return true
+}
+
+/** The enabled, visible button at a point of the page, by layout: the sidebar's first, otherwise the last in order. */
 export function buttonAt(x: number, y: number): HTMLButtonElement | null {
   const contains = (button: HTMLButtonElement) => {
+    if (!isVisibleButton(button)) return false
     const rect = button.getBoundingClientRect()
-    return !button.disabled && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+    return rect.width > 0 && rect.height > 0 && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
   }
   const sidebar = [...document.querySelectorAll<HTMLButtonElement>('.sidebar button')].find(contains)
   if (sidebar) return sidebar

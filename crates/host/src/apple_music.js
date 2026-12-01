@@ -175,8 +175,11 @@
   }
 
   // The song after the one playing, by Apple Music's catalogue id (a Library song's own, its catalogue one).
+  // On Repeat All, past the last song it wraps back to the first.
   const nextSong = (music) => {
-    const item = music.queue?.items?.[(music.nowPlayingItemIndex ?? -1) + 1]
+    const list = music.queue?.items ?? []
+    const nextIdx = (music.nowPlayingItemIndex ?? -1) + 1
+    const item = list[nextIdx] ?? (music.repeatMode === 2 ? list[0] : null)
     const id = item?.attributes?.playParams?.catalogId ?? item?.playParams?.catalogId ?? item?.id
     return /^\d+$/.test(String(id ?? '')) ? String(id) : null
   }
@@ -467,7 +470,7 @@
     return grouping(found?.data?.[0])
   }
 
-  // Home, signed in: what was played lately, then Apple Music's picks for the account.
+  // Home, signed in: Top Picks first (iOS 27's order), then Recently Played, then the rest of Apple Music's picks.
   const home = async () => {
     const [played, picks] = await Promise.all([
       api('/v1/me/recent/played', { limit: 10, 'art[url]': 'c,f' }).catch(() => null),
@@ -482,19 +485,22 @@
       }),
     ])
     const sections = []
-    const recent = items(played?.data)
-    if (recent.length) sections.push({ title: '', style: 'recent', items: recent, songs: [] })
+    const pickSections = []
     for (const pick of picks?.data ?? []) {
       const contents = pick?.relationships?.contents?.data ?? []
       const cards = items(contents)
       if (cards.length === 0) continue
-      sections.push({
+      pickSections.push({
         title: pick.attributes?.title?.stringForDisplay ?? '',
-        style: 'shelf',
+        style: pickSections.length === 0 ? 'picks' : 'shelf',
         items: cards,
         songs: [],
       })
     }
+    if (pickSections.length > 0) sections.push(pickSections[0])
+    const recent = items(played?.data)
+    if (recent.length) sections.push({ title: '', style: 'recent', items: recent, songs: [] })
+    for (const section of pickSections.slice(1)) sections.push(section)
     return { sections }
   }
 
@@ -590,6 +596,30 @@
     const card = item(page)
     if (!card) throw new Error('not found')
     const songs = tracks(await allOf(page.relationships?.tracks))
+    const music = await ready
+    if (music.isAuthorized && songs.length > 0) {
+      const byType = new Map()
+      for (const song of songs) {
+        const [songType, songKey] = split(song.id)
+        const group = byType.get(songType) ?? []
+        group.push(songKey)
+        byType.set(songType, group)
+      }
+      const lovedByType = new Map()
+      await Promise.all(
+        [...byType.entries()].map(async ([songType, keys]) => {
+          lovedByType.set(songType, await favouritesOf(songType, keys).catch(() => new Set()))
+        }),
+      )
+      for (const song of songs) {
+        const [songType, songKey] = split(song.id)
+        const loved = lovedByType.get(songType)
+        if (loved) {
+          song.favorite = loved.has(songKey)
+          favorites.set(song.id, song.favorite)
+        }
+      }
+    }
     const attributes = page.attributes ?? {}
     const year = Number(String(attributes.releaseDate ?? '').slice(0, 4)) || null
     return {
@@ -984,7 +1014,7 @@
     check()
   }
 
-  const playNow = async ({ id, songs, index, shuffle }) => {
+  const playNow = async ({ id, songs, index, shuffle, position, repeat, songId }) => {
     const music = await ready
     const started = performance.now()
     if (id || songs) startSteps()
@@ -994,10 +1024,12 @@
     }
     sounded = null
     let queue
+    let station = false
     if (songs?.length) {
       queue = { songs: songs.map((song) => split(song)[1]) }
     } else {
       const [type, key] = split(id)
+      station = type === 'stations'
       if (type === 'artists' || type === 'library-artists') {
         const page = await artist({ id })
         queue = { songs: page.top.map((song) => split(song.id)[1]) }
@@ -1010,12 +1042,41 @@
     // the shuffled order, and a start of 0 keeps the list's first song first.)
     const shuffled = typeof shuffle === 'boolean' ? shuffle : music.shuffleMode === 1
     music.shuffleMode = 0
+    if (repeat === 'one' || repeat === 'all' || repeat === 'off') {
+      music.repeatMode = repeat === 'one' ? 1 : repeat === 'all' ? 2 : 0
+    }
     const start = typeof index === 'number' && index > 0 ? index : 0
-    await music.setQueue({ ...queue, startWith: start, startPlaying: true })
+    const resumeAt = !station && typeof position === 'number' && Number.isFinite(position) && position > 0 ? position : 0
+    await music.setQueue({
+      ...queue,
+      startWith: start,
+      startPlaying: true,
+      ...(resumeAt > 0 ? { startTime: resumeAt } : {}),
+    })
     timePlay(music, started, Math.round(performance.now() - started))
-    if (start > 0 && music.nowPlayingItemIndex !== start) await music.changeToMediaAtIndex(start).catch(() => {})
+    // If resuming a specific song and the playlist shifted, find that song in the loaded queue.
+    let target = start
+    if (songId && music.queue?.items?.length) {
+      const wantedKey = split(songId)[1]
+      const current = music.nowPlayingItem
+      const matches = (each) =>
+        String(each?.id ?? '') === wantedKey ||
+        String(each?.attributes?.playParams?.catalogId ?? each?.playParams?.catalogId ?? '') === wantedKey
+      if (!matches(current)) {
+        const found = music.queue.items.findIndex(matches)
+        if (found >= 0) target = found
+      } else {
+        target = music.nowPlayingItemIndex ?? start
+      }
+    }
+    if (target > 0 && music.nowPlayingItemIndex !== target) await music.changeToMediaAtIndex(target).catch(() => {})
     if (shuffled) music.shuffleMode = 1
     await music.play().catch(() => {})
+    if (resumeAt > 0) {
+      const rough = Number(music.currentPlaybackTime) || 0
+      if (Math.abs(rough - resumeAt) > 1.5) await music.seekToTime(resumeAt).catch(() => {})
+      Object.assign(clock, { item: music.nowPlayingItem?.id ?? null, position: resumeAt, at: performance.now() })
+    }
     if (id) {
       const [type] = split(id)
       context.id = id
@@ -1068,12 +1129,15 @@
       ;(await ready).repeatMode = mode === 'one' ? 1 : mode === 'all' ? 2 : 0
       tellPlayback()
     },
-    // A song of the queue, `offset` songs on.
+    // A song of the queue, `offset` songs on (wrapping past the last song on Repeat All).
     jump: ({ offset }) =>
       settle(async () => {
         const music = await ready
         sounded = null
-        await music.changeToMediaAtIndex(music.nowPlayingItemIndex + Number(offset))
+        const count = music.queue?.items?.length ?? 0
+        const raw = (music.nowPlayingItemIndex ?? 0) + Number(offset)
+        const target = music.repeatMode === 2 && count > 0 ? raw % count : raw
+        await music.changeToMediaAtIndex(target)
       }),
     favorite: async ({ id, on }) => {
       const [type, key] = split(id)
@@ -1089,10 +1153,16 @@
       const [type, key] = split(id)
       await api('/v1/me/library', { [`ids[${type}]`]: key }, 'POST')
     },
-    // Signing out: MusicKit forgets the account (its token, kept in the page's storage), then WestPlay
-    // forgets Apple's cookies and loads the page again.
+    // Signing out: stop playback first so no stale events race back, then MusicKit forgets the account (its
+    // token, kept in the page's storage), then WestPlay forgets Apple's cookies and loads the page again.
     signOut: async () => {
       const music = await ready
+      context.id = null
+      context.name = ''
+      context.kind = null
+      sounded = null
+      await music.pause().catch(() => {})
+      await music.stop?.().catch?.(() => {})
       await music.unauthorize().catch(() => {})
       try {
         localStorage.clear()
@@ -1171,6 +1241,20 @@
           context.id && (!container?.id || context.id.endsWith(`:${container.id}`))
             ? { id: context.id, name: context.name, kind: context.kind }
             : null
+        const next = []
+        const repeatAll = music.repeatMode === 2
+        if (repeatAll && items.length > 0) {
+          const count = Math.min(24, items.length)
+          for (let step = 1; step <= count; step++) {
+            const mapped = queued(items[(index + step) % items.length])
+            if (mapped) next.push(mapped)
+          }
+        } else {
+          for (const entry of items.slice(index + 1, index + 25)) {
+            const mapped = queued(entry)
+            if (mapped) next.push(mapped)
+          }
+        }
         post({
           playback: {
             track: { ...song, favorite },
@@ -1185,10 +1269,8 @@
             shuffle: music.shuffleMode === 1,
             repeat: music.repeatMode === 1 ? 'one' : music.repeatMode === 2 ? 'all' : 'off',
             volume: typeof music.volume === 'number' ? music.volume : null,
-            next: items
-              .slice(index + 1, index + 11)
-              .map(queued)
-              .filter(Boolean),
+            queueIndex: index,
+            next,
           },
         })
       })

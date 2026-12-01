@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
 import { createAsking } from '../asking'
+import { isFading, stopFade } from '../fade'
 import {
   type AppleMusicAnswers,
   type AppleMusicCommand,
@@ -76,6 +77,16 @@ export interface Playback {
   context: PlayContext | null
   tracks: AppleMusicTrack[]
   index: number
+  /** Current track's index inside the playlist/album/song-list queue (for resuming after a restart). */
+  queueIndex?: number
+  /** Original list of song ids when playing a song list / artist top songs without a collection container. */
+  queueIds?: string[]
+  /** True when `tracks` is `[current, ...hostNext]` from `apple_music.js` (already wrapped on Repeat All). */
+  hosted?: boolean
+  /** True when hydrated from storage (or kept across idle WebView release) before live playback resumes. */
+  restored?: boolean
+  /** Whether the session that saved this snapshot was signed in (used to drop mismatched snapshots on startup). */
+  savedSignedIn?: boolean
   playing: boolean
   /** Playing as asked, its sound not come yet: its time held still (its bar breathes). */
   loading: boolean
@@ -145,9 +156,164 @@ interface AppleMusicState {
   unplayed: number
   /** How each list of the Library shows, as chosen in this session. */
   libraryLooks: Record<AppleMusicShelf, LibraryLook>
+  /** Loaded cover colours by collection/artist id, refining a card's initial colour once fetched. */
+  viewColors: Record<string, string>
 }
 
 const NO_VIEWS: Record<Tab, View[]> = { home: [], new: [], radio: [], library: [], search: [] }
+
+// --- Remembering the last song played across restarts ------------------------------------------------------
+
+export const LAST_PLAYED_KEY = 'westplay.appleMusic.last.v1'
+
+interface SavedPlayback {
+  context: PlayContext | null
+  tracks: AppleMusicTrack[]
+  index: number
+  queueIndex: number
+  queueIds?: string[]
+  hosted?: boolean
+  signedIn?: boolean
+  position: number
+  duration: number
+  preview: boolean
+  shuffle: boolean
+  repeat: Repeat
+  volume: number | null
+}
+
+let lastSavedJson: string | null = null
+
+function hasStorage(): boolean {
+  return (
+    typeof localStorage !== 'undefined' &&
+    typeof localStorage.getItem === 'function' &&
+    typeof localStorage.setItem === 'function' &&
+    typeof localStorage.removeItem === 'function'
+  )
+}
+
+function isSavedTrack(value: unknown): value is AppleMusicTrack {
+  if (!value || typeof value !== 'object') return false
+  const track = value as Partial<AppleMusicTrack>
+  return typeof track.id === 'string' && typeof track.name === 'string' && typeof track.color === 'string'
+}
+
+/** Reads the remembered last-played song from storage, waiting paused (`restored: true`); `null` if none. */
+export function readSavedPlayback(now = performance.now()): Playback | null {
+  if (!hasStorage()) return null
+  try {
+    const raw = localStorage.getItem(LAST_PLAYED_KEY)
+    if (!raw) return null
+    lastSavedJson = raw
+    const parsed = JSON.parse(raw) as Partial<SavedPlayback>
+    const tracks = Array.isArray(parsed.tracks) ? parsed.tracks.filter(isSavedTrack) : []
+    if (tracks.length === 0) return null
+    const index =
+      typeof parsed.index === 'number' && parsed.index >= 0 && parsed.index < tracks.length
+        ? Math.floor(parsed.index)
+        : 0
+    const duration =
+      typeof parsed.duration === 'number' && Number.isFinite(parsed.duration) && parsed.duration >= 0
+        ? parsed.duration
+        : tracks[index].duration
+    const rawPos =
+      typeof parsed.position === 'number' && Number.isFinite(parsed.position) && parsed.position >= 0
+        ? parsed.position
+        : 0
+    const position = duration > 0 ? Math.min(rawPos, duration) : rawPos
+    const repeat: Repeat = parsed.repeat === 'one' || parsed.repeat === 'all' ? parsed.repeat : 'off'
+    const context =
+      parsed.context &&
+      typeof parsed.context === 'object' &&
+      typeof parsed.context.id === 'string' &&
+      typeof parsed.context.kind === 'string'
+        ? { id: parsed.context.id, name: String(parsed.context.name ?? ''), kind: parsed.context.kind }
+        : null
+    const queueIndex =
+      typeof parsed.queueIndex === 'number' && Number.isFinite(parsed.queueIndex) && parsed.queueIndex >= 0
+        ? Math.floor(parsed.queueIndex)
+        : index
+    const queueIds = Array.isArray(parsed.queueIds)
+      ? parsed.queueIds.filter((id): id is string => typeof id === 'string').slice(0, 300)
+      : undefined
+    return {
+      context,
+      tracks,
+      index,
+      queueIndex,
+      ...(queueIds?.length ? { queueIds } : {}),
+      ...(parsed.hosted ? { hosted: true } : {}),
+      ...(typeof parsed.signedIn === 'boolean' ? { savedSignedIn: parsed.signedIn } : {}),
+      restored: true,
+      playing: false,
+      loading: false,
+      position,
+      at: now,
+      duration,
+      preview: Boolean(parsed.preview),
+      shuffle: Boolean(parsed.shuffle),
+      repeat,
+      volume: typeof parsed.volume === 'number' && Number.isFinite(parsed.volume) ? parsed.volume : null,
+      direction: 1,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Saves the current playback snapshot so it waits paused in the mini player after a restart. Only writes to
+ * storage when the serialized snapshot actually changed. */
+export function savePlayback(playback: Playback | null, now = performance.now()): void {
+  if (!hasStorage()) return
+  if (!playback || !currentTrack(playback)) return
+  try {
+    // Keep at most 60 tracks around `index` in storage so localStorage stays compact.
+    let tracks = playback.tracks
+    let index = playback.index
+    if (tracks.length > 60) {
+      const start = Math.max(0, Math.min(index, tracks.length - 60))
+      tracks = tracks.slice(start, start + 60)
+      index -= start
+    }
+    const signedIn = useAppleMusic.getState().signedIn
+    const snapshot: SavedPlayback = {
+      context: playback.context,
+      tracks,
+      index,
+      queueIndex: playback.queueIndex ?? index,
+      ...(playback.queueIds?.length ? { queueIds: playback.queueIds.slice(0, 300) } : {}),
+      ...(playback.hosted ? { hosted: true } : {}),
+      ...(typeof signedIn === 'boolean'
+        ? { signedIn }
+        : playback.savedSignedIn !== undefined
+          ? { signedIn: playback.savedSignedIn }
+          : {}),
+      position: Math.round(positionOf(playback, now) * 10) / 10,
+      duration: playback.duration,
+      preview: playback.preview,
+      shuffle: playback.shuffle,
+      repeat: playback.repeat,
+      volume: playback.volume,
+    }
+    const json = JSON.stringify(snapshot)
+    if (json === lastSavedJson) return
+    localStorage.setItem(LAST_PLAYED_KEY, json)
+    lastSavedJson = json
+  } catch {
+    // Storage full or blocked.
+  }
+}
+
+export function clearSavedPlayback(): void {
+  lastSavedJson = null
+  if (!hasStorage()) return
+  try {
+    localStorage.removeItem(LAST_PLAYED_KEY)
+  } catch {
+    // Storage blocked.
+  }
+}
 
 export const useAppleMusic = create<AppleMusicState>()(() => ({
   // Outside WestPlay (a plain browser) there's no host to say: the preview starts signed out.
@@ -160,7 +326,7 @@ export const useAppleMusic = create<AppleMusicState>()(() => ({
   nowPlaying: false,
   queue: false,
   lyrics: false,
-  playback: null,
+  playback: readSavedPlayback(),
   favorites: {},
   added: {},
   toast: null,
@@ -168,7 +334,24 @@ export const useAppleMusic = create<AppleMusicState>()(() => ({
   prompt: null,
   unplayed: 0,
   libraryLooks: LIBRARY_LOOKS,
+  viewColors: {},
 }))
+
+/** Refines the stored cover colour for a loaded album/playlist/artist page (for the full-screen backdrop). */
+export function noteViewColor(id: string, color: string): void {
+  if (!color || useAppleMusic.getState().viewColors[id] === color) return
+  useAppleMusic.setState((state) => ({ viewColors: { ...state.viewColors, [id]: color } }))
+}
+
+/** Flush the live playback position on page exit so restarting mid-song resumes at the exact place. */
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  const flush = () => {
+    const playback = useAppleMusic.getState().playback
+    if (playback) savePlayback(playback)
+  }
+  window.addEventListener('pagehide', flush)
+  window.addEventListener('beforeunload', flush)
+}
 
 /** A change of how a list of the Library shows. */
 export function setLibraryLook(shelf: AppleMusicShelf, change: Partial<LibraryLook>): void {
@@ -213,6 +396,9 @@ export function signIn(): void {
 }
 
 export function signOut(): void {
+  stopExpecting()
+  clearSavedPlayback()
+  useAppleMusic.setState({ playback: null, nowPlaying: false, avatar: null })
   if (isInHost()) appleMusic({ action: 'signOut' })
   else useAppleMusic.setState({ signedIn: false })
 }
@@ -224,10 +410,15 @@ function signedInOr(prompt: Prompt): boolean {
   return false
 }
 
-// Signed in or out: nothing's kept of what the account had (its answers asked again, for the other).
+// Signed in, signed out, or switched account: forget the prior account's session and last-played song, and
+// stop waiting on any in-flight play request so no stale "Couldn't play" toast appears a few seconds later.
 useAppleMusic.subscribe((state, before) => {
-  if (state.signedIn !== before.signedIn && before.signedIn !== null) {
+  const authChanged = state.signedIn !== before.signedIn && before.signedIn !== null
+  const accountSwitched = Boolean(before.avatar && state.avatar && before.avatar !== state.avatar)
+  if (authChanged || accountSwitched) {
+    stopExpecting()
     asking.clear()
+    clearSavedPlayback()
     useAppleMusic.setState({
       playback: null,
       nowPlaying: false,
@@ -237,6 +428,17 @@ useAppleMusic.subscribe((state, before) => {
       views: NO_VIEWS,
       tab: state.signedIn ? state.tab : state.tab === 'library' || state.tab === 'home' ? 'new' : state.tab,
     })
+    return
+  }
+  if (
+    before.signedIn === null &&
+    state.signedIn !== null &&
+    state.playback?.restored &&
+    state.playback.savedSignedIn !== undefined &&
+    state.playback.savedSignedIn !== state.signedIn
+  ) {
+    clearSavedPlayback()
+    useAppleMusic.setState({ playback: null, nowPlaying: false })
   }
 })
 
@@ -353,10 +555,56 @@ export function currentTrack(playback: Playback | null): AppleMusicTrack | null 
   return playback ? (playback.tracks[playback.index] ?? null) : null
 }
 
+/** Upcoming tracks for Up Next, with their `jumpTo` offsets. On Repeat All (`repeat === 'all'`), wraps past
+ * the last song with the first songs again as they'll play. Hosted queues already arrive wrapped from
+ * `apple_music.js`, so they are sliced directly without double-wrapping. */
+export function upNextTracks(playback: Playback, limit = 24): { track: AppleMusicTrack; offset: number }[] {
+  const { tracks, index, repeat, hosted, restored } = playback
+  if (tracks.length === 0) return []
+  const alreadyWrapped = hosted && (!restored || tracks.slice(index + 1).some((t) => t.id === tracks[index]?.id))
+  if (alreadyWrapped || repeat !== 'all') {
+    return tracks.slice(index + 1, index + 1 + limit).map((track, i) => ({ track, offset: i + 1 }))
+  }
+  const count = Math.min(limit, tracks.length)
+  const out: { track: AppleMusicTrack; offset: number }[] = []
+  for (let step = 1; step <= count; step++) {
+    out.push({ track: tracks[(index + step) % tracks.length], offset: step })
+  }
+  return out
+}
+
 /** A change of what plays, shown at once (Apple Music then says how it really is). */
-function showPlayback(change: Partial<Playback>): void {
+function showPlayback(change: Partial<Playback>, persist = true): void {
   const playback = useAppleMusic.getState().playback
-  if (playback) useAppleMusic.setState({ playback: { ...playback, ...change } })
+  if (!playback) return
+  const next = { ...playback, ...change }
+  useAppleMusic.setState({ playback: next })
+  if (persist) savePlayback(next)
+}
+
+/** Sends a Play command to MusicKit to restore a remembered/paused session from the same place in the same
+ * playlist/album (or song list). */
+function sendResumeRestored(
+  playback: Playback,
+  override?: { index?: number; songId?: string; position?: number },
+): void {
+  const track = currentTrack(playback)
+  if (!track) return
+  const targetIndex = override?.index ?? playback.queueIndex ?? playback.index
+  const songId = override?.songId ?? track.id
+  const pos = override?.position ?? playback.position
+  const isStation = playback.context?.kind === 'station'
+  const useContainer = Boolean(playback.context && playback.context.kind !== 'artist')
+  const useSongs = !useContainer && Boolean(playback.queueIds?.length)
+  appleMusic({
+    action: 'play',
+    ...(useContainer ? { id: playback.context!.id } : useSongs ? { songs: playback.queueIds } : { id: track.id }),
+    index: targetIndex,
+    songId,
+    shuffle: playback.shuffle,
+    repeat: playback.repeat,
+    ...(!isStation && pos > 0 ? { position: pos } : {}),
+  })
 }
 
 /** The preview's songs play their preview only, signed out (as Apple Music's do). */
@@ -378,35 +626,40 @@ export function playFrom(
   const was = useAppleMusic.getState().playback
   const shuffled = shuffle ?? was?.shuffle ?? false
   const start = index ?? (shuffled ? Math.floor(Math.random() * tracks.length) : 0)
+  const list = !context || context.kind === 'artist'
+  const queueIds = list ? tracks.map((track) => track.id) : undefined
   if (isInHost()) {
     // A list of the Library's songs, or a search's, plays as that list; an album or playlist as itself.
-    const list = !context || context.kind === 'artist'
     appleMusic({
       action: 'play',
-      ...(list ? { songs: tracks.map((track) => track.id) } : { id: context.id }),
+      ...(list ? { songs: queueIds } : { id: context.id }),
       // The song to start with, chosen here (a random one, shuffling): Apple Music starts with it.
       index: start,
       shuffle: shuffled,
     })
     expectPlaying()
   }
-  useAppleMusic.setState({
-    playback: {
-      context: context ? { id: context.id, name: context.name, kind: context.kind } : null,
-      tracks,
-      index: start,
-      playing: true,
-      loading: isInHost(),
-      position: 0,
-      at: performance.now(),
-      duration: lengthOf(tracks[start]),
-      preview: !useAppleMusic.getState().signedIn,
-      shuffle: shuffled,
-      repeat: was?.repeat ?? 'off',
-      volume: was?.volume ?? (isInHost() ? null : PREVIEW_VOLUME),
-      direction: 1,
-    },
-  })
+  const next: Playback = {
+    context: context ? { id: context.id, name: context.name, kind: context.kind } : null,
+    tracks,
+    index: start,
+    queueIndex: start,
+    ...(queueIds ? { queueIds } : {}),
+    hosted: false,
+    restored: false,
+    playing: true,
+    loading: isInHost(),
+    position: 0,
+    at: performance.now(),
+    duration: lengthOf(tracks[start]),
+    preview: !useAppleMusic.getState().signedIn,
+    shuffle: shuffled,
+    repeat: was?.repeat ?? 'off',
+    volume: was?.volume ?? (isInHost() ? null : PREVIEW_VOLUME),
+    direction: 1,
+  }
+  useAppleMusic.setState({ playback: next })
+  savePlayback(next)
 }
 
 /** A station or a song on its own (a card): it plays. A song plays from its album, from it. */
@@ -428,23 +681,26 @@ export function play(item: AppleMusicItem): void {
       explicit: item.explicit,
       number: null,
     }
-    useAppleMusic.setState({
-      playback: {
-        context: item.kind === 'station' ? { id: item.id, name: item.name, kind: 'station' } : null,
-        tracks: [track],
-        index: 0,
-        playing: true,
-        loading: true,
-        position: 0,
-        at: performance.now(),
-        duration: 0,
-        preview: false,
-        shuffle: was?.shuffle ?? false,
-        repeat: was?.repeat ?? 'off',
-        volume: was?.volume ?? null,
-        direction: 1,
-      },
-    })
+    const next: Playback = {
+      context: item.kind === 'station' ? { id: item.id, name: item.name, kind: 'station' } : null,
+      tracks: [track],
+      index: 0,
+      queueIndex: 0,
+      hosted: true,
+      restored: false,
+      playing: true,
+      loading: true,
+      position: 0,
+      at: performance.now(),
+      duration: 0,
+      preview: false,
+      shuffle: was?.shuffle ?? false,
+      repeat: was?.repeat ?? 'off',
+      volume: was?.volume ?? null,
+      direction: 1,
+    }
+    useAppleMusic.setState({ playback: next })
+    savePlayback(next)
     return
   }
   const queue = previewQueue(item)
@@ -457,13 +713,19 @@ export function playOrPause(): void {
   if (!playback) return
   const now = performance.now()
   if (isInHost()) {
-    appleMusic({ action: playback.playing ? 'pause' : 'play' })
-    if (playback.playing) stopExpecting()
-    else expectPlaying()
+    if (!playback.playing && playback.restored) {
+      sendResumeRestored(playback)
+      expectPlaying()
+    } else {
+      appleMusic({ action: playback.playing ? 'pause' : 'play' })
+      if (playback.playing) stopExpecting()
+      else expectPlaying()
+    }
   }
   showPlayback({
     playing: !playback.playing,
     loading: isInHost() && !playback.playing,
+    restored: playback.playing ? playback.restored : false,
     position: positionOf(playback, now),
     at: now,
   })
@@ -477,13 +739,30 @@ export function skip(direction: 1 | -1): boolean {
   const now = performance.now()
   if (isInHost()) {
     lastSkip = { direction, at: now }
+    if (playback.restored) {
+      const nextTrack = direction === 1 ? playback.tracks[playback.index + 1] : undefined
+      const targetIndex = Math.max(0, (playback.queueIndex ?? playback.index) + direction)
+      sendResumeRestored(playback, { index: targetIndex, songId: nextTrack?.id, position: 0 })
+      expectPlaying()
+      showPlayback({
+        playing: true,
+        loading: true,
+        restored: false,
+        queueIndex: targetIndex,
+        ...(nextTrack ? { index: playback.index + 1, duration: lengthOf(nextTrack) } : {}),
+        position: 0,
+        at: now,
+        direction,
+      })
+      return true
+    }
     appleMusic({ action: direction === 1 ? 'next' : 'previous' })
     // Waiting for the next song: its time held, its bar breathing.
     if (playback.playing) showPlayback({ loading: true, position: positionOf(playback, now), at: now })
     return true
   }
   if (direction === -1 && positionOf(playback, now) > 3) {
-    showPlayback({ position: 0, at: now })
+    showPlayback({ position: 0, at: now, restored: false })
     return true
   }
   const count = playback.tracks.length
@@ -493,27 +772,55 @@ export function skip(direction: 1 | -1): boolean {
   }
   if (index >= count) {
     if (playback.repeat === 'off') {
-      showPlayback({ index: 0, playing: false, position: 0, at: now })
+      showPlayback({ index: 0, queueIndex: 0, playing: false, restored: false, position: 0, at: now })
       return true
     }
     index = 0
   }
   const next = Math.max(0, index)
-  showPlayback({ index: next, position: 0, at: now, direction, duration: lengthOf(playback.tracks[next]) })
+  showPlayback({
+    index: next,
+    queueIndex: next,
+    restored: false,
+    position: 0,
+    at: now,
+    direction,
+    duration: lengthOf(playback.tracks[next]),
+  })
   return true
 }
 
 /** A song of Up Next pressed (`offset` songs on): it plays, from where it is. */
 export function jumpTo(offset: number): void {
   const playback = useAppleMusic.getState().playback
-  const song = playback?.tracks[playback.index + offset]
-  if (!playback || !song) return
-  if (isInHost()) appleMusic({ action: 'jump', offset })
+  if (!playback || playback.tracks.length === 0) return
+  const target =
+    !playback.hosted && playback.repeat === 'all'
+      ? (playback.index + offset) % playback.tracks.length
+      : playback.index + offset
+  const song = playback.tracks[target]
+  if (!song) return
+  const now = performance.now()
+  if (isInHost()) {
+    if (playback.restored) {
+      sendResumeRestored(playback, {
+        index: (playback.queueIndex ?? playback.index) + offset,
+        songId: song.id,
+        position: 0,
+      })
+      expectPlaying()
+    } else {
+      appleMusic({ action: 'jump', offset })
+    }
+  }
   showPlayback({
+    playing: true,
     loading: isInHost(),
-    index: playback.index + offset,
+    restored: false,
+    index: target,
+    queueIndex: playback.hosted ? (playback.queueIndex ?? playback.index) + offset : target,
     position: 0,
-    at: performance.now(),
+    at: now,
     direction: 1,
     duration: lengthOf(song),
   })
@@ -534,9 +841,10 @@ function expectPlaying(): void {
   playWait = setTimeout(() => {
     awaitingPlay = false
     const playback = useAppleMusic.getState().playback
+    if (!playback) return
     const now = performance.now()
     useAppleMusic.setState({
-      playback: playback ? { ...playback, playing: false, position: positionOf(playback, now), at: now } : null,
+      playback: { ...playback, playing: false, loading: false, position: positionOf(playback, now), at: now },
       unplayed: useAppleMusic.getState().unplayed + 1,
     })
   }, PLAY_WAIT)
@@ -553,10 +861,11 @@ const PREVIEW_VOLUME = 0.8
 let volumeSent = 0
 
 /** The player's volume (0 to 1), as it's dragged: shown at once, sent a few times a second (and the last one
- * always). */
+ * always). Cancels any active game-pause fade so the user's volume takes over immediately. */
 export function setVolume(share: number, done = false): void {
+  stopFade('apple music')
   const volume = Math.min(1, Math.max(0, share))
-  showPlayback({ volume })
+  showPlayback({ volume }, done)
   if (!isInHost()) return
   const now = performance.now()
   if (!done && now - volumeSent < 120) return
@@ -568,14 +877,15 @@ export function setVolume(share: number, done = false): void {
 let lastSkip: { direction: 1 | -1; at: number } | null = null
 
 export function seek(seconds: number): void {
-  if (isInHost()) appleMusic({ action: 'seek', seconds: Math.max(0, seconds) })
+  const playback = useAppleMusic.getState().playback
+  if (isInHost() && !playback?.restored) appleMusic({ action: 'seek', seconds: Math.max(0, seconds) })
   showPlayback({ position: Math.max(0, seconds), at: performance.now() })
 }
 
 export function toggleShuffle(): void {
   const playback = useAppleMusic.getState().playback
   if (!playback) return
-  if (isInHost()) appleMusic({ action: 'shuffle', on: !playback.shuffle })
+  if (isInHost() && !playback.restored) appleMusic({ action: 'shuffle', on: !playback.shuffle })
   showPlayback({ shuffle: !playback.shuffle })
 }
 
@@ -584,7 +894,7 @@ export function cycleRepeat(): void {
   const playback = useAppleMusic.getState().playback
   if (!playback) return
   const repeat: Repeat = playback.repeat === 'off' ? 'all' : playback.repeat === 'all' ? 'one' : 'off'
-  if (isInHost()) appleMusic({ action: 'repeat', mode: repeat })
+  if (isInHost() && !playback.restored) appleMusic({ action: 'repeat', mode: repeat })
   showPlayback({ repeat })
 }
 
@@ -602,6 +912,8 @@ export function receivePlayback(playback: AppleMusicPlayback | null): void {
   if (awaitingPlay && !playback?.playing) return
   if (!playback?.track) {
     stopExpecting()
+    // Keep a remembered paused track waiting in the mini player when a fresh WebView reports an empty queue.
+    if (useAppleMusic.getState().playback?.restored) return
     useAppleMusic.setState({ playback: null, nowPlaying: false })
     return
   }
@@ -615,25 +927,34 @@ export function receivePlayback(playback: AppleMusicPlayback | null): void {
   if (playback.playing) stopExpecting()
   const { favorites } = useAppleMusic.getState()
   const favorite = playback.track.favorite
+  // While fading out/in with the game menu, keep the user's chosen volume so intermediate fade steps echoed
+  // back by MusicKit never step the volume down.
+  const volume = isFading('apple music', now) && was?.volume != null ? was.volume : playback.volume
+  const next: Playback = {
+    context: playback.context,
+    tracks: [playback.track, ...playback.next],
+    index: 0,
+    queueIndex: playback.queueIndex ?? was?.queueIndex ?? 0,
+    ...(was?.queueIds && !playback.context ? { queueIds: was.queueIds } : {}),
+    hosted: true,
+    restored: false,
+    playing: playback.playing,
+    loading: playback.loading ?? false,
+    position: playback.position,
+    at: now,
+    duration: playback.duration || playback.track.duration,
+    preview: playback.preview,
+    shuffle: playback.shuffle,
+    repeat: playback.repeat,
+    volume,
+    direction,
+  }
   useAppleMusic.setState({
-    playback: {
-      context: playback.context,
-      tracks: [playback.track, ...playback.next],
-      index: 0,
-      playing: playback.playing,
-      loading: playback.loading ?? false,
-      position: playback.position,
-      at: now,
-      duration: playback.duration || playback.track.duration,
-      preview: playback.preview,
-      shuffle: playback.shuffle,
-      repeat: playback.repeat,
-      volume: playback.volume,
-      direction,
-    },
+    playback: next,
     // What Apple Music says of the song's favourite is the latest (not said: what was known stays).
     favorites: favorite == null ? favorites : { ...favorites, [playback.track.id]: favorite },
   })
+  savePlayback(next, now)
 }
 
 let toastId = 0
@@ -720,11 +1041,13 @@ export function pauseNow(): void {
 export function resumeNow(): void {
   const playback = useAppleMusic.getState().playback
   if (!playback || playback.playing) return
+  const now = performance.now()
   if (isInHost()) {
-    appleMusic({ action: 'play' })
+    if (playback.restored) sendResumeRestored(playback)
+    else appleMusic({ action: 'play' })
     expectPlaying()
   }
-  showPlayback({ playing: true, loading: isInHost(), at: performance.now() })
+  showPlayback({ playing: true, loading: isInHost(), restored: false, at: now })
 }
 
 /** The time (`performance.now()`), again every quarter second while `running`: for a song's time. */
@@ -736,6 +1059,19 @@ export function useNow(running: boolean): number {
     return () => clearInterval(timer)
   }, [running])
   return now
+}
+
+/** Periodically saves playback position while playing so an unexpected restart resumes from the same place. */
+export function useRememberPlayback(): void {
+  const playing = useAppleMusic((state) => state.playback?.playing ?? false)
+  useEffect(() => {
+    if (!playing) return
+    const timer = setInterval(() => {
+      const playback = useAppleMusic.getState().playback
+      if (playback?.playing) savePlayback(playback)
+    }, 5000)
+    return () => clearInterval(timer)
+  }, [playing])
 }
 
 /** While the app is open: Apple Music's web player runs (hidden, under the page) and says whether it's signed
@@ -759,12 +1095,29 @@ export function useSongsEnd(): void {
   }, [playing])
 }
 
-/** Release session data while keeping login and the player's preferences. */
+/** Release session data while keeping login, preferences, and the last song waiting paused in the mini player. */
 export function releaseResource(): void {
   asking.dispose()
   stopExpecting()
   clearTimeout(toastTimer)
   const before = useAppleMusic.getState()
-  const kept = { signedIn: before.signedIn, avatar: before.avatar, libraryLooks: before.libraryLooks }
+  const now = performance.now()
+  const keptPlayback: Playback | null = before.playback
+    ? {
+        ...before.playback,
+        playing: false,
+        loading: false,
+        restored: true,
+        position: positionOf(before.playback, now),
+        at: now,
+      }
+    : null
+  if (keptPlayback) savePlayback(keptPlayback, now)
+  const kept = {
+    signedIn: before.signedIn,
+    avatar: before.avatar,
+    libraryLooks: before.libraryLooks,
+    playback: keptPlayback,
+  }
   useAppleMusic.setState({ ...useAppleMusic.getInitialState(), ...kept })
 }

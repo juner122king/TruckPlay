@@ -129,7 +129,7 @@ function followKeybinds(): () => void {
       return
     }
     const shown = binds.press(action)
-    if (shown?.kind === 'volume') showVolume(shown.volume)
+    if (shown?.kind === 'volume' && !shown.silent) showVolume(shown.volume)
     else if (shown?.kind === 'track') showTrackChange(shown.direction, shown.title)
   })
   return () => {

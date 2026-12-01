@@ -18,6 +18,7 @@ import {
   skip,
   toggleFavorite,
   toggleShuffle,
+  upNextTracks,
   useAppleMusic,
   useAsked,
   useFavorite,
@@ -40,84 +41,95 @@ import {
   SpeakerGlyph,
   StarGlyph,
 } from './glyphs'
-import { type Backdrop, type Look, useBackdropLight, useWordsOver, wordsClass } from './contrast'
+import { useBackdropLight, useCoverLook, wordsClass } from './contrast'
 import { clock, trackCover } from './look'
 import { Cover, Explicit, Failed, Loading } from './parts'
 
 /**
- * The mini player: a glass capsule at the foot of the app while Now Playing is closed (iOS 26's), the song's
- * cover and names, Play or Pause and Next. Pressed, Now Playing opens.
+ * The mini player: a glass capsule at the foot of the app (over the tab bar, folding into the same row as
+ * you scroll). Always shown: with nothing played yet it says Not Playing; with a remembered or active song
+ * it shows the cover, names, Play/Pause and Next (Next steps aside when folded). Pressed, Now Playing opens.
  */
-export function MiniPlayer({ aside }: { aside: boolean }) {
+export function MiniPlayer({ folded, aside, style }: { folded: boolean; aside: boolean; style?: CSSProperties }) {
   const text = useText()
+  const { appearance } = useLook()
   const playback = useAppleMusic((state) => state.playback)
   const open = useAppleMusic((state) => state.nowPlaying)
   const now = useNow(playback?.playing ?? false)
   const track = currentTrack(playback)
   const bar = useRef<HTMLDivElement>(null)
   const away = open || aside
-  // Over something light, its words go dark (Apple's glass): smoothly (appleMusic.css).
-  const light = useBackdropLight(bar, Boolean(track) && !away)
-  if (!playback || !track) return null
-  const share = playback.duration > 0 ? positionOf(playback, now) / playback.duration : 0
+  // Over something light, its words go dark; over something dark, light (smoothly, appleMusic.css).
+  const light = useBackdropLight(bar, !away, appearance === 'light')
+  const hasTrack = Boolean(playback && track)
+  const share = playback && playback.duration > 0 ? positionOf(playback, now) / playback.duration : 0
   return (
     <div
       ref={bar}
-      className={`am-mini glass${away ? ' away' : ''}${light ? ' on-light' : ''}`}
-      role="button"
-      tabIndex={0}
-      aria-label={text.appleMusic.nowPlaying}
-      onClick={() => useAppleMusic.setState({ nowPlaying: true })}
+      className={`am-mini glass${folded ? ' folded' : ''}${away ? ' away' : ''} ${light ? 'on-light' : 'on-dark'}${!hasTrack ? ' empty' : ''}`}
+      style={style}
+      role={hasTrack ? 'button' : undefined}
+      tabIndex={hasTrack ? 0 : undefined}
+      aria-label={hasTrack ? text.appleMusic.nowPlaying : text.notPlaying}
+      onClick={hasTrack ? () => useAppleMusic.setState({ nowPlaying: true }) : undefined}
     >
-      <Cover key={track.id} item={trackCover(track)} className="am-mini-cover" />
-      <span className="am-mini-text">
-        <span className="am-mini-name">{track.name}</span>
-        <span className="am-mini-by">
-          {playback.preview && <span className="am-badge">{text.appleMusic.preview}</span>}
-          {track.artist}
+      {track ? (
+        <Cover key={track.id} item={trackCover(track)} className="am-mini-cover" />
+      ) : (
+        <span className="am-mini-cover am-mini-placeholder" aria-hidden>
+          <NoteGlyph size={26} />
         </span>
+      )}
+      <span className="am-mini-text">
+        <span className="am-mini-name">{track ? track.name : text.notPlaying}</span>
+        {track && (
+          <span className="am-mini-by">
+            {playback?.preview && <span className="am-badge">{text.appleMusic.preview}</span>}
+            {track.artist}
+          </span>
+        )}
       </span>
       <button
         type="button"
         className="am-mini-button"
-        aria-label={playback.playing ? text.pause : text.play}
+        aria-label={playback?.playing ? text.pause : text.play}
+        disabled={!hasTrack}
         onClick={(event) => {
           event.stopPropagation()
           playOrPause()
         }}
       >
-        {playback.playing ? <PauseGlyph size={36} /> : <PlayGlyph size={36} />}
+        {playback?.playing ? <PauseGlyph size={32} /> : <PlayGlyph size={32} />}
       </button>
-      <button
-        type="button"
-        className="am-mini-button"
-        aria-label={text.appleMusic.next}
-        onClick={(event) => {
-          event.stopPropagation()
-          skip(1)
-        }}
-      >
-        <NextGlyph size={38} />
-      </button>
-      <span
-        className={playback.loading ? 'am-mini-time loading' : 'am-mini-time'}
-        style={{ '--share': share } as CSSProperties}
-      />
+      {!folded && (
+        <button
+          type="button"
+          className="am-mini-button"
+          aria-label={text.appleMusic.next}
+          disabled={!hasTrack}
+          onClick={(event) => {
+            event.stopPropagation()
+            skip(1)
+          }}
+        >
+          <NextGlyph size={34} />
+        </button>
+      )}
+      {hasTrack && playback && (
+        <span
+          className={playback.loading ? 'am-mini-time loading' : 'am-mini-time'}
+          style={{ '--share': share } as CSSProperties}
+        />
+      )}
     </div>
   )
 }
 
-/** Behind Now Playing's words, in each look: the blurred cover under its black veil or its white (music.css). */
-const NOW_PLAYING_BACKDROPS: Record<Look, Backdrop> = {
-  dark: { cover: 0.58, rest: [0, 0, 0] },
-  light: { cover: 0.55, rest: [255, 255, 255] },
-}
-
 /**
- * Now Playing, over the app (it rises from the mini player): CarPlay's own, as the Music app always had it.
- * The cover's colours fill the screen; the song and its controls on the left, the cover on the right (or, Up
- * Next open, the songs to come in its place); the time under them; then shuffle, repeat, Favourite and the
- * volume. A song's preview says so, with Sign In beside it.
+ * Now Playing, over the app (it rises from the mini player): iOS 27's clean monochrome layout. Light or dark
+ * according to the album cover itself in either cab appearance. Close on top; track info (with bare Favourite)
+ * and bare transport controls beside the cover (or Lyrics / Up Next); a thick time bar; volume between its two
+ * speakers; and Lyrics & Up Next at its foot (with Shuffle and Repeat inside Up Next).
  */
 export function NowPlaying() {
   const text = useText()
@@ -129,7 +141,7 @@ export function NowPlaying() {
   const albumArt = useCabin((state) => state.albumArt)
   const track = currentTrack(playback)
   const cover = albumArt && track ? track.image : null
-  const ink = useWordsOver(cover, useLook().appearance, NOW_PLAYING_BACKDROPS)
+  const ink = useCoverLook(cover, track?.color ?? '#2c2c2e')
   if (!playback || !track) return null
   const close = () => useAppleMusic.setState({ nowPlaying: false })
   const words = text.appleMusic
@@ -141,31 +153,11 @@ export function NowPlaying() {
     >
       <Crossfade value={cover} className="music-backdrop" render={(url) => url && <img src={url} alt="" />} />
       <section className="app-panel music-app am-now-panel" aria-label={words.nowPlaying}>
-        <div className="music-layout">
+        <div className="music-layout am-now-layout">
           <div className="music-header">
             <button type="button" className="music-corner glass" aria-label={words.close} onClick={close}>
-              <ChevronDownGlyph size={34} />
+              <ChevronDownGlyph size={32} />
             </button>
-            <div className="am-corners">
-              <button
-                type="button"
-                className={showLyrics ? 'music-corner glass am-on' : 'music-corner glass'}
-                aria-label={words.lyrics}
-                aria-pressed={showLyrics}
-                onClick={() => useAppleMusic.setState({ lyrics: !showLyrics, queue: false })}
-              >
-                <LyricsGlyph size={32} />
-              </button>
-              <button
-                type="button"
-                className={showQueue ? 'music-corner glass am-on' : 'music-corner glass'}
-                aria-label={words.upNext}
-                aria-pressed={showQueue}
-                onClick={() => useAppleMusic.setState({ queue: !showQueue, lyrics: false })}
-              >
-                <QueueGlyph size={32} />
-              </button>
-            </div>
           </div>
 
           <div className="music-info">
@@ -173,10 +165,13 @@ export function NowPlaying() {
               key={track.id}
               className={playback.direction === 1 ? 'am-now-text from-right' : 'am-now-text from-left'}
             >
-              <span className="music-title">
-                {track.name}
-                {track.explicit && <Explicit />}
-              </span>
+              <div className="am-now-title-row">
+                <span className="music-title">
+                  {track.name}
+                  {track.explicit && <Explicit />}
+                </span>
+                <FavoriteButton track={track} />
+              </div>
               {track.artistId ? (
                 <button
                   type="button"
@@ -216,20 +211,20 @@ export function NowPlaying() {
               )}
             </div>
 
-            <div className="music-controls">
-              <button type="button" className="music-button" aria-label={words.previous} onClick={() => skip(-1)}>
-                <PreviousGlyph size={54} />
+            <div className="music-controls am-bare-controls">
+              <button type="button" className="am-bare-btn" aria-label={words.previous} onClick={() => skip(-1)}>
+                <PreviousGlyph size={52} />
               </button>
               <button
                 type="button"
-                className="music-button primary"
+                className="am-bare-btn primary"
                 aria-label={playback.playing ? text.pause : text.play}
                 onClick={playOrPause}
               >
                 {playback.playing ? <PauseGlyph size={72} /> : <PlayGlyph size={72} />}
               </button>
-              <button type="button" className="music-button" aria-label={words.next} onClick={() => skip(1)}>
-                <NextGlyph size={54} />
+              <button type="button" className="am-bare-btn" aria-label={words.next} onClick={() => skip(1)}>
+                <NextGlyph size={52} />
               </button>
             </div>
           </div>
@@ -258,27 +253,28 @@ export function NowPlaying() {
 
           <Progress key={`progress:${track.id}`} playback={playback} />
 
-          <div className="music-extras am-extras">
-            <button
-              type="button"
-              className={playback.shuffle ? 'music-button small active' : 'music-button small'}
-              aria-label={text.shuffle}
-              aria-pressed={playback.shuffle}
-              onClick={toggleShuffle}
-            >
-              <ShuffleGlyph size={36} />
-            </button>
-            <button
-              type="button"
-              className={playback.repeat !== 'off' ? 'music-button small active' : 'music-button small'}
-              aria-label={words.repeat}
-              aria-pressed={playback.repeat !== 'off'}
-              onClick={cycleRepeat}
-            >
-              {playback.repeat === 'one' ? <RepeatOneGlyph size={36} /> : <RepeatGlyph size={36} />}
-            </button>
-            <FavoriteButton track={track} />
+          <div className="am-now-bottom">
             {playback.volume !== null && <Volume volume={playback.volume} />}
+            <div className="am-now-foot">
+              <button
+                type="button"
+                className={showLyrics ? 'am-foot-btn active' : 'am-foot-btn'}
+                aria-label={words.lyrics}
+                aria-pressed={showLyrics}
+                onClick={() => useAppleMusic.setState({ lyrics: !showLyrics, queue: false })}
+              >
+                <LyricsGlyph size={32} />
+              </button>
+              <button
+                type="button"
+                className={showQueue ? 'am-foot-btn active' : 'am-foot-btn'}
+                aria-label={words.upNext}
+                aria-pressed={showQueue}
+                onClick={() => useAppleMusic.setState({ queue: !showQueue, lyrics: false })}
+              >
+                <QueueGlyph size={32} />
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -286,21 +282,21 @@ export function NowPlaying() {
   )
 }
 
-/** Favourite: Apple Music's star, filled once the song is one. */
+/** Favourite: bare star beside the track title, filled once the song is one. */
 function FavoriteButton({ track }: { track: AppleMusicTrack }) {
   const text = useText()
   const favorite = useFavorite(track)
   return (
     <button
       type="button"
-      className={favorite ? 'music-button small active' : 'music-button small'}
+      className={favorite ? 'am-fav-btn active' : 'am-fav-btn'}
       aria-label={text.appleMusic.favorite}
       aria-pressed={favorite}
       onClick={() =>
         toggleFavorite(track, favorite, { on: text.appleMusic.favorited, off: text.appleMusic.unfavorited })
       }
     >
-      <StarGlyph size={36} on={favorite} />
+      <StarGlyph size={30} on={favorite} />
     </button>
   )
 }
@@ -311,7 +307,7 @@ function shareAt(bar: HTMLElement, event: PointerEvent): number {
   return Math.min(1, Math.max(0, (event.clientX - box.left) / box.width))
 }
 
-/** The player's volume: the speaker (pressed, it mutes, or plays again as loud as it was), and its bar. */
+/** The player's volume: the bar between its two speakers (quiet speaker on the left, loud speaker on the right). */
 function Volume({ volume }: { volume: number }) {
   const text = useText()
   const bar = useRef<HTMLDivElement>(null)
@@ -321,18 +317,18 @@ function Volume({ volume }: { volume: number }) {
     <div className="am-volume">
       <button
         type="button"
-        className="music-button small"
+        className="am-vol-speaker"
         aria-label={volume === 0 ? text.appleMusic.unmute : text.appleMusic.mute}
         onClick={() => {
           if (volume > 0) before.current = volume
           setVolume(volume > 0 ? 0 : before.current, true)
         }}
       >
-        <SpeakerGlyph size={34} volume={volume} />
+        <SpeakerGlyph size={26} volume={volume} quiet />
       </button>
       <div
         ref={bar}
-        className={dragging ? 'am-slider dragging' : 'am-slider'}
+        className={dragging ? 'am-slider am-vol-slider dragging' : 'am-slider am-vol-slider'}
         role="slider"
         aria-label={text.appleMusic.volume}
         aria-valuemin={0}
@@ -356,12 +352,19 @@ function Volume({ volume }: { volume: number }) {
       >
         <span className="am-slider-fill" />
       </div>
+      <button
+        type="button"
+        className="am-vol-speaker"
+        aria-label={text.appleMusic.volume}
+        onClick={() => setVolume(Math.min(1, volume + 0.15), true)}
+      >
+        <SpeakerGlyph size={26} volume={1} />
+      </button>
     </div>
   )
 }
 
-/** The song's time: the bar (dragged, it seeks; let go, it plays from there) between the time played and the
- * time left. */
+/** The song's time: thick pill bar (dragged, it seeks; let go, it plays from there) between elapsed and remaining. */
 function Progress({ playback }: { playback: Playback }) {
   const now = useNow(playback.playing)
   const bar = useRef<HTMLDivElement>(null)
@@ -370,7 +373,7 @@ function Progress({ playback }: { playback: Playback }) {
   const position = dragged ?? positionOf(playback, now)
   const share = length > 0 ? position / length : 0
   return (
-    <div className="music-progress">
+    <div className="music-progress am-now-progress">
       <span className="music-time">{clock(position)}</span>
       <div
         ref={bar}
@@ -445,25 +448,51 @@ function Words({ playback, track }: { playback: Playback; track: AppleMusicTrack
   )
 }
 
-/** Up Next, in the cover's place: the songs to come (from where it plays). Pressed, one plays. */
+/** Up Next, in the cover's place: Shuffle and Repeat at its head, and the songs to come (wrapping past the
+ * last song with the first ones again on Repeat All). Pressed, one plays. */
 function UpNext({ playback }: { playback: Playback }) {
   const text = useText()
-  const next = playback.tracks.slice(playback.index + 1, playback.index + 30)
+  const words = text.appleMusic
+  const next = upNextTracks(playback, 24)
   return (
     <div className="am-up-next">
-      <h3>{playback.context?.name ? text.appleMusic.from(playback.context.name) : text.appleMusic.upNext}</h3>
-      {next.length === 0 && <p className="am-empty">{text.appleMusic.empty}</p>}
-      {next.map((song, i) => (
-        <button key={`${song.id}:${i}`} type="button" className="am-song" onClick={() => jumpTo(i + 1)}>
-          <span className="am-song-cover">
-            <Cover item={trackCover(song)} />
-          </span>
-          <span className="am-song-text">
-            <span className="am-song-name">{song.name}</span>
-            <span className="am-song-by">{song.artist}</span>
-          </span>
-        </button>
-      ))}
+      <div className="am-up-next-head">
+        <h3>{playback.context?.name ? words.from(playback.context.name) : words.upNext}</h3>
+        <div className="am-up-next-modes">
+          <button
+            type="button"
+            className={playback.shuffle ? 'am-mode-btn active' : 'am-mode-btn'}
+            aria-label={text.shuffle}
+            aria-pressed={playback.shuffle}
+            onClick={toggleShuffle}
+          >
+            <ShuffleGlyph size={28} />
+          </button>
+          <button
+            type="button"
+            className={playback.repeat !== 'off' ? 'am-mode-btn active' : 'am-mode-btn'}
+            aria-label={words.repeat}
+            aria-pressed={playback.repeat !== 'off'}
+            onClick={cycleRepeat}
+          >
+            {playback.repeat === 'one' ? <RepeatOneGlyph size={28} /> : <RepeatGlyph size={28} />}
+          </button>
+        </div>
+      </div>
+      <div className="am-up-next-list">
+        {next.length === 0 && <p className="am-empty">{words.empty}</p>}
+        {next.map(({ track: song, offset }) => (
+          <button key={`${song.id}:${offset}`} type="button" className="am-up-next-row" onClick={() => jumpTo(offset)}>
+            <span className="am-song-cover">
+              <Cover item={trackCover(song)} />
+            </span>
+            <span className="am-song-text">
+              <span className="am-song-name">{song.name}</span>
+              <span className="am-song-by">{song.artist}</span>
+            </span>
+          </button>
+        ))}
+      </div>
     </div>
   )
 }

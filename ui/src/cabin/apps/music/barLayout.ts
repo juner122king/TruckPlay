@@ -1,21 +1,23 @@
 /**
- * Where the Music app's bar puts its tab bar and its search field (MusicApp.tsx), in pixels from the bar's
- * left: worked out here rather than left to the browser's layout, so the change between the two states is a
- * plain move and resize of each, smooth.
+ * Where a bar puts its tab bar and search field, in pixels from the bar's left: worked out here rather than
+ * left to the browser's layout, so changes between states are a plain move and clip of each, smooth and
+ * blur-safe.
  *
- * - Closed: the tab bar and the search circle side by side, centred in the bar, but clear of what's at its
- *   sides (Back on the left, Sign In or the account on the right).
- * - Searching: the tab bar folds into a circle (the close button) at the left, clear of Back, and the field
- *   takes the room from it to the right side's things.
+ * - `barLayout`: shared top-bar layout used by domestic apps (Douyin, Ximalaya, etc.).
+ * - `dockLayout`: Apple Music's iOS 27 foot dock layout (expanded 2-row, folded 1-row on scroll, searching).
  */
 
-/** The circles' size (the bar's height, `--am-bar` in appleMusic.css) where none is measured (a short screen's bar
- * is smaller: [`BarSizes.circle`]). */
+/** The circles' size (the bar's height) where none is measured. */
 export const CIRCLE = 76
 /** Between the tab bar and the search circle or field. */
 export const INNER = 14
 /** Between the bar's sides' things and the middle. */
 export const GAP = 16
+
+/** Apple Music foot dock defaults. */
+export const DOCK_CIRCLE = 72
+export const DOCK_INNER = 12
+export const DOCK_MAX_GROUP = 780
 
 export interface BarSizes {
   /** The bar's width. */
@@ -62,5 +64,63 @@ export function barLayout(sizes: BarSizes, searching: boolean): { tabs: Place; s
   return {
     tabs: { left, width: sizes.tabs },
     search: { left: left + sizes.tabs + INNER, width: circle },
+  }
+}
+
+export type DockMode = 'expanded' | 'folded' | 'searching'
+
+export interface DockSizes {
+  /** The foot dock's inner width. */
+  bar: number
+  /** The tab bar's natural width when all tabs show. */
+  tabs: number
+  /** The circles' size, the row's height ([`DOCK_CIRCLE`] when not given). */
+  circle?: number
+}
+
+export interface DockLayout {
+  tabs: Place
+  search: Place
+  mini: Place
+  /** Whether the mini player sits on the same row as tabs + search (`true` when folded). */
+  inline: boolean
+}
+
+export function dockLayout(sizes: DockSizes, mode: DockMode): DockLayout {
+  const circle = sizes.circle ?? DOCK_CIRCLE
+  const bar = Math.max(circle * 3 + DOCK_INNER * 2, sizes.bar)
+  const tabsNatural = Math.min(sizes.tabs, Math.max(circle, bar - circle - DOCK_INNER))
+  const expandedGroup = tabsNatural + DOCK_INNER + circle
+  const dockWidth = Math.min(bar, Math.max(expandedGroup, DOCK_MAX_GROUP))
+  const dockLeft = Math.max(0, (bar - dockWidth) / 2)
+
+  if (mode === 'searching') {
+    const fieldLeft = dockLeft + circle + DOCK_INNER
+    return {
+      tabs: { left: dockLeft, width: circle },
+      search: { left: fieldLeft, width: Math.max(circle, dockWidth - circle - DOCK_INNER) },
+      mini: { left: dockLeft, width: dockWidth },
+      inline: false,
+    }
+  }
+
+  if (mode === 'folded') {
+    const miniLeft = dockLeft + circle + DOCK_INNER
+    const miniWidth = Math.max(circle, dockWidth - 2 * (circle + DOCK_INNER))
+    return {
+      tabs: { left: dockLeft, width: circle },
+      mini: { left: miniLeft, width: miniWidth },
+      search: { left: dockLeft + dockWidth - circle, width: circle },
+      inline: true,
+    }
+  }
+
+  // Expanded: tab bar + search circle centred on the bottom row; mini player centred directly above them.
+  const tabsLeft = Math.max(0, (bar - expandedGroup) / 2)
+  return {
+    tabs: { left: tabsLeft, width: tabsNatural },
+    search: { left: tabsLeft + tabsNatural + DOCK_INNER, width: circle },
+    mini: { left: dockLeft, width: dockWidth },
+    inline: false,
   }
 }

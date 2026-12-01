@@ -337,8 +337,9 @@ export function PlusGlyph({ size }: GlyphProps) {
   )
 }
 
-/** The player's volume: a speaker, its waves as loud as it is (none: muted). */
-export function SpeakerGlyph({ size, volume }: GlyphProps & { volume: number }) {
+/** The player's volume: a speaker, its waves as loud as it is (`quiet`: bare cone on the left of a volume bar,
+ * showing the mute cross only at 0; `loud`: full three waves on the right). */
+export function SpeakerGlyph({ size, volume, quiet = false }: GlyphProps & { volume: number; quiet?: boolean }) {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden>
       <path
@@ -351,7 +352,7 @@ export function SpeakerGlyph({ size, volume }: GlyphProps & { volume: number }) 
       <g fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
         {volume === 0 ? (
           <path d="m15 9.5 5 5M20 9.5l-5 5" />
-        ) : (
+        ) : quiet ? null : (
           <>
             <path d="M14.4 9.2a4 4 0 0 1 0 5.6" />
             {volume > 0.33 && <path d="M16.9 6.8a7.4 7.4 0 0 1 0 10.4" />}

@@ -1,62 +1,70 @@
 import { describe, expect, it } from 'vitest'
-import { barLayout, CIRCLE, framed, GAP, INNER } from './barLayout'
+import { barLayout, CIRCLE, DOCK_CIRCLE, DOCK_INNER, DOCK_MAX_GROUP, dockLayout, framed, GAP, INNER } from './barLayout'
 
-const sizes = { bar: 1000, start: 0, end: 150, tabs: 500 }
+const barSizes = { bar: 1000, start: 0, end: 150, tabs: 500 }
+const dockSizes = { bar: 1000, tabs: 440 }
 
-describe('the Music bar', () => {
-  it('centres the tabs and the search circle together', () => {
-    const { tabs, search } = barLayout({ ...sizes, end: 0 }, false)
+describe('the shared top bar', () => {
+  it('centres the tabs and search circle and keeps them clear of side buttons', () => {
+    const { tabs, search } = barLayout({ ...barSizes, end: 0 }, false)
     const group = 500 + INNER + CIRCLE
     expect(tabs).toEqual({ left: (1000 - group) / 2, width: 500 })
     expect(search).toEqual({ left: tabs.left + 500 + INNER, width: CIRCLE })
-  })
-
-  it('keeps them clear of what is at the sides', () => {
-    // Centred, the search circle would run into Sign In: moved left just enough.
-    const { search } = barLayout({ ...sizes, tabs: 600 }, false)
-    expect(search.left + search.width).toBe(1000 - 150 - GAP)
-    // Back on the left of a narrow bar: never over it, even if the right is then reached.
     const narrow = barLayout({ bar: 700, start: 64, end: 150, tabs: 500 }, false)
     expect(narrow.tabs.left).toBe(64 + GAP)
   })
+})
 
-  it('draws each piece at its larger place, slid and cut to the one it shows', () => {
-    const closed = barLayout(sizes, false)
-    const open = barLayout(sizes, true)
-    // The tab bar: laid out as the bar, shown as the circle at the left.
-    expect(framed(closed.tabs, open.tabs)).toEqual({
-      left: closed.tabs.left,
-      width: closed.tabs.width,
-      shift: open.tabs.left - closed.tabs.left,
-      cut: closed.tabs.width - CIRCLE,
+describe('the Music foot dock', () => {
+  it('centres the tab bar and search circle when expanded, with the mini player over them', () => {
+    const { tabs, search, mini, inline } = dockLayout(dockSizes, 'expanded')
+    const group = 440 + DOCK_INNER + DOCK_CIRCLE
+    expect(inline).toBe(false)
+    expect(tabs).toEqual({ left: (1000 - group) / 2, width: 440 })
+    expect(search).toEqual({ left: tabs.left + 440 + DOCK_INNER, width: DOCK_CIRCLE })
+    expect(mini).toEqual({ left: (1000 - DOCK_MAX_GROUP) / 2, width: DOCK_MAX_GROUP })
+  })
+
+  it('folds tab bar, mini player and search into one row when scrolled', () => {
+    const { tabs, mini, search, inline } = dockLayout(dockSizes, 'folded')
+    expect(inline).toBe(true)
+    expect(tabs.width).toBe(DOCK_CIRCLE)
+    expect(search.width).toBe(DOCK_CIRCLE)
+    expect(mini.left).toBe(tabs.left + DOCK_CIRCLE + DOCK_INNER)
+    expect(mini.left + mini.width + DOCK_INNER).toBe(search.left)
+    expect(search.left + search.width - tabs.left).toBe(DOCK_MAX_GROUP)
+  })
+
+  it('folds the tab bar into the close circle and expands Search when searching', () => {
+    const { tabs, search, inline } = dockLayout(dockSizes, 'searching')
+    expect(inline).toBe(false)
+    expect(tabs.width).toBe(DOCK_CIRCLE)
+    expect(search.left).toBe(tabs.left + DOCK_CIRCLE + DOCK_INNER)
+    expect(search.width).toBe(DOCK_MAX_GROUP - DOCK_CIRCLE - DOCK_INNER)
+  })
+
+  it('draws each piece at its larger box, slid and clipped cleanly between modes', () => {
+    const expanded = dockLayout(dockSizes, 'expanded')
+    const folded = dockLayout(dockSizes, 'folded')
+    const searching = dockLayout(dockSizes, 'searching')
+    expect(framed(expanded.tabs, folded.tabs)).toEqual({
+      left: expanded.tabs.left,
+      width: expanded.tabs.width,
+      shift: folded.tabs.left - expanded.tabs.left,
+      cut: expanded.tabs.width - DOCK_CIRCLE,
     })
-    expect(framed(closed.tabs, closed.tabs)).toMatchObject({ shift: 0, cut: 0 })
-    // The field: laid out open, shown as the circle where it sits closed.
-    expect(framed(open.search, closed.search)).toMatchObject({
-      left: open.search.left,
-      shift: closed.search.left - open.search.left,
-      cut: open.search.width - CIRCLE,
+    expect(framed(searching.search, expanded.search)).toMatchObject({
+      left: searching.search.left,
+      shift: expanded.search.left - searching.search.left,
+      cut: searching.search.width - DOCK_CIRCLE,
     })
   })
 
-  it('folds the tabs into a circle and gives the field the room, searching', () => {
-    const { tabs, search } = barLayout(sizes, true)
-    expect(tabs).toEqual({ left: 0, width: CIRCLE })
-    expect(search.left).toBe(CIRCLE + INNER)
-    expect(search.left + search.width).toBe(1000 - 150 - GAP)
-    // Clear of Back.
-    expect(barLayout({ ...sizes, start: 64 }, true).tabs.left).toBe(64 + GAP)
-    // The account hidden while typing: the field runs to the end.
-    const typing = barLayout({ ...sizes, end: 0 }, true)
-    expect(typing.search.left + typing.search.width).toBe(1000)
-  })
-
-  it('uses a smaller circle size when measured from a compact bar', () => {
-    const circle = 64
-    const closed = barLayout({ ...sizes, circle }, false)
-    const open = barLayout({ ...sizes, circle }, true)
-    expect(closed.search.width).toBe(circle)
-    expect(open.tabs.width).toBe(circle)
-    expect(open.search.left).toBe(circle + INNER)
+  it('respects a smaller measured circle size and narrower bar width', () => {
+    const circle = 60
+    const narrow = dockLayout({ bar: 620, tabs: 360, circle }, 'folded')
+    expect(narrow.tabs).toEqual({ left: 0, width: circle })
+    expect(narrow.search).toEqual({ left: 620 - circle, width: circle })
+    expect(narrow.mini).toEqual({ left: circle + DOCK_INNER, width: 620 - 2 * (circle + DOCK_INNER) })
   })
 })

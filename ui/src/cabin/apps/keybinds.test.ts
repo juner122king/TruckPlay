@@ -147,6 +147,16 @@ describe('keybinds', () => {
     expect(binds.press('volumeUp')).toBeNull()
   })
 
+  it('returns silent volume feedback when the player already shows its own volume slider', () => {
+    const music = player(0.5, true)
+    music.it.volumeShown = () => true
+    const binds = keybinds([music.it])
+    expect(binds.press('volumeUp')).toEqual({ kind: 'volume', volume: 0.55, silent: true })
+    expect(music.state.volume).toBeCloseTo(0.55)
+    music.it.volumeShown = () => false
+    expect(binds.press('volumeDown')).toEqual({ kind: 'volume', volume: 0.5 })
+  })
+
   it('stops following the players once stopped', () => {
     const spotify = player(0.5)
     const binds = keybinds([spotify.it])

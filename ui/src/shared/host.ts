@@ -99,16 +99,7 @@ export interface Telemetry {
   trailerLength?: number
 }
 
-export type ClusterDesign =
-  | 'dials'
-  | 'bars'
-  | 'music'
-  | 'map'
-  | 'mapDials'
-  | 'service'
-  | 'trip'
-  | 'job'
-  | 'assist'
+export type ClusterDesign = 'dials' | 'bars' | 'music' | 'map' | 'mapDials' | 'service' | 'trip' | 'job' | 'assist'
 
 export const CLUSTER_DESIGNS: readonly ClusterDesign[] = [
   'dials',
@@ -1573,9 +1564,18 @@ export type AppleMusicCommand =
   | { action: 'signIn' }
   | { action: 'signOut' }
   | { action: 'ask'; id: number; question: AppleMusicQuestion }
-  /** An album, playlist, station, artist or song (`id`), or a list of songs (`songs`), from `index`; with
-   * neither, play on. */
-  | { action: 'play'; id?: string; songs?: string[]; index?: number; shuffle?: boolean }
+  /** An album, playlist, station, artist or song (`id`), or a list of songs (`songs`), from `index` (or `songId`),
+   * optionally at `position` seconds and with `repeat`; with neither `id` nor `songs`, play on. */
+  | {
+      action: 'play'
+      id?: string
+      songs?: string[]
+      index?: number
+      shuffle?: boolean
+      position?: number
+      repeat?: AppleMusicRepeat
+      songId?: string
+    }
   | { action: 'pause' }
   | { action: 'next' }
   | { action: 'previous' }
@@ -1633,8 +1633,8 @@ export interface AppleMusicTrack {
 
 export interface AppleMusicSection {
   title: string
-  /** Big cards with the editors' pictures, a shelf of covers, what was played lately, or songs. */
-  style: 'hero' | 'shelf' | 'recent' | 'songs'
+  /** Big cards with the editors' pictures, Home's Top Picks, a shelf of covers, what was played lately, or songs. */
+  style: 'hero' | 'picks' | 'shelf' | 'recent' | 'songs'
   items: AppleMusicItem[]
   songs: AppleMusicTrack[]
 }
@@ -1728,8 +1728,10 @@ export interface AppleMusicPlayback {
   preview: boolean
   shuffle: boolean
   repeat: AppleMusicRepeat
-  /** The page's player's volume, 0 to 1. */
+  /** The player's volume, 0 to 1. */
   volume: number | null
+  /** Current track's index in MusicKit's queue (for resuming from the same place). */
+  queueIndex?: number
   next: AppleMusicTrack[]
 }
 

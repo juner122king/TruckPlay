@@ -1,3 +1,4 @@
+import { useCabin } from '../../state/store'
 import { type MusicPlayer, pauseMusicWithGame } from '../musicWithGame'
 import { appleMusic, currentTrack, pauseNow, playingNow, resumeNow, setVolume, skip, useAppleMusic } from './appleMusic'
 
@@ -13,6 +14,11 @@ export const appleMusicPlayer: MusicPlayer = {
   volume: () => useAppleMusic.getState().playback?.volume ?? null,
   sendVolume: (share) => appleMusic({ action: 'volume', percent: Math.round(share * 100) }),
   setVolume: (share) => setVolume(share, true),
+  volumeShown: () => {
+    const route = useCabin.getState().navigation.route
+    const state = useAppleMusic.getState()
+    return route.kind === 'app' && route.app === 'music' && state.nowPlaying && state.playback?.volume !== null
+  },
   skip,
   // Started: playing, its sound come (asked to play, it shows playing at once, loading until Apple Music
   // confirms: the fade in waits for that).

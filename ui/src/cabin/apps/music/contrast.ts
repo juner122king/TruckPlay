@@ -8,11 +8,10 @@ import { type RefObject, useEffect, useState } from 'react'
  */
 
 /** Things whose colour is their `--cover` when they have no picture. */
-const COVERED = '.am-cover, .am-hero-art, .am-category, .am-artist-head'
+const COVERED = '.am-cover, .am-hero-art, .am-category, .am-artist-head, .am-pick-card, .am-backdrop'
 
-/** A colour's relative luminance (0 black, 1 white), as WCAG counts it; `null` if it isn't a colour read
- * here (`#rgb`, `#rrggbb`, `rgb(…)`). */
-export function luminance(color: string): number | null {
+/** Parses `#rgb`, `#rrggbb`, or `rgb(...)` into `[r, g, b]`; `null` otherwise. */
+function parseColor(color: string): Rgb | null {
   const value = color.trim()
   let channels: number[] | null = null
   const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value)
@@ -24,6 +23,14 @@ export function luminance(color: string): number | null {
     if (rgb) channels = [rgb[1], rgb[2], rgb[3]].map(Number)
   }
   if (!channels || channels.some((c) => Number.isNaN(c))) return null
+  return [channels[0], channels[1], channels[2]]
+}
+
+/** A colour's relative luminance (0 black, 1 white), as WCAG counts it; `null` if it isn't a colour read
+ * here (`#rgb`, `#rrggbb`, `rgb(…)`). */
+export function luminance(color: string): number | null {
+  const channels = parseColor(color)
+  if (!channels) return null
   return channelsLuminance(channels[0], channels[1], channels[2])
 }
 
@@ -164,6 +171,41 @@ export function useWordsOver(src: string | null, appearance: Look, backdrops: Re
   return src && colour ? wordsOver(colour, appearance, backdrops[appearance]) : appearance
 }
 
+/** Threshold above which an album cover is treated as light (dark text on light backdrop) rather than dark
+ * (white text on dark backdrop), regardless of the cab's light or dark appearance. */
+export const COVER_LIGHT = 0.36
+
+/** Whether an album cover of average colour `cover` is light (`'light'` -> `words-dark`) or dark
+ * (`'dark'` -> `words-light`), independent of the cab's appearance. */
+export function coverLookFromRgb(cover: Rgb): Look {
+  return channelsLuminance(cover[0], cover[1], cover[2]) >= COVER_LIGHT ? 'light' : 'dark'
+}
+
+/** Whether a CSS fallback cover colour is light (`'light'`) or dark (`'dark'`), independent of appearance. */
+export function coverLookFromColor(color: string): Look {
+  const rgb = parseColor(color)
+  return rgb ? coverLookFromRgb(rgb) : 'dark'
+}
+
+/** Now Playing's look from the cover itself (light cover -> `'light'`, dark cover -> `'dark'`), in either cab
+ * appearance: starts immediately from `fallbackColor` (Apple Music's `bgColor`), then refines from the cover
+ * picture's pixels once read. */
+export function useCoverLook(src: string | null, fallbackColor: string): Look {
+  const [sampled, setSampled] = useState<{ src: string; look: Look } | null>(null)
+  useEffect(() => {
+    if (!src) return
+    let current = true
+    void averageOf(src).then((read) => {
+      if (current && read) setSampled({ src, look: coverLookFromRgb(read) })
+    })
+    return () => {
+      current = false
+    }
+  }, [src])
+  if (src && sampled?.src === src) return sampled.look
+  return coverLookFromColor(fallbackColor)
+}
+
 /** The luminance of a picture where `x, y` (the page's) falls on it, drawn to cover its box (`null` while its
  * pixels load, or if they can't be read). */
 export function pictureAt(picture: HTMLImageElement, x: number, y: number): number | null {
@@ -185,7 +227,9 @@ export function pictureAt(picture: HTMLImageElement, x: number, y: number): numb
 
 /** How light the page is at `x, y`, under `bar`. */
 function lightAt(bar: HTMLElement, x: number, y: number, page: number): number {
-  const under = document.elementsFromPoint(x, y).find((each) => !bar.contains(each) && !each.closest('.am-toast'))
+  const under = document
+    .elementsFromPoint(x, y)
+    .find((each) => !bar.contains(each) && !each.closest('.am-dock, .am-toast'))
   if (!under) return page
   const covered = under.closest<HTMLElement>(COVERED)
   const picture =
@@ -198,18 +242,23 @@ function lightAt(bar: HTMLElement, x: number, y: number, page: number): number {
   return luminance(color) ?? page
 }
 
-/** How often the bar looks again while shown (and as the page scrolls). */
-const LOOK_EVERY = 200
+/** How often the bar looks again while idle (ms). */
+const LOOK_EVERY = 250
+/** Minimum interval between scroll-triggered backdrop samples (ms): at most 10 times a second. */
+export const SCROLL_THROTTLE_MS = 100
 
-/** Whether what's under `bar` is light, looked at while `shown`: changed only when two looks in a row say
- * so. */
-export function useBackdropLight(bar: RefObject<HTMLElement | null>, shown: boolean): boolean {
-  const [light, setLight] = useState(false)
+/** Whether what's under `bar` is light, looked at while `shown`: throttled to at most 10 times a second while
+ * scrolling so Apple Music pages scroll lightly, and changed only when two looks in a row agree. */
+export function useBackdropLight(bar: RefObject<HTMLElement | null>, shown: boolean, initialLight = false): boolean {
+  const [light, setLight] = useState(initialLight)
   useEffect(() => {
     if (!shown) return
     let showing = light
     let pending = 0
+    let lastLook = 0
+    let trailing: ReturnType<typeof setTimeout> | undefined
     const look = () => {
+      lastLook = performance.now()
       const element = bar.current
       if (!element) return
       const box = element.getBoundingClientRect()
@@ -229,17 +278,43 @@ export function useBackdropLight(bar: RefObject<HTMLElement | null>, shown: bool
         setLight(wanted)
       }
     }
+    const onScroll = () => {
+      const elapsed = performance.now() - lastLook
+      if (elapsed >= SCROLL_THROTTLE_MS) {
+        clearTimeout(trailing)
+        trailing = undefined
+        look()
+      } else if (!trailing) {
+        trailing = setTimeout(() => {
+          trailing = undefined
+          look()
+        }, SCROLL_THROTTLE_MS - elapsed)
+      }
+    }
     look()
     const timer = setInterval(look, LOOK_EVERY)
-    document.addEventListener('scroll', look, { capture: true, passive: true })
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true })
     return () => {
       clearInterval(timer)
-      document.removeEventListener('scroll', look, { capture: true })
+      clearTimeout(trailing)
+      document.removeEventListener('scroll', onScroll, { capture: true })
     }
     // Started again only as it's shown or hidden; what shows carries on from `showing`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bar, shown])
   return light
+}
+
+/** The words to show over a solid CSS colour (`#rgb`, `#rrggbb`, `rgb(…)`) with optional veil: picks whichever
+ * of white (`dark` look) or black (`light` look) has stronger WCAG contrast, preferring white when both read well
+ * on mid-dark colours. */
+export function wordsOverColor(color: string, appearance: Look): Look {
+  const lum = luminance(color)
+  if (lum === null) return appearance
+  const onWhite = contrast(1, lum)
+  const onBlack = contrast(0, lum)
+  if (onWhite >= READS && onBlack >= READS) return appearance
+  return onBlack > onWhite ? 'light' : 'dark'
 }
 
 /** The class for a look's words over a cover (shell.css): `words-dark` for the light look's, `words-light` for

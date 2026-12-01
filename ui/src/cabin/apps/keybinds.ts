@@ -17,7 +17,7 @@ export const BRIGHTNESS_STEP = 1 / 16
 
 /** What a keybind did, to show in the top HUD. */
 export type KeybindFeedback =
-  { kind: 'volume'; volume: number } | { kind: 'track'; direction: 1 | -1; title: string | null }
+  { kind: 'volume'; volume: number; silent?: boolean } | { kind: 'track'; direction: 1 | -1; title: string | null }
 
 const PLAYBACK_INTENTS = new Set(['play', 'resume', 'load', 'next', 'previous', 'selectEpisode', 'started'])
 
@@ -104,7 +104,7 @@ export function keybinds(players: readonly MusicPlayer[]): {
       stopFade(player.name)
       const next = stepped(volume, action === 'volumeUp' ? 1 : -1)
       player.setVolume(next)
-      return { kind: 'volume', volume: next }
+      return player.volumeShown?.() ? { kind: 'volume', volume: next, silent: true } : { kind: 'volume', volume: next }
     },
     stop() {
       stopIntent()

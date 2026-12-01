@@ -15,12 +15,37 @@ const STEP_MS = 30
 const running = new Map<string, () => void>()
 /** Each player's level as a fade last sent it (gone once a fade ends where it should). */
 const levels = new Map<string, number>()
+/** Each player's original user-chosen volume before a fade began, so mid-fade echoes can't lower it. */
+const targets = new Map<string, number>()
+/** Grace window after a fade ends during which stale async volume echoes from WebViews are still ignored. */
+const settling = new Map<string, number>()
 /** Each player's fade in waiting for it to play again (`playAndFadeIn`), to call off as anything else comes. */
 const waiting = new Map<string, () => void>()
+
+const SETTLE_MS = 400
 
 /** The level `key`'s player was last faded to, if a fade left it somewhere (one stopped half way). */
 export function levelOf(key: string): number | undefined {
   return levels.get(key)
+}
+
+/** The user-chosen target volume remembered when a fade started for `key`, if any. */
+export function targetOf(key: string): number | undefined {
+  return targets.get(key)
+}
+
+/** True while a fade or fade-in wait is active for `key`, or briefly after while async volume echoes settle. */
+export function isFading(key: string, now = performance.now()): boolean {
+  if (running.has(key) || waiting.has(key) || levels.has(key)) return true
+  const until = settling.get(key)
+  if (until === undefined) return false
+  if (now < until) return true
+  settling.delete(key)
+  return false
+}
+
+function markSettling(key: string): void {
+  settling.set(key, performance.now() + SETTLE_MS)
 }
 
 /**
@@ -65,6 +90,8 @@ export function stopFade(key: string): void {
   running.get(key)?.()
   waiting.get(key)?.()
   levels.delete(key)
+  targets.delete(key)
+  settling.delete(key)
 }
 
 /** How long the music fades out as the player leaves the game, and in as they come back, ms (owner
@@ -77,20 +104,24 @@ const PLAY_WAIT_MS = 2000
 /** Fades `player` out, pauses it, and sets its volume back (unheard): the player leaving the game. With no
  * volume to fade, it just pauses. */
 export function fadeOutAndPause(player: MusicPlayer): void {
-  const volume = player.volume()
+  const volume = targetOf(player.name) ?? player.volume()
   if (volume === null || volume <= 0) {
     player.pauseHere()
     return
   }
+  targets.set(player.name, volume)
   const from = levelOf(player.name) ?? volume
   if (from <= 0) {
     // Silent already (back a moment ago, its fade in still waiting for it to play): paused at once.
     stopFade(player.name)
+    markSettling(player.name)
     player.pauseHere()
     player.sendVolume(volume)
     return
   }
   fade(player.name, player.sendVolume, from, 0, FADE_OUT_MS, () => {
+    targets.delete(player.name)
+    markSettling(player.name)
     player.pauseHere()
     player.sendVolume(volume)
   })
@@ -99,17 +130,22 @@ export function fadeOutAndPause(player: MusicPlayer): void {
 /** Plays `player` on and fades it in once it plays (it takes a moment to start again): the player back in the
  * game. Still playing (back before the fade out ended): faded back up from where it got to. */
 export function playAndFadeIn(player: MusicPlayer): void {
-  const volume = player.volume()
+  const volume = targetOf(player.name) ?? player.volume()
   if (volume === null || volume <= 0) {
     stopFade(player.name)
     player.resumeHere()
     return
   }
+  targets.set(player.name, volume)
   if (player.playingHere()) {
-    fade(player.name, player.sendVolume, levelOf(player.name) ?? volume, volume, FADE_IN_MS)
+    fade(player.name, player.sendVolume, levelOf(player.name) ?? volume, volume, FADE_IN_MS, () => {
+      targets.delete(player.name)
+      markSettling(player.name)
+    })
     return
   }
-  stopFade(player.name)
+  running.get(player.name)?.()
+  waiting.get(player.name)?.()
   levels.set(player.name, 0)
   player.sendVolume(0)
   // Waiting for it to play, until it does or anything else comes for it (a fade, a stop: the player away
@@ -125,7 +161,10 @@ export function playAndFadeIn(player: MusicPlayer): void {
   const begin = () => {
     if (over) return
     callOff()
-    fade(player.name, player.sendVolume, 0, volume, FADE_IN_MS)
+    fade(player.name, player.sendVolume, 0, volume, FADE_IN_MS, () => {
+      targets.delete(player.name)
+      markSettling(player.name)
+    })
   }
   // Listening before it's asked to play: a player that shows itself playing the moment it's asked (Spotify,
   // YouTube Music) says so in that call, and missed, the fade waited out PLAY_WAIT_MS in silence (owner

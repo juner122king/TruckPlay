@@ -389,7 +389,7 @@ export const strings: Strings = {
       if (minutes < 60) return `${count}, ${minutes === 1 ? '1 minute' : `${minutes} minutes`}`
       const hours = Math.floor(minutes / 60)
       const rest = minutes % 60
-      return `${count}, ${hours === 1 ? '1 hour' : `${hours} hours`}${rest ? ` ${rest} minutes` : ''}`
+      return `${count}, ${hours === 1 ? '1 hour' : `${hours} hours`}${rest ? ` ${rest === 1 ? '1 minute' : `${rest} minutes`}` : ''}`
     },
     topSongs: 'Top Songs',
     play: 'Play',

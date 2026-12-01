@@ -142,4 +142,21 @@ describe('the music with the game', () => {
     expect(state.resumes).toBe(1)
     expect(state.sent).toEqual([])
   })
+
+  it('rapidly opening and closing the menu never steps the volume down even if sendVolume echoes into volume()', () => {
+    const { it: music, state } = player(0.8)
+    let echoed = 0.8
+    music.volume = () => echoed
+    music.sendVolume = (share) => {
+      echoed = share
+      state.sent.push(share)
+    }
+    for (let i = 0; i < 4; i++) {
+      fadeOutAndPause(music)
+      vi.advanceTimersByTime(180)
+      playAndFadeIn(music)
+      vi.advanceTimersByTime(350)
+      expect(echoed).toBeCloseTo(0.8, 5)
+    }
+  })
 })

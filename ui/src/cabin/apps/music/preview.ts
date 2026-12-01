@@ -262,11 +262,13 @@ function playlistItem(playlist: Playlist): AppleMusicItem {
 }
 
 const STATIONS: AppleMusicItem[] = [
-  { name: 'TruckPlay Radio 1', by: 'The new music that matters.', color: '#e0324a', live: true },
-  { name: 'Highway Hits', by: 'Hits for the whole route.', color: '#2a6fd6', live: true },
-  { name: 'Rock Station', by: '', color: '#8a2e1e', live: false },
-  { name: 'Chill Station', by: '', color: '#3a8a7a', live: false },
-  { name: 'Country Station', by: '', color: '#a8742d', live: false },
+  { name: 'TruckPlay Radio 1', by: 'The new music that matters.', color: '#242428', live: true },
+  { name: 'Highway Hits', by: 'Hits for the whole route.', color: '#1f4e8c', live: true },
+  { name: 'Country Live', by: 'Wide skies and steel guitars.', color: '#8a5a3c', live: true },
+  { name: 'Night Chill Live', by: 'Late-night miles, low lights.', color: '#2a6b68', live: true },
+  { name: 'Rock Station', by: 'Guitars for the long haul.', color: '#8a2e1e', live: false },
+  { name: 'Chill Station', by: 'Easy listening on the motorway.', color: '#3a8a7a', live: false },
+  { name: 'Country Station', by: 'Classic and modern country.', color: '#a8742d', live: false },
 ].map((station, i) => ({
   id: `stations:ra.${i}`,
   kind: 'station',
@@ -338,15 +340,19 @@ const NEW: AppleMusicPage = {
 }
 
 const RADIO: AppleMusicPage = {
-  sections: [hero(STATIONS.slice(0, 2), ['LIVE', 'LIVE']), shelf('Top Stations', STATIONS.slice(2))],
+  sections: [hero(STATIONS.slice(0, 4), ['LIVE', 'LIVE', 'LIVE', 'LIVE']), shelf('Top Stations', STATIONS.slice(4))],
 }
 
 const HOME: AppleMusicPage = {
   sections: [
+    {
+      title: 'Top Picks for You',
+      style: 'picks',
+      items: [playlists[4], albums[5], playlists[3], albums[6], albums[1]],
+      songs: [],
+    },
     { title: '', style: 'recent', items: [albums[2], playlists[1], albums[0], STATIONS[0], playlists[2]], songs: [] },
-    shelf('Top Picks for You', [playlists[4], albums[5], playlists[3], albums[6], albums[1]]),
     shelf('Made for You', playlists.slice(0, 4)),
-    shelf('Recently Played', [albums[3], albums[7], playlists[5]]),
   ],
 }
 
