@@ -780,6 +780,7 @@ export interface Strings {
       settings: string
       support: string
       waybill: string
+      market: string
       inspection: string
       hos: string
     }
@@ -821,8 +822,11 @@ export interface Strings {
       noTelemetryTitle: string
       noTelemetryDesc: string
       previewBadge: string
+      previewWaybill: string
+      previewMarket: string
       openInspection: string
       openHos: string
+      openMarket: string
       statusPickup: string
       statusInTransit: string
       specialTransport: string
@@ -916,6 +920,130 @@ export interface Strings {
       legendDrive: string
       legendRest: string
       legendBuffer: string
+    }
+    market: {
+      title: string
+      modeFreight: string
+      modeQuick: string
+      searchHint: string
+      searchLabel: string
+      refresh: string
+      refreshing: string
+      syncJustNow: string
+      syncMinutesAgo: (mins: number) => string
+      syncFromSave: (slot: string) => string
+      offerCount: (shown: number, total: number) => string
+      spotlightTitle: string
+      spotlightBestOverall: string
+      spotlightNearbyBest: string
+      spotlightRateKing: string
+      spotlightTopPayout: string
+      spotlightScore: (score: number) => string
+      spotlightCollapse: string
+      spotlightExpand: string
+      spotlightDispatchNow: string
+      spotlightAddStopNow: string
+      sortRecommended: string
+      sortUnitPrice: string
+      sortEffectiveRate: string
+      sortTotalReward: string
+      sortDistance: string
+      sortPickupDistance: string
+      sortExpiry: string
+      sortAsc: string
+      sortDesc: string
+      sortAnnounce: (label: string, dir: string, count: number) => string
+      radiusAll: string
+      filterDiscovered: string
+      filterUrgent: string
+      filterValuable: string
+      filterFragile: string
+      filterAdr: string
+      filterHeavy: string
+      resetFilters: string
+      badgeBestOverall: string
+      badgeNearbyBest: string
+      badgeRateKing: string
+      badgeTopPayout: string
+      badgeReturnHq: string
+      badgeReturnGarage: string
+      badgeUrgent: string
+      badgeImportant: string
+      badgeValuable: string
+      badgeFragile: string
+      badgeAdr: (cls: number) => string
+      badgeHeavy: string
+      badgeArticulated: string
+      badgeEstimated: string
+      badgeSkillLocked: string
+      badgeHosDirect: string
+      badgeFuelDirect: string
+      badgeCompanyTruck: string
+      reasonNearPickup: (dist: string) => string
+      reasonHighNetRate: (rate: string) => string
+      reasonHighUnitRate: (rate: string) => string
+      reasonCompanyTruck: string
+      reasonTopPayout: string
+      reasonReturnHq: string
+      reasonReturnGarage: string
+      reasonHosDirect: string
+      reasonUrgentBonus: string
+      reasonValuableCargo: string
+      reasonNoFerry: string
+      pickupAway: (dist: string) => string
+      pickupUnknown: string
+      haulLength: string
+      pickupDistance: string
+      totalReward: string
+      unitRate: string
+      effectiveRateLabel: string
+      netAfterFerry: string
+      expiresIn: string
+      ferryIncluded: (cost: string, duration: string) => string
+      ferryIncludedQuick: (duration: string) => string
+      scoreBreakdownTitle: string
+      scoreNetRate: string
+      scoreQuickRate: string
+      scoreProximity: string
+      scoreVolume: string
+      scoreFeasibility: string
+      scoreQuickFeasibility: string
+      payoutBreakdownTitle: string
+      fixedFee: string
+      baseFreight: string
+      levelBonus: (level: number) => string
+      skillBonus: string
+      urgencyBonus: string
+      ferryCost: string
+      skillLockedWarn: string
+      navigatePickup: string
+      addPickupStop: string
+      quickJobDirectTip: string
+      quickJobDirectShort: string
+      openInMaps: string
+      loadMore: (remaining: number) => string
+      navSuccessGo: (place: string) => string
+      navSuccessStop: (place: string) => string
+      navNoMapPlace: string
+      navFailed: string
+      refreshQuickSaveSent: (key?: string | null) => string
+      refreshKeyUnbound: string
+      refreshGamePaused: string
+      refreshDone: string
+      emptyNoSaveTitle: string
+      emptyNoSaveDesc: string
+      emptyNoMatchTitle: string
+      emptyNoMatchDesc: string
+      scopeFootnote: string
+      filterButton: string
+      filterSheetTitle: string
+      sortSectionTitle: string
+      radiusSectionTitle: string
+      tagsSectionTitle: string
+      searchButton: string
+      done: string
+      backToList: string
+      payoutDetails: string
     }
   }
   /** Safari's words, as an iPad's Safari says them (iPadOS 26), in the cab's language. */
@@ -1140,6 +1268,7 @@ export interface Strings {
       notInGame: string
       busy: string
       unsupported: string
+      keyUnbound: string
       noAnswer: string
       previewSimulated: string
       navAdded: (place: string, distance?: string) => string

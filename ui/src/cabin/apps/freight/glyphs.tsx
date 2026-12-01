@@ -384,84 +384,224 @@ export function TachographRing({
   restDueText: string
   fatigueLabel: string
 }) {
-  const filterId = useId()
-  const gradId = useId()
-  const dialGradId = useId()
   const r = 74
   const circumference = 2 * Math.PI * r
   const remainingPercent = Math.max(0, Math.min(100, 100 - fatiguePercent))
   const dashOffset = circumference - (remainingPercent / 100) * circumference
-  const angle = (remainingPercent / 100) * 2 * Math.PI - Math.PI / 2
-  const tipX = 100 + r * Math.cos(angle)
-  const tipY = 100 + r * Math.sin(angle)
 
   return (
     <div className={`fr-tacho-ring level-${level}`}>
       <svg viewBox="0 0 200 200" className="fr-tacho-svg" aria-hidden="true">
-        <defs>
-          <filter id={filterId} x="-18%" y="-18%" width="136%" height="136%">
-            <feGaussianBlur stdDeviation="2.6" result="glow" />
-            <feComposite in="SourceGraphic" in2="glow" operator="over" />
-          </filter>
-          <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="var(--tacho-start)" />
-            <stop offset="100%" stopColor="var(--tacho-end)" />
-          </linearGradient>
-          <radialGradient id={dialGradId} cx="50%" cy="32%" r="68%">
-            <stop offset="0%" stopColor="var(--fr-dial-highlight)" />
-            <stop offset="100%" stopColor="var(--fr-dial-core)" />
-          </radialGradient>
-        </defs>
+        {/* Clean calibrated hour ticks (11 major hour indices) */}
+        {TACHO_TICKS.map((tick) =>
+          tick.major ? (
+            <line
+              key={tick.index}
+              x1="100"
+              y1="9"
+              x2="100"
+              y2="16"
+              className="fr-tacho-tick major"
+              transform={`rotate(${tick.deg} 100 100)`}
+            />
+          ) : null,
+        )}
 
-        {/* Outer machined bezel ring */}
-        <circle cx="100" cy="100" r="96" className="fr-tacho-bezel" />
-
-        {/* 66 calibrated ticks (11 major hour indices + 55 sub-ticks) */}
-        {TACHO_TICKS.map((tick) => (
-          <line
-            key={tick.index}
-            x1="100"
-            y1={tick.major ? '7.5' : '10.5'}
-            x2="100"
-            y2={tick.major ? '16' : '14.5'}
-            className={tick.major ? 'fr-tacho-tick major' : 'fr-tacho-tick'}
-            transform={`rotate(${tick.deg} 100 100)`}
-          />
-        ))}
-
-        {/* Recessed inner dial plate & reference hairline */}
-        <circle cx="100" cy="100" r="64" fill={`url(#${dialGradId})`} className="fr-tacho-dial" />
-        <circle cx="100" cy="100" r="64" className="fr-tacho-dial-rim" />
-
-        {/* Sweeping remaining-hours track and active arc */}
-        <circle cx="100" cy="100" r={r} fill="none" className="fr-tacho-track" strokeWidth="9.5" />
+        {/* Crisp flat Apple-style progress ring */}
+        <circle cx="100" cy="100" r={r} fill="none" className="fr-tacho-track" strokeWidth="12" />
         <circle
           cx="100"
           cy="100"
           r={r}
           fill="none"
-          stroke={`url(#${gradId})`}
+          stroke="var(--tacho-color)"
           className="fr-tacho-arc"
-          strokeWidth="9.5"
+          strokeWidth="12"
           strokeDasharray={circumference}
           strokeDashoffset={dashOffset}
           strokeLinecap="round"
           transform="rotate(-90 100 100)"
-          filter={`url(#${filterId})`}
         />
-
-        {/* Machined luminous tip */}
-        {remainingPercent > 2 && <circle cx={tipX} cy={tipY} r="5.2" className="fr-tacho-tip" />}
       </svg>
 
       <div className="fr-tacho-center">
-        <span className="fr-tacho-scale-tag">11H MAX</span>
         <span className="fr-tacho-time">{restDueText}</span>
-        <span className="fr-tacho-divider" aria-hidden="true" />
         <span className={`fr-status-pill compact ${level === 'fresh' ? 'good' : level === 'normal' ? 'info' : 'bad'}`}>
           {fatigueLabel}
         </span>
       </div>
     </div>
+  )
+}
+
+export function MarketGlyph({ size = 20 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.95"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="18" height="16" rx="2.6" />
+      <line x1="7.2" y1="9.2" x2="16.8" y2="9.2" />
+      <line x1="7.2" y1="13.5" x2="13.2" y2="13.5" />
+      <circle cx="16.4" cy="15.2" r="2.1" />
+    </svg>
+  )
+}
+
+export function FilterGlyph({ size = 19 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <line x1="4" y1="7" x2="20" y2="7" />
+      <line x1="7" y1="12" x2="17" y2="12" />
+      <line x1="10" y1="17" x2="14" y2="17" />
+    </svg>
+  )
+}
+
+export function BackChevronGlyph({ size = 22 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="15 5 8 12 15 19" />
+    </svg>
+  )
+}
+
+export function RightChevronGlyph({ size = 18 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="9 5 16 12 9 19" />
+    </svg>
+  )
+}
+
+export function RefreshGlyph({ size = 15 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M20.2 11a8.2 8.2 0 1 0-2.1 5.6" />
+      <polyline points="20.4 5.2 20.4 11 14.6 11" />
+    </svg>
+  )
+}
+
+export function NavPinGlyph({ size = 15 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polygon points="3 11 21 3 13 21 11 13 3 11" />
+    </svg>
+  )
+}
+
+export function FerryGlyph({ size = 14 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 17.5c1.6 1.2 3.2 1.2 4.8 0 1.6 1.2 3.2 1.2 4.8 0 1.6 1.2 3.2 1.2 4.8 0 1.3 1 2.5 1.2 3.6.5" />
+      <path d="M5 14.5 6.8 9h10.4L19 14.5" />
+      <path d="M9 9V5.5h6V9" />
+    </svg>
+  )
+}
+
+export function LockGlyph({ size = 13 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="4.5" y="10.5" width="15" height="10" rx="2.2" />
+      <path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" />
+    </svg>
+  )
+}
+
+export function ChevronGlyph({ size = 14, rotated = false }: { size?: number; rotated?: boolean }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={rotated ? { transform: 'rotate(180deg)' } : undefined}
+      aria-hidden="true"
+    >
+      <polyline points="6 9 12 15 18 9" />
+    </svg>
   )
 }

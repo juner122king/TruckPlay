@@ -393,6 +393,76 @@ export interface CompanySnapshot {
   usedTrucks: UsedTruckOffer[]
 }
 
+export interface PlayerSkills {
+  experiencePoints: number
+  /** 6-bit bitmask of unlocked ADR / Hazmat classes (0..=63). */
+  adr: number
+  longDist: number
+  /** High-value cargo skill (`heavy` in `game.sii`). */
+  heavy: number
+  fragile: number
+  urgent: number
+  mechanical: number
+}
+
+export interface PayoutBreakdown {
+  fixedRevenue: number
+  baseRevenue: number
+  levelBonus: number
+  skillBonus: number
+  urgencyBonus: number
+  totalReward: number
+  unitPricePerKm: number
+}
+
+export interface JobMarketOffer {
+  id: string
+  sourceCompanyId: string
+  sourceCompanyName: string
+  sourceCityId: string
+  sourceCityName: string
+  sourceCityNative: string
+  destCompanyId: string
+  destCompanyName: string
+  destCityId: string
+  destCityName: string
+  destCityNative: string
+  cargoId: string
+  cargoName: string
+  cargoMassKg: number
+  unitsCount: number
+  distanceKm: number
+  urgency: number
+  expirationTime: number
+  ferryTime: number
+  ferryPrice: number
+  adrClass: number
+  fragile: boolean
+  valuable: boolean
+  heavy: boolean
+  overweight: boolean
+  isArticulated: boolean
+  hasCompanyTruck: boolean
+  companyTruck?: string | null
+  trailerDefinition?: string | null
+  sourceDiscovered: boolean
+  skillUnlocked: boolean
+  estimated: boolean
+  freight: PayoutBreakdown
+  quick?: PayoutBreakdown | null
+}
+
+export interface JobMarketSnapshot {
+  saveTimestampMs: number
+  saveGameTime: number
+  saveSlot: string
+  quickSaveBound: boolean
+  quickSaveKeyLabel?: string | null
+  playerLevel: number
+  skills: PlayerSkills
+  offers: JobMarketOffer[]
+}
+
 export type GameActionKind =
   | 'roadsideTowToService'
   | 'roadsideTowToRoad'
@@ -401,8 +471,9 @@ export type GameActionKind =
   | 'toggleHazardLights'
   | 'openGarageManager'
   | 'openGameDesktop'
+  | 'quickSave'
 
-export type GameActionAnswer = 'done' | 'gamePaused' | 'notInGame' | 'busy' | 'unsupported' | 'noAnswer'
+export type GameActionAnswer = 'done' | 'gamePaused' | 'notInGame' | 'busy' | 'unsupported' | 'keyUnbound' | 'noAnswer'
 
 export type PerformanceMode = 'auto' | 'lite' | 'quality'
 
@@ -463,6 +534,8 @@ export type HostMessage =
   | { type: 'garages'; owned: string[]; headquarters: string | null }
   /** Company financial, garage, hired driver, and used truck snapshot from the latest save. */
   | { type: 'company'; data: CompanySnapshot }
+  /** Priced, localized Freight Market / Quick Jobs pool parsed from the latest save and game definitions. */
+  | { type: 'jobMarket'; data: JobMarketSnapshot }
   /** The game plugin's answer to a `gameAction` request `id`. */
   | { type: 'gameActionAnswer'; id: number; answer: GameActionAnswer }
   /** The game's answer to the page's `route` request `id`. */
@@ -768,8 +841,10 @@ export type PageMessage =
   | { type: 'player'; command: PlayerCommand }
   /** What the Safari app asks of its pages (`westplay_host::safari::Command`). */
   | { type: 'safari'; command: SafariCommand }
-  /** An in-game action triggered by the Phone app (F7 assistance, hazards, garage/desktop shortcuts). */
+  /** An in-game action triggered by the Phone / Freight apps (F7 assistance, hazards, garage/desktop, quick save). */
   | { type: 'gameAction'; id: number; action: GameActionKind; autoConfirm?: boolean }
+  /** Requests a Freight Market snapshot refresh (optionally firing the bound Quick Save key). */
+  | { type: 'refreshJobMarket'; id: number; triggerQuickSave?: boolean }
 
 /** A Safari tab's page (`westplay_host::safari::TabState`): its address and title, whether it loads, whether it
  * can go back or forward, its icon's address, its colour at the top (a CSS colour), whether it's full screen,

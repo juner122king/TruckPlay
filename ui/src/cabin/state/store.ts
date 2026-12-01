@@ -13,6 +13,7 @@ import {
   type GameWeather,
   hasTruck,
   type JobInfo,
+  type JobMarketSnapshot,
   IS_DEMO,
   type KeybindAction,
   type LaneHint,
@@ -406,6 +407,10 @@ export interface LiveState {
   headquarters: string | null
   /** Company financial status, garage details, hired AI drivers, and used-truck market listings from the latest save. */
   company: CompanySnapshot | null
+  /** Priced, localized Freight Market / Quick Jobs snapshot parsed from the latest save and game definitions. */
+  jobMarket: JobMarketSnapshot | null
+  /** Wall-clock epoch ms when `jobMarket` was last received by the cabin UI. */
+  jobMarketReceivedAt: number | null
   /** The player plays on a map by HVT, which WestPlay doesn't allow: the game's language to say so in.
    * `null`: not (or not known yet). */
   hvtMap: { language: string | null } | null
@@ -486,6 +491,8 @@ export const useLive = create<LiveState>()(() => ({
   ownedGarages: [],
   headquarters: null,
   company: null,
+  jobMarket: null,
+  jobMarketReceivedAt: null,
   hvtMap: null,
   gameLanguage: previewLanguage(),
   chosenLanguage: null,
@@ -662,6 +669,9 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
         break
       case 'company':
         useLive.setState({ company: message.data })
+        break
+      case 'jobMarket':
+        useLive.setState({ jobMarket: message.data, jobMarketReceivedAt: Date.now() })
         break
       case 'gameActionAnswer':
         receiveGameActionAnswer(message.id, message.answer)

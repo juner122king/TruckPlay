@@ -11,21 +11,24 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use westplay_mapdata::economy::{self, EconomyCatalog, JobMarketSnapshot, SnapshotMeta};
 use westplay_mapdata::locale;
-use westplay_mapdata::save::{self, CompanySnapshot, Garages};
+use westplay_mapdata::save::{self, CompanySnapshot, Garages, RawJobMarket};
 use westplay_setup::game::Kind;
 use westplay_setup::profiles::{self, find_mod, is_hvt_map};
 use westplay_setup::{game, places};
 use westplay_shared::{BridgeMapping, GAME_ACTION_KEY_COUNT, TruckInfo};
 
 use crate::fitted::{self, SavedTruck};
-use crate::game_action::{parse_controls_keybinds, parse_display_keybind};
+use crate::game_action::{parse_controls_keybinds, parse_display_keybind, vk_display_name};
 use crate::speakers::{self, Speaker};
 
-/// How often to look for a newer save.
-const CHECK_EVERY: Duration = Duration::from_secs(10);
+/// How often to look for a newer save during normal driving.
+const CHECK_EVERY: Duration = Duration::from_secs(3);
+/// How often to poll during a burst refresh window (after Quick Save or job completion).
+const BURST_CHECK_EVERY: Duration = Duration::from_millis(250);
 
 /// What each newer save says.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -56,31 +59,63 @@ pub struct PartSpeakers {
     pub speakers: Option<Vec<Speaker>>,
 }
 
+enum WatchCommand {
+    Truck(Box<TruckInfo>),
+    Refresh(Duration),
+    UiLanguage(Option<String>),
+}
+
+#[derive(PartialEq, Eq)]
+struct CatalogKey {
+    kind: Kind,
+    game_dir: Option<PathBuf>,
+    mod_files: Vec<PathBuf>,
+    language: Option<String>,
+}
+
 pub struct PlayerWatch {
     pub updates: Receiver<Player>,
     pub speakers: Receiver<PartSpeakers>,
-    trucks: Sender<TruckInfo>,
+    pub job_markets: Receiver<JobMarketSnapshot>,
+    commands: Sender<WatchCommand>,
 }
 
 impl PlayerWatch {
     /// The truck the player is in now (the SDK's), for its parts' speakers.
     pub fn truck(&self, truck: TruckInfo) {
-        let _ = self.trucks.send(truck);
+        let _ = self.commands.send(WatchCommand::Truck(Box::new(truck)));
+    }
+
+    /// Wakes the watcher immediately and polls for a new save at 250ms cadence for up to `burst`.
+    pub fn request_refresh(&self, burst: Duration) {
+        let _ = self.commands.send(WatchCommand::Refresh(burst));
+    }
+
+    /// Updates the preferred UI language override (`zh_cn`, `en_us`, or `None` for the game's language).
+    pub fn set_ui_language(&self, language: Option<String>) {
+        let _ = self.commands.send(WatchCommand::UiLanguage(language));
     }
 
     /// Watches the files of the game the plugin says it's in (`bridge`); before any game runs, ETS2's, and after
     /// one closes, the last one's.
-    pub fn start(bridge: Arc<BridgeMapping>) -> Self {
+    pub fn start(bridge: Arc<BridgeMapping>, initial_ui_language: Option<String>) -> Self {
         let (sender, updates) = mpsc::channel();
         let (speakers_sender, speakers) = mpsc::channel();
-        let (trucks, truck_updates) = mpsc::channel::<TruckInfo>();
+        let (market_sender, job_markets) = mpsc::channel();
+        let (commands, cmd_rx) = mpsc::channel::<WatchCommand>();
         let _ = std::thread::Builder::new().name("westplay-player".into()).spawn(move || {
             // The game's Documents folder, and for the mods a profile plays its Workshop folder and version (if
             // it's found): looked for again as the game played changes.
             let mut kind = Kind::Ets2;
             let mut documents = places::game_documents(kind);
             let mut game = game::find(kind).into_iter().next();
-            let mut last: Option<(PathBuf, SystemTime, Option<SystemTime>)> = None;
+            let mut last: Option<(PathBuf, SystemTime, Option<SystemTime>, Option<SystemTime>)> = None;
+            let mut ui_language = initial_ui_language;
+            let mut burst_until: Option<Instant> = None;
+            // Cached economy & cargo catalog, rebuilt only when game, active mods, or resolved language changes.
+            let mut catalog_key: Option<CatalogKey> = None;
+            let mut catalog = EconomyCatalog::fallback(false);
+            let mut last_market: Option<(RawJobMarket, SnapshotMeta, Option<String>)> = None;
             // The truck the player is in, the save's trucks and the profile's mods' files (in load order), and
             // what the parts' speakers were last found from.
             let mut truck: Option<TruckInfo> = None;
@@ -94,8 +129,10 @@ impl PlayerWatch {
                     kind = played;
                     documents = places::game_documents(kind);
                     game = game::find(kind).into_iter().next();
-                    // Its saves, its trucks and its mods, from the start.
+                    // Its saves, its trucks, its mods, and its economy catalog, from the start.
                     (last, saved, mod_files, found_from) = (None, Vec::new(), Vec::new(), None);
+                    (catalog_key, last_market) = (None, None);
+                    catalog = EconomyCatalog::fallback(kind == Kind::Ats);
                     log!("player: {} ({:?})", kind.name(), documents.as_deref().map(Path::display));
                 }
                 // Steam Cloud keeps the game's profiles under the signed-in Steam account's `userdata`.
@@ -111,12 +148,17 @@ impl PlayerWatch {
                     of_selected.or_else(|| save::latest(dir, userdata.as_deref(), kind.steam_app()))
                 });
                 let stamped = latest.and_then(|path| Some((std::fs::metadata(&path).ok()?.modified().ok()?, path)));
-                // The profile's options (its time zones) are saved apart from its saves.
+                // The profile's options and keybinds are saved apart from its saves.
                 let options = stamped.as_ref().and_then(|(_, path)| profile_config(path));
                 let options_written = options.as_deref().and_then(|file| std::fs::metadata(file).ok()?.modified().ok());
+                let controls_path = stamped.as_ref().and_then(|(_, path)| profile_controls(path));
+                let controls_written =
+                    controls_path.as_deref().and_then(|file| std::fs::metadata(file).ok()?.modified().ok());
+
                 if let Some((modified, path)) = stamped
-                    && last.as_ref() != Some(&(path.clone(), modified, options_written))
+                    && last.as_ref() != Some(&(path.clone(), modified, options_written, controls_written))
                 {
+                    let save_changed = last.as_ref().is_none_or(|(p, m, _, _)| p != &path || *m != modified);
                     match read_units(&path) {
                         Ok(units) => {
                             let profile_units = save::profile_of(&path).and_then(|profile| read_units(&profile).ok());
@@ -131,28 +173,82 @@ impl PlayerWatch {
                             mod_files = found.into_iter().filter_map(|m| m.files).collect();
                             let config = options.as_deref().and_then(|file| std::fs::read_to_string(file).ok());
                             let controls_text =
-                                profile_controls(&path).and_then(|file| std::fs::read_to_string(file).ok());
-                            let keybinds =
-                                controls_text.as_deref().map(parse_controls_keybinds).unwrap_or_default();
-                            let display_key_vk =
-                                controls_text.as_deref().map(parse_display_keybind).unwrap_or(0);
+                                controls_path.as_deref().and_then(|file| std::fs::read_to_string(file).ok());
+                            let keybinds = controls_text.as_deref().map(parse_controls_keybinds).unwrap_or_default();
+                            let display_key_vk = controls_text.as_deref().map(parse_display_keybind).unwrap_or(0);
+                            let game_lang = documents.as_deref().and_then(game_language);
                             let player = Player {
                                 garages: save::garages(&units),
                                 company: save::company_snapshot(&units, profile_units.as_deref()),
                                 keybinds,
                                 display_key_vk,
                                 hvt_map,
-                                language: documents.as_deref().and_then(game_language),
+                                language: game_lang.clone(),
                                 time_zones: config.as_deref().is_some_and(time_zones),
                                 mph: config.as_deref().and_then(mph),
                             };
                             if sender.send(player).is_err() {
                                 return;
                             }
+
+                            // Refresh EconomyCatalog if game, active mods, or resolved language changed.
+                            let effective_lang = ui_language.clone().or_else(|| game_lang.clone());
+                            let next_key = CatalogKey {
+                                kind,
+                                game_dir: game.as_ref().map(|g| g.dir.clone()),
+                                mod_files: mod_files.clone(),
+                                language: effective_lang.clone(),
+                            };
+                            if catalog_key.as_ref() != Some(&next_key) {
+                                catalog = load_economy_catalog(
+                                    kind,
+                                    game.as_ref().map(|g| g.dir.as_path()),
+                                    &mod_files,
+                                    effective_lang.as_deref(),
+                                );
+                                catalog_key = Some(next_key);
+                            }
+
+                            let raw_market = save::raw_job_market(&units);
+                            let meta = SnapshotMeta {
+                                save_timestamp_ms: modified
+                                    .duration_since(UNIX_EPOCH)
+                                    .map_or(0, |d| d.as_millis() as u64),
+                                save_slot: path
+                                    .parent()
+                                    .and_then(|p| p.file_name())
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("autosave")
+                                    .to_owned(),
+                                quick_save_bound: keybinds[5] != 0,
+                                quick_save_key_label: vk_display_name(keybinds[5]),
+                            };
+                            let snapshot = catalog.build_job_market(&raw_market, meta.clone());
+                            log!(
+                                "job_market: {} offers from {} (level {}, quicksave={:?})",
+                                snapshot.offers.len(),
+                                meta.save_slot,
+                                snapshot.player_level,
+                                meta.quick_save_key_label
+                            );
+                            last_market = Some((raw_market, meta, game_lang));
+                            if market_sender.send(snapshot).is_err() {
+                                return;
+                            }
+                            if save_changed {
+                                burst_until = None;
+                            }
+                            last = Some((path, modified, options_written, controls_written));
                         }
-                        Err(error) => log!("save {}: {error}", path.display()),
+                        Err(error) => {
+                            log!("save {}: {error}", path.display());
+                            // During a burst refresh window the game may still be flushing `game.sii`; leave
+                            // `last` unset so the next 250ms tick retries cleanly once writing finishes.
+                            if burst_until.is_none() {
+                                last = Some((path, modified, options_written, controls_written));
+                            }
+                        }
                     }
-                    last = Some((path, modified, options_written));
                 }
                 // The speakers of the truck's parts, found again when the truck, its parts or the mods change.
                 if let (Some(truck), Some(game)) = (truck, game.as_ref())
@@ -168,15 +264,95 @@ impl PlayerWatch {
                         }
                     }
                 }
-                // Then the next truck, or a while.
-                match truck_updates.recv_timeout(CHECK_EVERY) {
-                    Ok(first) => truck = Some(truck_updates.try_iter().last().unwrap_or(first)),
+                // Wait for the next command or the next poll interval (250ms while bursting, 3s otherwise).
+                let wait = match burst_until {
+                    Some(until) => match until.checked_duration_since(Instant::now()) {
+                        Some(rem) if !rem.is_zero() => rem.min(BURST_CHECK_EVERY),
+                        _ => {
+                            burst_until = None;
+                            CHECK_EVERY
+                        }
+                    },
+                    None => CHECK_EVERY,
+                };
+                match cmd_rx.recv_timeout(wait) {
+                    Ok(first) => {
+                        let mut lang_changed = false;
+                        for cmd in std::iter::once(first).chain(cmd_rx.try_iter()) {
+                            match cmd {
+                                WatchCommand::Truck(t) => truck = Some(*t),
+                                WatchCommand::Refresh(burst) => {
+                                    let deadline = Instant::now() + burst;
+                                    burst_until = Some(burst_until.map_or(deadline, |prev| prev.max(deadline)));
+                                }
+                                WatchCommand::UiLanguage(lang) => {
+                                    if ui_language != lang {
+                                        ui_language = lang;
+                                        lang_changed = true;
+                                    }
+                                }
+                            }
+                        }
+                        if lang_changed && let Some((raw, meta, game_lang)) = &last_market {
+                            let effective_lang = ui_language.clone().or_else(|| game_lang.clone());
+                            let next_key = CatalogKey {
+                                kind,
+                                game_dir: game.as_ref().map(|g| g.dir.clone()),
+                                mod_files: mod_files.clone(),
+                                language: effective_lang.clone(),
+                            };
+                            if catalog_key.as_ref() != Some(&next_key) {
+                                catalog = load_economy_catalog(
+                                    kind,
+                                    game.as_ref().map(|g| g.dir.as_path()),
+                                    &mod_files,
+                                    effective_lang.as_deref(),
+                                );
+                                catalog_key = Some(next_key);
+                            }
+                            let snapshot = catalog.build_job_market(raw, meta.clone());
+                            if market_sender.send(snapshot).is_err() {
+                                return;
+                            }
+                        }
+                    }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
             }
         });
-        Self { updates, speakers, trucks }
+        Self { updates, speakers, job_markets, commands }
+    }
+}
+
+fn load_economy_catalog(
+    kind: Kind,
+    game_dir: Option<&Path>,
+    mod_files: &[PathBuf],
+    language: Option<&str>,
+) -> EconomyCatalog {
+    let is_ats = kind == Kind::Ats;
+    let Some(dir) = game_dir else {
+        return EconomyCatalog::fallback(is_ats);
+    };
+    let started = Instant::now();
+    match economy::mount_economy_files(dir, mod_files) {
+        Ok(files) => {
+            let catalog = EconomyCatalog::load(&files, language, is_ats);
+            log!(
+                "economy: loaded {} cargoes, {} companies, {} cities ({:?}) in {:.0} ms",
+                catalog.cargoes.len(),
+                catalog.companies.len(),
+                catalog.cities.len(),
+                language,
+                started.elapsed().as_secs_f32() * 1000.0
+            );
+            catalog
+        }
+        Err(error) => {
+            log!("economy: couldn't mount {}: {error}", dir.display());
+            EconomyCatalog::fallback(is_ats)
+        }
     }
 }
 

@@ -3,14 +3,7 @@ import { useClockStyle } from '../../state/hooks'
 import type { useLive } from '../../state/store'
 import { useText } from '../../state/text'
 import { HOS_BREAK_TONES, calculateJourneyTimeline, type evaluateHos } from './freight'
-import {
-  AlertTriangleGlyph,
-  BedRestGlyph,
-  CheckCircleGlyph,
-  CoffeeCupGlyph,
-  HosGlyph,
-  TachographRing,
-} from './glyphs'
+import { AlertTriangleGlyph, BedRestGlyph, CheckCircleGlyph, CoffeeCupGlyph, HosGlyph, TachographRing } from './glyphs'
 
 interface HosViewProps {
   job: ReturnType<typeof useLive.getState>['job']
@@ -93,15 +86,15 @@ export function HosView({
 
   return (
     <div className="fr-hos-layout">
-      {/* Left Instrument: Horological 11-Hour Digital Tachograph */}
-      <article className="fr-module fr-hos-dial-card" data-tone={hosBadge.tone}>
+      {/* Left Card: 11-Hour Digital Tachograph */}
+      <article className="fr-module fr-hos-dial-card">
         <header className="fr-mod-head">
           <div className="fr-mod-heading">
-            <HosGlyph size={16} />
+            <HosGlyph size={20} />
             <h2 className="fr-mod-title">{text.freight.hos.tachographTitle}</h2>
           </div>
           <span className={`fr-status-pill compact ${hosBadge.tone}`}>
-            {hosBadge.tone === 'bad' ? <AlertTriangleGlyph size={12} /> : <CheckCircleGlyph size={12} />}
+            {hosBadge.tone === 'bad' ? <AlertTriangleGlyph size={15} /> : <CheckCircleGlyph size={15} />}
             <span>{hosBadge.label}</span>
           </span>
         </header>
@@ -127,11 +120,11 @@ export function HosView({
         </div>
       </article>
 
-      {/* Right Console: Rest Advisory + Calibrated Journey Timeline + Next Break */}
-      <article className="fr-module fr-hos-plan-card" data-tone={adviceMeta.tone}>
+      {/* Right Card: Rest Advisory + Journey Timeline + Next Break */}
+      <article className="fr-module fr-hos-plan-card">
         <header className="fr-mod-head">
           <div className="fr-mod-heading">
-            <BedRestGlyph size={16} />
+            <BedRestGlyph size={20} />
             <h2 className="fr-mod-title">{text.freight.hos.adviceTitle}</h2>
           </div>
           {timelineStatus && (
@@ -141,7 +134,7 @@ export function HosView({
 
         <div className={`fr-advice-box ${adviceMeta.tone}`}>
           <div className="fr-advice-head">
-            {adviceMeta.tone === 'good' ? <CheckCircleGlyph size={16} /> : <AlertTriangleGlyph size={16} />}
+            {adviceMeta.tone === 'good' ? <CheckCircleGlyph size={19} /> : <AlertTriangleGlyph size={19} />}
             <span>{adviceMeta.heading}</span>
           </div>
           <p className="fr-advice-text">{adviceMeta.body}</p>
@@ -207,7 +200,7 @@ export function HosView({
         <div className={`fr-break-strip tone-${breakTone}`}>
           <div className="fr-break-top">
             <span className="fr-break-label">
-              <CoffeeCupGlyph size={15} />
+              <CoffeeCupGlyph size={18} />
               <span>{text.freight.waybill.nextBreak}</span>
             </span>
             <span className={`fr-break-time${breakTone !== 'neutral' ? ` tone-${breakTone}` : ''}`}>

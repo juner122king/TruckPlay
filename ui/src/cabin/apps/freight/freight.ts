@@ -388,7 +388,9 @@ export function resolveBrandIdentity(brandId: string, brand: string): BrandIdent
     const combined = `${brandId} ${brand}`.toLowerCase()
     const words = combined.split(/[^a-z0-9]+/)
     for (const matcher of ATS_BRAND_MATCHERS) {
-      if (matcher.patterns.some((p) => (p.includes(' ') || p.includes('_') ? combined.includes(p) : words.includes(p)))) {
+      if (
+        matcher.patterns.some((p) => (p.includes(' ') || p.includes('_') ? combined.includes(p) : words.includes(p)))
+      ) {
         key = matcher.key
         break
       }
@@ -421,14 +423,7 @@ export function formatCurrency(amount: number, isMph: boolean): string {
 }
 
 export type WearPartId =
-  | 'engine'
-  | 'transmission'
-  | 'cabin'
-  | 'chassis'
-  | 'wheels'
-  | 'trailerBody'
-  | 'trailerChassis'
-  | 'trailerWheels'
+  'engine' | 'transmission' | 'cabin' | 'chassis' | 'wheels' | 'trailerBody' | 'trailerChassis' | 'trailerWheels'
 
 export interface ValueUnitParts {
   value: string
@@ -792,6 +787,14 @@ export function isPreviewMode(inHost: boolean, isDemo: boolean, search: string):
   if (inHost) return false
   if (isDemo) return true
   return new URLSearchParams(search).has('preview')
+}
+
+/**
+ * Resolves the initial dispatch view in browser preview mode (`?preview=market` opens the job market directly).
+ */
+export function resolveInitialPreviewView(search: string): 'waybill' | 'market' {
+  const value = new URLSearchParams(search).get('preview')?.trim().toLowerCase()
+  return value === 'market' || value === 'idle' ? 'market' : 'waybill'
 }
 
 /** Formats remaining fuel in litres or US gallons. */

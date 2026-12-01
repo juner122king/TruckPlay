@@ -59,7 +59,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use westplay_shared::{BridgeMapping, JobInfo, Keybind, Telemetry, TruckInfo, screen_layouts};
+use westplay_shared::{
+    BridgeMapping, GAMEPLAY_EVENT_JOB_CANCELLED, GAMEPLAY_EVENT_JOB_DELIVERED, GameActionAnswer, JobInfo, Keybind,
+    Telemetry, TruckInfo, screen_layouts,
+};
 use windows::Win32::Foundation::LUID;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
@@ -429,13 +432,16 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut cursor_light: Option<bool> = None;
     // What the player's latest save says (their garages, a map WestPlay doesn't allow), kept to send again
     // when the page reloads.
-    let player_watch = PlayerWatch::start(bridge.clone());
+    let initial_ui_language = config.settings.get().language.as_ref().map(|code| code.as_str().to_owned());
+    let player_watch = PlayerWatch::start(bridge.clone(), initial_ui_language);
     // The speakers of the parts of the truck the player is in, for the trucks whose speakers come with them.
     let mut part_speakers: Option<PartSpeakers> = None;
     // The coach the player is in: its driver's and its passengers' speakers, by its body as the game tells it the
     // moment the player gets in (`speakers::coach`: its model and axles; never the save).
     let mut coach_sets: Option<(Vec<speakers::Speaker>, Vec<speakers::Speaker>)> = None;
     let mut player_messages: Vec<String> = Vec::new();
+    // Latest Freight Market snapshot, kept separately so it is sent only to the cabin WebView (never the cluster).
+    let mut job_market_message: Option<String> = None;
     // The game's GPS route, and the truck's progress along it, kept to send again when the page reloads.
     let route_watch = RouteWatch::start(bridge.clone(), map_watch.played.clone());
     // The host's number for the route shown (`route::RouteUpdate::Route`).
@@ -654,11 +660,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         }
         if cluster_events.cycle || cluster_events.cycle_prev {
             let mut settings = config.settings.get();
-            settings.cluster.active_design = if cluster_events.cycle_prev {
-                settings.cluster.prev_design()
-            } else {
-                settings.cluster.next_design()
-            };
+            settings.cluster.active_design =
+                if cluster_events.cycle_prev { settings.cluster.prev_design() } else { settings.cluster.next_design() };
             status.cluster_active_design = settings.cluster.active_design;
             config.settings.set(settings.clone());
             (config.on_settings)(&settings);
@@ -1070,6 +1073,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             for (slot, value) in host.keybinds.iter().zip(current_settings.keybinds.bridge_values()) {
                 slot.store(value, Ordering::Release);
             }
+            player_watch.set_ui_language(current_settings.language.as_ref().map(|code| code.as_str().to_owned()));
             let msg = settings_message(&current_settings, effective_lite);
             let _ = webview.post_json(&msg);
             cluster_host.post_json(&msg);
@@ -1249,6 +1253,11 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         while let Ok(found) = player_watch.speakers.try_recv() {
             part_speakers = Some(found);
         }
+        while let Ok(market) = player_watch.job_markets.try_recv() {
+            let msg = serde_json::json!({ "type": "jobMarket", "data": market }).to_string();
+            let _ = webview.post_json(&msg);
+            job_market_message = Some(msg);
+        }
         if let Some((folders, listing)) = music_watch.take() {
             if folders != music_folders {
                 if let Some(player) = &music_player {
@@ -1366,7 +1375,12 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         let _ = webview.post_json(message);
                     }
                     let youtube = youtube_message.iter().chain(&youtube_account_message);
-                    let all = player_messages.iter().chain(route).chain(&weather_message).chain(youtube);
+                    let all = player_messages
+                        .iter()
+                        .chain(&job_market_message)
+                        .chain(route)
+                        .chain(&weather_message)
+                        .chain(youtube);
                     for message in all {
                         let _ = webview.post_json(message);
                     }
@@ -1669,6 +1683,28 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         Instant::now(),
                     ) {
                         let _ = webview.post_json(&overtaken);
+                    }
+                }
+                Some(PageMessage::RefreshJobMarket { id, trigger_quick_save }) => {
+                    let want_quick_save = trigger_quick_save.unwrap_or(true);
+                    if want_quick_save && player_keybinds[5] != 0 {
+                        let block = &bridge.bridge().game_action;
+                        if let Some(overtaken) = game_actions.ask(
+                            block,
+                            id,
+                            westplay_shared::GameAction::QuickSave,
+                            false,
+                            &player_keybinds,
+                            Instant::now(),
+                        ) {
+                            let _ = webview.post_json(&overtaken);
+                        }
+                        player_watch.request_refresh(Duration::from_secs(6));
+                    } else {
+                        player_watch.request_refresh(Duration::from_secs(1));
+                        let answer =
+                            if want_quick_save { GameActionAnswer::KeyUnbound } else { GameActionAnswer::Done };
+                        let _ = webview.post_json(&game_action::immediate_answer_message(id, answer));
                     }
                 }
                 Some(PageMessage::ClusterSettings { settings: cluster_cfg }) => {
@@ -2802,6 +2838,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
             if game_running {
                 while let Some(event) = plugin.gameplay_events.pop() {
+                    if matches!(event.kind, GAMEPLAY_EVENT_JOB_DELIVERED | GAMEPLAY_EVENT_JOB_CANCELLED) {
+                        player_watch.request_refresh(Duration::from_secs(5));
+                    }
                     let msg = serde_json::json!({ "type": "gameplayEvent", "data": event }).to_string();
                     let _ = webview.post_json(&msg);
                     cluster_host.post_json(&msg);
@@ -3815,12 +3854,20 @@ enum PageMessage {
         #[serde(default)]
         positions: Vec<[f32; 2]>,
     },
-    /// An in-game action triggered by the Phone app (roadside assistance, hazards, garage manager, desktop menu).
+    /// An in-game action triggered by the Phone / Freight apps (roadside assistance, hazards, garage manager,
+    /// desktop menu, quick save).
     GameAction {
         id: u32,
         action: PageGameAction,
         #[serde(default, rename = "autoConfirm")]
         auto_confirm: Option<bool>,
+    },
+    /// Refreshes the Freight Market snapshot: optionally triggers Quick Save (if bound) and enters burst save polling.
+    #[serde(rename = "refreshJobMarket")]
+    RefreshJobMarket {
+        id: u32,
+        #[serde(default, rename = "triggerQuickSave")]
+        trigger_quick_save: Option<bool>,
     },
     /// Updated digital instrument cluster settings from the in-cabin Cluster app.
     ClusterSettings {
@@ -3848,6 +3895,7 @@ enum PageGameAction {
     ToggleHazardLights,
     OpenGarageManager,
     OpenGameDesktop,
+    QuickSave,
 }
 
 impl From<PageGameAction> for westplay_shared::GameAction {
@@ -3860,6 +3908,7 @@ impl From<PageGameAction> for westplay_shared::GameAction {
             PageGameAction::ToggleHazardLights => Self::ToggleHazardLights,
             PageGameAction::OpenGarageManager => Self::OpenGarageManager,
             PageGameAction::OpenGameDesktop => Self::OpenGameDesktop,
+            PageGameAction::QuickSave => Self::QuickSave,
         }
     }
 }
@@ -4569,6 +4618,24 @@ mod tests {
         assert_eq!(messages[2], r#"{"hvt":true,"language":"tr_tr","type":"mapBlock"}"#);
         assert_eq!(messages[3], r#"{"on":true,"type":"timeZones"}"#);
         assert_eq!(messages[4], r#"{"mph":true,"type":"units"}"#);
+    }
+
+    #[test]
+    fn parses_job_market_refresh_and_quicksave_page_messages() {
+        let refresh = super::parse_page_message(r#"{"type":"refreshJobMarket","id":7,"triggerQuickSave":true}"#);
+        assert!(matches!(
+            refresh,
+            Some(super::PageMessage::RefreshJobMarket { id: 7, trigger_quick_save: Some(true) })
+        ));
+        let quick = super::parse_page_message(r#"{"type":"gameAction","id":8,"action":"quickSave"}"#);
+        assert!(matches!(
+            quick,
+            Some(super::PageMessage::GameAction {
+                id: 8,
+                action: super::PageGameAction::QuickSave,
+                auto_confirm: None
+            })
+        ));
     }
 
     #[test]

@@ -364,6 +364,54 @@ pub struct CompanySnapshot {
     pub used_trucks: Vec<UsedTruckOffer>,
 }
 
+/// Player progression and 6 skill tiers parsed from the `economy` unit in `game.sii`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerSkills {
+    pub experience_points: u64,
+    /// 6-bit bitmask of unlocked ADR / Hazmat classes (0..=63).
+    pub adr: u32,
+    pub long_dist: u32,
+    /// High-value cargo skill (`heavy` in `game.sii`).
+    pub heavy: u32,
+    pub fragile: u32,
+    pub urgent: u32,
+    pub mechanical: u32,
+}
+
+/// Raw job offer parsed from `company.volatile.<company>.<city>` -> `job_offer_data` in `game.sii`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RawJobOffer {
+    pub id: String,
+    pub source_company_id: String,
+    pub source_city_id: String,
+    pub dest_company_id: String,
+    pub dest_city_id: String,
+    pub cargo_id: String,
+    pub shortest_distance_km: u32,
+    pub units_count: u32,
+    pub fill_ratio: f32,
+    pub urgency: u8,
+    pub expiration_time: u32,
+    pub ferry_time: u32,
+    pub ferry_price: u32,
+    pub company_truck: Option<String>,
+    pub trailer_variant: Option<String>,
+    pub trailer_definition: Option<String>,
+    pub is_articulated: bool,
+    pub is_cargo_market_job: bool,
+    pub source_discovered: bool,
+}
+
+/// Raw job market snapshot extracted directly from `game.sii` before economy pricing & localization.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RawJobMarket {
+    pub save_game_time: u32,
+    pub skills: PlayerSkills,
+    pub visited_cities: HashSet<String>,
+    pub offers: Vec<RawJobOffer>,
+}
+
 fn parse_i64(value: &str) -> Option<i64> {
     let trimmed = value.trim();
     trimmed.parse::<i64>().ok().or_else(|| trimmed.parse::<f64>().ok().map(|v| v.round() as i64))
@@ -560,6 +608,131 @@ fn parse_used_trucks(units: &[Unit], by_name: &HashMap<&str, &Unit>) -> Vec<Used
     }
     used_trucks.sort_by_key(|a| a.price);
     used_trucks
+}
+
+fn parse_u64(value: &str) -> Option<u64> {
+    let trimmed = value.trim();
+    trimmed.parse::<u64>().ok().or_else(|| trimmed.parse::<f64>().ok().filter(|v| *v >= 0.0).map(|v| v.round() as u64))
+}
+
+fn parse_bool(value: &str) -> bool {
+    matches!(value.trim(), "true" | "1")
+}
+
+fn non_null_ref(value: &str) -> Option<String> {
+    let trimmed = value.trim().trim_matches('"');
+    (!trimmed.is_empty() && trimmed != "null").then(|| trimmed.to_owned())
+}
+
+fn parse_company_city_pair(raw: &str) -> Option<(String, String)> {
+    let cleaned = raw.trim().trim_matches('"');
+    let cleaned = cleaned.strip_prefix("company.volatile.").unwrap_or(cleaned);
+    let (company, city) = cleaned.split_once('.')?;
+    if company.is_empty() || city.is_empty() || company == "null" || city == "null" {
+        return None;
+    }
+    Some((company.to_owned(), city.to_owned()))
+}
+
+/// Extracts all Freight Market / Quick Job offers, visited cities, save game time, and player skills from `game.sii`.
+pub fn raw_job_market(units: &[Unit]) -> RawJobMarket {
+    let by_name: HashMap<&str, &Unit> = units.iter().map(|u| (u.name.as_str(), u)).collect();
+    let economy = units.iter().find(|u| u.class == "economy");
+
+    let save_game_time = economy.and_then(|u| u.get("game_time")).and_then(parse_u32).unwrap_or(0);
+    let skills = economy
+        .map(|u| PlayerSkills {
+            experience_points: u.get("experience_points").and_then(parse_u64).unwrap_or(0),
+            adr: u.get("adr").and_then(parse_u32).unwrap_or(0),
+            long_dist: u.get("long_dist").and_then(parse_u32).unwrap_or(0),
+            heavy: u.get("heavy").and_then(parse_u32).unwrap_or(0),
+            fragile: u.get("fragile").and_then(parse_u32).unwrap_or(0),
+            urgent: u.get("urgent").and_then(parse_u32).unwrap_or(0),
+            mechanical: u.get("mechanical").and_then(parse_u32).unwrap_or(0),
+        })
+        .unwrap_or_default();
+
+    let mut visited_cities: HashSet<String> = economy
+        .map(|u| {
+            u.all("visited_cities")
+                .filter_map(non_null_ref)
+                .filter(|s| !s.chars().all(|c| c.is_ascii_digit()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut offers = Vec::new();
+    for company in units.iter().filter(|u| u.class == "company") {
+        let Some((source_company_id, source_city_id)) = parse_company_city_pair(&company.name) else {
+            continue;
+        };
+        let company_discovered = company.get("discovered").is_some_and(parse_bool);
+        if company_discovered {
+            visited_cities.insert(source_city_id.clone());
+        }
+        let source_discovered = company_discovered || visited_cities.contains(&source_city_id);
+
+        for offer_ref in company.all("job_offer").filter(|v| is_ref(v)) {
+            let Some(offer) = by_name.get(offer_ref).copied() else { continue };
+            if offer.class != "job_offer_data" {
+                continue;
+            }
+            let Some(cargo_raw) = offer.get("cargo").and_then(non_null_ref) else { continue };
+            let cargo_id = cargo_raw.strip_prefix("cargo.").unwrap_or(&cargo_raw).to_owned();
+            if cargo_id.is_empty() {
+                continue;
+            }
+            let Some((dest_company_id, dest_city_id)) = offer.get("target").and_then(parse_company_city_pair) else {
+                continue;
+            };
+            let shortest_distance_km = offer
+                .get("shortest_distance_km")
+                .or_else(|| offer.get("planned_distance_km"))
+                .and_then(parse_u32)
+                .unwrap_or(0);
+            if shortest_distance_km == 0 {
+                continue;
+            }
+            let is_cargo_market_job = offer.get("is_cargo_market_job").is_some_and(parse_bool);
+            if is_cargo_market_job {
+                continue;
+            }
+            let units_count = offer.get("units_count").and_then(parse_u32).unwrap_or(1).max(1);
+            let fill_ratio = offer.get("fill_ratio").and_then(parse_f32).unwrap_or(1.0).clamp(0.05, 1.0);
+            let urgency = offer.get("urgency").and_then(parse_u32).unwrap_or(0).min(2) as u8;
+            let expiration_time = offer.get("expiration_time").and_then(parse_u32).unwrap_or(0);
+            let ferry_time = offer.get("ferry_time").and_then(parse_u32).unwrap_or(0);
+            let ferry_price = offer.get("ferry_price").and_then(parse_u32).unwrap_or(0);
+            let company_truck = offer.get("company_truck").and_then(non_null_ref);
+            let trailer_variant = offer.get("trailer_variant").and_then(non_null_ref);
+            let trailer_definition = offer.get("trailer_definition").and_then(non_null_ref);
+            let is_articulated = offer.get("is_articulated").is_some_and(parse_bool);
+
+            offers.push(RawJobOffer {
+                id: offer.name.clone(),
+                source_company_id: source_company_id.clone(),
+                source_city_id: source_city_id.clone(),
+                dest_company_id,
+                dest_city_id,
+                cargo_id,
+                shortest_distance_km,
+                units_count,
+                fill_ratio,
+                urgency,
+                expiration_time,
+                ferry_time,
+                ferry_price,
+                company_truck,
+                trailer_variant,
+                trailer_definition,
+                is_articulated,
+                is_cargo_market_job,
+                source_discovered,
+            });
+        }
+    }
+
+    RawJobMarket { save_game_time, skills, visited_cities, offers }
 }
 
 /// Extracts bank balance/loans, owned garages, hired drivers, and used-truck market listings from `game.sii`
@@ -1164,5 +1337,112 @@ user_profile : _nameless.prof {
         assert_eq!(snap.used_trucks[0].odometer_km, 142_300);
         assert!((snap.used_trucks[0].wear - 0.24).abs() < 1e-4);
         assert_eq!(snap.used_trucks[0].expiration_time, Some(12000));
+    }
+
+    #[test]
+    fn extracts_raw_job_market_offers_and_player_skills_from_save() {
+        let save_text = r#"SiiNunit
+{
+economy : _nameless.econ {
+ game_time: 12450
+ experience_points: 48200
+ adr: 63
+ long_dist: 5
+ heavy: 4
+ fragile: 3
+ urgent: 2
+ mechanical: 1
+ visited_cities: 2
+ visited_cities[0]: berlin
+ visited_cities[1]: hamburg
+}
+company : company.volatile.itcc.berlin {
+ discovered: true
+ job_offer: 3
+ job_offer[0]: _nameless.offer.a
+ job_offer[1]: _nameless.offer.empty
+ job_offer[2]: _nameless.offer.cargo_market
+}
+company : company.volatile.trameri.paris {
+ discovered: false
+ job_offer: 1
+ job_offer[0]: _nameless.offer.b
+}
+job_offer_data : _nameless.offer.a {
+ target: "eurogoodies.hamburg"
+ expiration_time: 13200
+ urgency: 2
+ shortest_distance_km: 312
+ ferry_time: 0
+ ferry_price: 0
+ cargo: cargo.medical_eq
+ company_truck: scania_4x2_a
+ trailer_variant: trailer.scs_box.curtain
+ trailer_definition: trailer_def.scs.box.single_3.curtain
+ units_count: 33
+ fill_ratio: 1
+ is_articulated: false
+}
+job_offer_data : _nameless.offer.empty {
+ target: ""
+ cargo: null
+ shortest_distance_km: 0
+}
+job_offer_data : _nameless.offer.cargo_market {
+ target: "kaarfor.lyon"
+ cargo: cargo.apples
+ shortest_distance_km: 410
+ is_cargo_market_job: true
+}
+job_offer_data : _nameless.offer.b {
+ target: "kaarfor.calais"
+ expiration_time: 14000
+ urgency: 1
+ shortest_distance_km: 290
+ ferry_time: 90
+ ferry_price: 450
+ cargo: cargo.fuel_oil
+ company_truck: null
+ units_count: 100
+ fill_ratio: 0.9
+ is_articulated: true
+}
+}
+"#;
+        let units = read(save_text.as_bytes()).unwrap();
+        let market = raw_job_market(&units);
+        assert_eq!(market.save_game_time, 12450);
+        assert_eq!(market.skills.experience_points, 48200);
+        assert_eq!(market.skills.adr, 63);
+        assert_eq!(market.skills.long_dist, 5);
+        assert_eq!(market.skills.heavy, 4);
+        assert_eq!(market.skills.fragile, 3);
+        assert_eq!(market.skills.urgent, 2);
+        assert_eq!(market.skills.mechanical, 1);
+        assert!(market.visited_cities.contains("berlin"));
+        assert!(market.visited_cities.contains("hamburg"));
+        assert!(!market.visited_cities.contains("paris"));
+
+        assert_eq!(market.offers.len(), 2);
+        let a = &market.offers[0];
+        assert_eq!(a.source_company_id, "itcc");
+        assert_eq!(a.source_city_id, "berlin");
+        assert_eq!(a.dest_company_id, "eurogoodies");
+        assert_eq!(a.dest_city_id, "hamburg");
+        assert_eq!(a.cargo_id, "medical_eq");
+        assert_eq!(a.shortest_distance_km, 312);
+        assert_eq!(a.units_count, 33);
+        assert_eq!(a.urgency, 2);
+        assert_eq!(a.company_truck.as_deref(), Some("scania_4x2_a"));
+        assert!(a.source_discovered);
+
+        let b = &market.offers[1];
+        assert_eq!(b.source_company_id, "trameri");
+        assert_eq!(b.source_city_id, "paris");
+        assert_eq!(b.ferry_price, 450);
+        assert_eq!(b.ferry_time, 90);
+        assert_eq!(b.company_truck, None);
+        assert!(b.is_articulated);
+        assert!(!b.source_discovered);
     }
 }

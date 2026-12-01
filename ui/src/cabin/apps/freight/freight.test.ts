@@ -22,6 +22,7 @@ import {
   isPreviewMode,
   isTrailerCoupled,
   resolveBrandIdentity,
+  resolveInitialPreviewView,
   resolveLocalizedCity,
   resolveLocalizedCompany,
   splitValueUnit,
@@ -263,6 +264,11 @@ describe('freight logic helpers', () => {
     expect(isPreviewMode(false, false, '?layout=daf-2021')).toBe(false)
     expect(isPreviewMode(false, false, '?preview')).toBe(true)
     expect(isPreviewMode(false, true, '')).toBe(true)
+
+    expect(resolveInitialPreviewView('')).toBe('waybill')
+    expect(resolveInitialPreviewView('?preview')).toBe('waybill')
+    expect(resolveInitialPreviewView('?preview=market')).toBe('market')
+    expect(resolveInitialPreviewView('?preview=idle')).toBe('market')
   })
 
   it('formats fuel, range, and brake air pressure in metric and imperial units', () => {

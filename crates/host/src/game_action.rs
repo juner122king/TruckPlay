@@ -68,25 +68,37 @@ fn answer_message(id: u32, answer: Option<GameActionAnswer>) -> String {
         Some(GameActionAnswer::NotInGame) => "notInGame",
         Some(GameActionAnswer::Busy) => "busy",
         Some(GameActionAnswer::Unsupported) => "unsupported",
+        Some(GameActionAnswer::KeyUnbound) => "keyUnbound",
         None => "noAnswer",
     };
     serde_json::json!({ "type": "gameActionAnswer", "id": id, "answer": answer }).to_string()
 }
 
-/// Parses keyboard bindings from a profile's `controls.sii` text for the 5 Phone-triggered game actions:
-/// `[0] = advpage3` (F7), `[1] = activate` (Enter), `[2] = flasher4way` (F), `[3] = gar_man` (G), `[4] = menu` (Esc).
-/// Missing or unrecognised entries remain `0` so the plugin falls back to the game's standard default keys.
+/// Builds an immediate `gameActionAnswer` JSON message (for example when `quicksave` is unbound in `controls.sii`).
+pub fn immediate_answer_message(id: u32, answer: GameActionAnswer) -> String {
+    answer_message(id, Some(answer))
+}
+
+/// Parses keyboard bindings from a profile's `controls.sii` text for the 6 in-game actions:
+/// `[0] = advpage3` (F7), `[1] = activate` (Enter), `[2] = flasher4way` (F), `[3] = gar_man` (G),
+/// `[4] = menu` (Esc), `[5] = quicksave` (0 = unbound; never assumes a fallback key).
 pub fn parse_controls_keybinds(text: &str) -> [u32; GAME_ACTION_KEY_COUNT] {
     let mut out = [0u32; GAME_ACTION_KEY_COUNT];
-    const ACTIONS: [&str; GAME_ACTION_KEY_COUNT] = ["advpage3", "activate", "flasher4way", "gar_man", "menu"];
 
     for line in text.lines() {
         let Some((_, rhs)) = line.split_once(':') else { continue };
         let inner = rhs.trim().trim_matches('"');
         let Some(rest) = inner.strip_prefix("mix ") else { continue };
         let Some((name, expr)) = rest.split_once('`') else { continue };
-        let name = name.trim();
-        let Some(slot) = ACTIONS.iter().position(|&a| a == name) else { continue };
+        let slot = match name.trim() {
+            "advpage3" => 0,
+            "activate" => 1,
+            "flasher4way" => 2,
+            "gar_man" => 3,
+            "menu" => 4,
+            "quicksave" | "quick_save" => 5,
+            _ => continue,
+        };
         let expr = expr.split('`').next().unwrap_or("");
         if let Some(vk) = first_keyboard_vk(expr) {
             out[slot] = vk;
@@ -166,8 +178,85 @@ fn scs_key_to_vk(name: &str) -> Option<u32> {
         "key8" => Some(0x38),
         "key9" => Some(0x39),
         "key0" => Some(0x30),
+        "scroll" | "scrolllock" | "slock" => Some(0x91),
+        "pause" => Some(0x13),
+        "ins" | "insert" => Some(0x2D),
+        "del" | "delete" => Some(0x2E),
+        "home" => Some(0x24),
+        "end" => Some(0x23),
+        "pgup" | "pageup" => Some(0x21),
+        "pgdn" | "pagedown" => Some(0x22),
+        "num0" => Some(0x60),
+        "num1" => Some(0x61),
+        "num2" => Some(0x62),
+        "num3" => Some(0x63),
+        "num4" => Some(0x64),
+        "num5" => Some(0x65),
+        "num6" => Some(0x66),
+        "num7" => Some(0x67),
+        "num8" => Some(0x68),
+        "num9" => Some(0x69),
+        "nummultiply" => Some(0x6A),
+        "numplus" => Some(0x6B),
+        "numminus" => Some(0x6D),
+        "numperiod" | "numdel" => Some(0x6E),
+        "numdivide" => Some(0x6F),
+        "grave" | "tilde" => Some(0xC0),
+        "minus" => Some(0xBD),
+        "equal" | "equals" => Some(0xBB),
+        "lbracket" => Some(0xDB),
+        "rbracket" => Some(0xDD),
+        "semicolon" => Some(0xBA),
+        "apostrophe" => Some(0xDE),
+        "comma" => Some(0xBC),
+        "period" => Some(0xBE),
+        "slash" => Some(0xBF),
+        "backslash" => Some(0xDC),
         _ => None,
     }
+}
+
+/// Human-readable label for a Windows virtual-key code (used to show the bound Quick Save key in Freight Market).
+pub fn vk_display_name(vk: u32) -> Option<String> {
+    if vk == 0 || vk > 0xFE {
+        return None;
+    }
+    if (0x41..=0x5A).contains(&vk) || (0x30..=0x39).contains(&vk) {
+        return Some((vk as u8 as char).to_string());
+    }
+    if (0x70..=0x7B).contains(&vk) {
+        return Some(format!("F{}", vk - 0x6F));
+    }
+    if (0x60..=0x69).contains(&vk) {
+        return Some(format!("Num {}", vk - 0x60));
+    }
+    let label = match vk {
+        0x91 => "Scroll Lock",
+        0x13 => "Pause",
+        0x2D => "Insert",
+        0x2E => "Delete",
+        0x24 => "Home",
+        0x23 => "End",
+        0x21 => "PgUp",
+        0x22 => "PgDn",
+        0x0D => "Enter",
+        0x20 => "Space",
+        0x09 => "Tab",
+        0x08 => "Backspace",
+        0xC0 => "`",
+        0xBD => "-",
+        0xBB => "=",
+        0xDB => "[",
+        0xDD => "]",
+        0xBA => ";",
+        0xDE => "'",
+        0xBC => ",",
+        0xBE => ".",
+        0xBF => "/",
+        0xDC => "\\",
+        _ => return None,
+    };
+    Some(label.to_owned())
 }
 
 #[cfg(test)]
@@ -189,7 +278,7 @@ mod tests {
     #[test]
     fn sends_request_and_returns_plugin_answer_or_timeout() {
         let (block, mut actions, now) = (block(), GameActions::default(), Instant::now());
-        let keys = [0x76, 0x0D, 0x46, 0x47, 0x1B];
+        let keys = [0x76, 0x0D, 0x46, 0x47, 0x1B, 0x91];
         assert_eq!(actions.ask(&block, 3, GameAction::RoadsideTowToService, true, &keys, now), None);
         assert_eq!(block.action.load(Ordering::Relaxed), GameAction::RoadsideTowToService as u32);
         assert_eq!(block.flags.load(Ordering::Relaxed), GAME_ACTION_FLAG_AUTO_CONFIRM);
@@ -209,6 +298,10 @@ mod tests {
             actions.answer(&block, now + ANSWER_WITHIN).as_deref(),
             Some(r#"{"answer":"noAnswer","id":4,"type":"gameActionAnswer"}"#)
         );
+        assert_eq!(
+            immediate_answer_message(9, GameActionAnswer::KeyUnbound),
+            r#"{"answer":"keyUnbound","id":9,"type":"gameActionAnswer"}"#
+        );
     }
 
     #[test]
@@ -220,8 +313,12 @@ mod tests {
  config_lines[13]: "mix gar_man `keyboard.g?0`"
  config_lines[14]: "mix menu `keyboard.esc?0`"
  config_lines[15]: "mix display `keyboard.o?0 | joy.b9?0`"
+ config_lines[16]: "mix quicksave `keyboard.scroll?0 | semantical.quicksave?0`"
 "#;
-        assert_eq!(parse_controls_keybinds(controls), [0x77, 0x0D, 0x48, 0x47, 0x1B]);
+        assert_eq!(parse_controls_keybinds(controls), [0x77, 0x0D, 0x48, 0x47, 0x1B, 0x91]);
         assert_eq!(parse_display_keybind(controls), 0x4F);
+        assert_eq!(vk_display_name(0x91).as_deref(), Some("Scroll Lock"));
+        assert_eq!(vk_display_name(0x74).as_deref(), Some("F5"));
+        assert_eq!(vk_display_name(0), None);
     }
 }

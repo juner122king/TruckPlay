@@ -15,13 +15,7 @@ import {
   isTrailerCoupled,
   splitValueUnit,
 } from './freight'
-import {
-  AlertTriangleGlyph,
-  BrakeGlyph,
-  CheckCircleGlyph,
-  FuelGlyph,
-  HealthArcGauge,
-} from './glyphs'
+import { AlertTriangleGlyph, BrakeGlyph, CheckCircleGlyph, FuelGlyph, HealthArcGauge } from './glyphs'
 import { type BlueprintPart, TruckBlueprint } from './TruckBlueprint'
 
 interface InspectionViewProps {
@@ -100,8 +94,8 @@ export function InspectionView({ job, telemetry, truck, mph }: InspectionViewPro
 
   return (
     <div className="fr-inspect-layout">
-      {/* Left Primary Cockpit: Health Gauge + Interactive CAD Blueprint + Fuel & Pneumatics */}
-      <article className="fr-module fr-inspect-primary" data-tone={healthBadge.tone}>
+      {/* Left Primary Card: Health Gauge + Interactive Blueprint + Fuel & Pneumatics */}
+      <article className="fr-module fr-inspect-primary">
         <header className="fr-inspect-head">
           <div className="fr-inspect-hero">
             <HealthArcGauge
@@ -114,7 +108,7 @@ export function InspectionView({ job, telemetry, truck, mph }: InspectionViewPro
               <div className="fr-inspect-title-row">
                 <h2 className="fr-mod-title">{text.freight.inspection.overallHealth}</h2>
                 <span className={`fr-status-pill compact ${healthBadge.tone}`}>
-                  {healthBadge.tone === 'good' ? <CheckCircleGlyph size={12} /> : <AlertTriangleGlyph size={12} />}
+                  {healthBadge.tone === 'good' ? <CheckCircleGlyph size={15} /> : <AlertTriangleGlyph size={15} />}
                   <span>{healthBadge.label}</span>
                 </span>
               </div>
@@ -131,7 +125,7 @@ export function InspectionView({ job, telemetry, truck, mph }: InspectionViewPro
           </span>
         </header>
 
-        {/* Interactive Minimalist CAD Wireframe Vehicle Blueprint */}
+        {/* Interactive Vehicle Blueprint */}
         <TruckBlueprint
           parts={partsMap}
           coupled={coupled}
@@ -148,7 +142,7 @@ export function InspectionView({ job, telemetry, truck, mph }: InspectionViewPro
           <div className={`fr-inst-cell${lowFuel ? ' tone-warn-box' : ''}`}>
             <div className="fr-inst-top">
               <span className="fr-inst-label">
-                <FuelGlyph size={15} />
+                <FuelGlyph size={18} />
                 <span>{text.freight.inspection.fuelLevel}</span>
               </span>
               <span className={`fr-inst-sub${lowFuel ? ' tone-warn' : ''}`}>
@@ -167,12 +161,12 @@ export function InspectionView({ job, telemetry, truck, mph }: InspectionViewPro
           <div className={`fr-inst-cell${telemetry.brakeAirPressureWarning ? ' tone-bad-box' : ''}`}>
             <div className="fr-inst-top">
               <span className="fr-inst-label">
-                <BrakeGlyph size={15} />
+                <BrakeGlyph size={18} />
                 <span>{text.freight.inspection.airPressure}</span>
               </span>
               {telemetry.brakeAirPressureWarning ? (
                 <span className="fr-status-pill compact bad">
-                  <AlertTriangleGlyph size={11} />
+                  <AlertTriangleGlyph size={14} />
                   <span>{text.freight.inspection.airWarning}</span>
                 </span>
               ) : (
@@ -196,7 +190,7 @@ export function InspectionView({ job, telemetry, truck, mph }: InspectionViewPro
       </article>
 
       {/* Right Column: Synchronized Subsystem Wear Matrix + Cargo Integrity */}
-      <article className="fr-module fr-inspect-matrix" data-tone="neutral">
+      <article className="fr-module fr-inspect-matrix">
         <header className="fr-mod-head">
           <h2 className="fr-mod-title">{text.freight.inspection.truckWearTitle}</h2>
           <span className="fr-kicker">{health.maxWearPercent} MAX</span>
@@ -256,15 +250,7 @@ export function InspectionView({ job, telemetry, truck, mph }: InspectionViewPro
   )
 }
 
-function WearMeterRow({
-  item,
-  selected,
-  onToggle,
-}: {
-  item: BlueprintPart
-  selected: boolean
-  onToggle: () => void
-}) {
+function WearMeterRow({ item, selected, onToggle }: { item: BlueprintPart; selected: boolean; onToggle: () => void }) {
   const fillPercent = Math.min(100, Math.max(0, Math.round(item.fraction * 100)))
   return (
     <button

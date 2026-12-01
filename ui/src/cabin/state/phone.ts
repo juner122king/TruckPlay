@@ -3,12 +3,8 @@ import { createJSONStorage, persist } from 'zustand/middleware'
 import {
   cabClock,
   type CompanySnapshot,
-  type GameActionAnswer,
-  type GameActionKind,
   IS_DEMO,
-  isInHost,
   type JobInfo,
-  postToHost,
   type Telemetry,
   type TruckInfo,
 } from '../../shared/host'
@@ -16,6 +12,8 @@ import { evaluateBuffer, formatFuelRange } from '../apps/freight/freight'
 import { findWorstTruckWear } from '../apps/phone/phoneLogic'
 import { jobIdentity } from './simulation'
 import type { Strings } from './strings'
+
+export { receiveGameActionAnswer, triggerGameAction } from './gameAction'
 
 export type PhoneTab = 'hotlines' | 'contacts' | 'recents' | 'keypad'
 
@@ -145,37 +143,6 @@ function nextCallId(prefix: string): string {
   return `${prefix}-${Date.now()}-${incomingTracker.seq}`
 }
 
-// --- Host GameAction RPC plumbing (mirrors maps/routeChange.ts) ---
-
-let nextActionId = 1
-const pendingActions = new Map<number, { resolve: (answer: GameActionAnswer) => void; timer: ReturnType<typeof setTimeout> }>()
-
-const ACTION_TIMEOUT_MS = 4000
-
-/** Receives a `gameActionAnswer` message from the host and settles its awaiting promise. */
-export function receiveGameActionAnswer(id: number, answer: GameActionAnswer): void {
-  const entry = pendingActions.get(id)
-  if (!entry) return
-  pendingActions.delete(id)
-  clearTimeout(entry.timer)
-  entry.resolve(answer)
-}
-
-/** Triggers an in-game action through the host & plugin bridge. */
-export function triggerGameAction(action: GameActionKind, autoConfirm = false): Promise<GameActionAnswer> {
-  if (!isInHost()) {
-    return Promise.resolve('done')
-  }
-  const id = nextActionId++
-  return new Promise<GameActionAnswer>((resolve) => {
-    const timer = setTimeout(() => {
-      if (pendingActions.delete(id)) resolve('noAnswer')
-    }, ACTION_TIMEOUT_MS)
-    pendingActions.set(id, { resolve, timer })
-    postToHost({ type: 'gameAction', id, action, autoConfirm })
-  })
-}
-
 export function countMissedCalls(recents: readonly CallRecord[]): number {
   let count = 0
   for (const r of recents) {
@@ -199,9 +166,7 @@ export const usePhone = create<PhoneState>()(
         set((state) => ({
           activeTab,
           recents:
-            activeTab === 'recents'
-              ? state.recents.map((r) => (r.seen ? r : { ...r, seen: true }))
-              : state.recents,
+            activeTab === 'recents' ? state.recents.map((r) => (r.seen ? r : { ...r, seen: true })) : state.recents,
         })),
 
       setAutoConfirmRoadside: (autoConfirmRoadside) => set({ autoConfirmRoadside }),
@@ -321,9 +286,7 @@ export const usePhone = create<PhoneState>()(
           id: 'default-roadside',
           kind: 'roadside',
           name: strings.phone.defaults.roadsideName,
-          subtitle: brand
-            ? strings.phone.defaults.roadsideBrandRole(brand)
-            : strings.phone.defaults.roadsideRole,
+          subtitle: brand ? strings.phone.defaults.roadsideBrandRole(brand) : strings.phone.defaults.roadsideRole,
           urgent: true,
         }
 
@@ -411,7 +374,10 @@ export const usePhone = create<PhoneState>()(
             }
           }
           const dmgPercent = Math.round((telemetry.cargoDamage ?? 0) * 100)
-          if (dmgPercent >= Math.max(8, incomingTracker.lastDamageCalled + 5) && nowMs - incomingTracker.lastDamageAtMs >= DAMAGE_CALL_COOLDOWN_MS) {
+          if (
+            dmgPercent >= Math.max(8, incomingTracker.lastDamageCalled + 5) &&
+            nowMs - incomingTracker.lastDamageAtMs >= DAMAGE_CALL_COOLDOWN_MS
+          ) {
             incomingTracker.lastDamageCalled = dmgPercent
             incomingTracker.lastDamageAtMs = nowMs
             pushIncoming(receiverContact, strings.phone.incoming.cargoDamageReason(dmgPercent))

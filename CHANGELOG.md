@@ -3,6 +3,12 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.2.0 (2026-12-01)
+- **新增智能调度货运接单大厅（Freight Market）**：在车机「Freight」应用中新增货源市场与快速任务接单大厅，支持真实读取玩家 `def.scs`、`locale.scs`、DLC 及已启用 Mod 的经济规则（`/def/economy_data.sii`、货物/公司/城市本地化名称与运费系数），自动解析存档 `game.sii` 中的可用货源与已发现城市。
+- **智能推荐评分、焦点榜单与多维筛选**：提供 0–100 分智能调度评分（综合空驶净单价、取货距离、总收益、HOS 工时可行性、顺路回总部/车库与加急加成），顶部精选三强榜单（综合最优 / 就近取货 / 最高收益）及荣誉徽章；支持 7 种双向排序、半径筛选、已发现城市/加急/高价值/易碎/ADR 危化品/重货过滤与模糊关键词搜索，以及一键导航至取货点（3 级公司货场坐标精准匹配）。
+- **游戏内快速存档刷新货源与桥梁升级**：新增 `GameAction::QuickSave`（自动读取 `controls.sii` 绑定的快速存档键，未绑定时提示不误触发）与 `refreshJobMarket` 宿主 RPC，可在车机端一键刷新最新货源快照；同步升级共享内存桥接至 v36（`GAME_ACTION_KEY_COUNT = 6`、`GameActionAnswer::KeyUnbound`），并修复 `westplay-plugin` 测试中的 DXGI 格式常量拼写。
+- Added **Smart Dispatch Freight Market** in the in-cabin **Freight** app: reads actual game/DLC/mod economy definitions (`crates/mapdata/src/economy.rs`) and save-game job offers (`game.sii`), computes 0–100 composite dispatch scores with 3 Spotlight picks, 7 bi-directional sorts, multi-dimensional filters, 3-tier pickup depot coordinate matching for one-tap navigation, and QuickSave-backed live market refresh (`GameAction::QuickSave`, bumping shared bridge to v36), plus a DXGI format constant typo fix in `westplay-plugin` tests.
+
 ## 1.1.0 (2026-12-01)
 - **新增全液晶数字仪表盘（Digital Instrument Cluster，默认关闭可在车机「数字仪表」中开启）**：自动发现并适配 ETS2 / ATS 全系原版全液晶车型（卡车、大巴、乘用车），通过 D3D11 共享纹理实时接管游戏仪表屏幕并监听游戏内置仪表切换键（`display` / `I`），提供 9 种仪表布局（经典双表、线性仪表、媒体音乐、全屏地图、地图表盘、车况诊断、行车电脑、货运任务、驾驶辅助）、6 种表盘风格、12 种光学氛围背景、主题强调色、3D 驾驶辅助与车机「数字仪表」设置应用。
 - **Apple CarPlay Ultra 极简风格重构**：全面重构数字仪表盘与车机「数字仪表」设置界面，采用纯黑 `#000000` 光学底色、开放中心精密几何表盘、ISO 7000 统一矢量图标、流体容器自适应排版与 `oklab` 色彩体系。

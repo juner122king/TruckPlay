@@ -12,23 +12,24 @@ import {
   evaluateHos,
   formatNextBreakLocation,
   isPreviewMode,
-  resolveBrandIdentity,
+  resolveInitialPreviewView,
   resolveLocalizedCity,
   resolveLocalizedCompany,
 } from './freight'
-import { HosGlyph, InspectionGlyph, TruckLineGlyph, WaybillGlyph } from './glyphs'
+import { HosGlyph, InspectionGlyph, MarketGlyph, TruckLineGlyph, WaybillGlyph } from './glyphs'
 import { HosView } from './HosView'
 import { InspectionView } from './InspectionView'
+import { MarketView } from './MarketView'
 import { type FreightTab, WaybillView } from './WaybillView'
 import './freight.css'
 
-const TABS: readonly FreightTab[] = ['waybill', 'inspection', 'hos']
+const TABS: readonly FreightTab[] = ['dispatch', 'inspection', 'hos']
 
 /**
- * Precision Automotive Cockpit Freight Assistant (Porsche Cockpit / Scania Smart Dash aesthetic):
- * - Sleek floating machined-glass console bar with sliding segmented selector.
- * - Asymmetric single-viewport layouts for Waybill, CAD Vehicle Inspection, and 11h Digital Tachograph.
- * - Full Dark Obsidian / Light Brushed Aluminum appearance, `data-lite`, and `--text-scale` adaptation.
+ * Native Apple CarPlay / iOS 26 Freight Assistant:
+ * - Clean 3-tab segmented navigation: context-driven Dispatch (Waybill while hauling / Market while idle),
+ *   Vehicle Inspection, and HOS.
+ * - Large cab-readable typography and generous 52-60px touch targets built on WestPlay's `--apple-*` palette.
  */
 export function FreightApp() {
   const text = useText()
@@ -37,17 +38,24 @@ export function FreightApp() {
   const clockStyle = useClockStyle()
   const baseId = useId()
 
-  const [activeTab, setActiveTab] = useState<FreightTab>('waybill')
+  const search = typeof location !== 'undefined' ? location.search : ''
+  const preview = isPreviewMode(isInHost(), IS_DEMO, search)
+  const [previewDispatchView, setPreviewDispatchView] = useState<'waybill' | 'market'>(() =>
+    resolveInitialPreviewView(search),
+  )
+
+  const [activeTab, setActiveTab] = useState<FreightTab>('dispatch')
   const tabRefs = useRef<Record<FreightTab, HTMLButtonElement | null>>({
-    waybill: null,
+    dispatch: null,
     inspection: null,
     hos: null,
   })
 
-  // Live simulator telemetry from store
+  // Live simulator telemetry & market snapshot from store
   const rawJob = useLive((state) => state.job)
   const rawTelemetry = useLive((state) => state.telemetry)
   const rawTruck = useLive((state) => state.truck)
+  const liveJobMarket = useLive((state) => state.jobMarket)
   const mph = useLive((state) => state.mph)
   const clockShift = useLive((state) => state.clockShift)
   const route = useLive((state) => state.route)
@@ -55,13 +63,13 @@ export function FreightApp() {
   const routeNext = useLive((state) => state.routeNext)
   const labels = useMapData()?.labels
 
-  const preview = isPreviewMode(isInHost(), IS_DEMO, typeof location !== 'undefined' ? location.search : '')
   const previewData = useMemo(() => (preview ? createPreviewData(isZh) : null), [preview, isZh])
 
   const telemetry = rawTelemetry ?? previewData?.telemetry ?? null
-  const job = rawJob?.active ? rawJob : (previewData?.job ?? null)
+  const job = rawJob?.active ? rawJob : preview && previewDispatchView === 'waybill' ? (previewData?.job ?? null) : null
   const truck = rawTruck ?? previewData?.truck ?? null
   const isLiveSession = Boolean(rawTelemetry)
+  const hasActiveJob = Boolean(job?.active)
 
   // Always call hook unconditionally before conditional branch rendering
   const trackedTripProgress = useTripProgress(telemetry?.navigationDistance ?? 0, route?.id, route?.distances, job)
@@ -96,9 +104,11 @@ export function FreightApp() {
   const activeTabIndex = TABS.indexOf(activeTab)
 
   const tabMeta: Record<FreightTab, { label: string; icon: ReactNode }> = {
-    waybill: { label: text.freight.tabs.waybill, icon: <WaybillGlyph size={17} /> },
-    inspection: { label: text.freight.tabs.inspection, icon: <InspectionGlyph size={17} /> },
-    hos: { label: text.freight.tabs.hos, icon: <HosGlyph size={17} /> },
+    dispatch: hasActiveJob
+      ? { label: text.freight.tabs.waybill, icon: <WaybillGlyph size={21} /> }
+      : { label: text.freight.tabs.market, icon: <MarketGlyph size={21} /> },
+    inspection: { label: text.freight.tabs.inspection, icon: <InspectionGlyph size={21} /> },
+    hos: { label: text.freight.tabs.hos, icon: <HosGlyph size={21} /> },
   }
 
   // Shared derived job/route metrics
@@ -108,8 +118,6 @@ export function FreightApp() {
   const navSeconds = telemetry?.navigationTime ?? 0
   const navDistance = telemetry?.navigationDistance ?? 0
   const distUnit = mph ? 'mi' : 'km'
-  const speedValue = telemetry ? Math.round(Math.abs(telemetry.speed) * (mph ? 2.23694 : 3.6)) : 0
-  const speedUnit = mph ? 'mph' : 'km/h'
 
   const displaySourceCity = resolveLocalizedCity(job?.sourceCity, labels, isZh)
   const displaySourceCompany = job?.special ? '' : resolveLocalizedCompany(job?.sourceCompany, isZh)
@@ -155,34 +163,17 @@ export function FreightApp() {
   ])
 
   const hos = evaluateHos(telemetry?.nextRestStop, navSeconds, isZh)
-  const brandIdentity = truck ? resolveBrandIdentity(truck.brandId, truck.brand) : null
+  const truckLabel = truck ? `${truck.brand} ${truck.name}`.trim() : ''
 
   return (
     <section className="app-panel freight-app" aria-label={text.apps.freight}>
-      {/* Sleek Floating Precision Console Bar */}
+      {/* Clean CarPlay Top Segmented Bar */}
       <header className="fr-bar">
         <div className="fr-bar-side">
-          {truck && brandIdentity && (
-            <div
-              className={`fr-brand-plate${truck.name ? '' : ' single-line'}`}
-              data-brand={brandIdentity.key}
-              style={
-                {
-                  '--brand-accent-dark': brandIdentity.accentDark,
-                  '--brand-accent-light': brandIdentity.accentLight,
-                } as CSSProperties
-              }
-              title={`${truck.brand} ${truck.name}`.trim()}
-            >
-              <span className="fr-brand-blade" aria-hidden="true" />
-              <div className="fr-brand-text">
-                <span className="fr-brand-wordmark">{brandIdentity.wordmark}</span>
-                {truck.name && <span className="fr-brand-model">{truck.name}</span>}
-              </div>
-              <span className="fr-brand-status" aria-hidden="true">
-                <i className={`fr-live-dot${isLiveSession ? ' live' : ''}`} />
-              </span>
-            </div>
+          {truckLabel && (
+            <span className="fr-truck-label" title={truckLabel}>
+              {truckLabel}
+            </span>
           )}
         </div>
 
@@ -190,7 +181,7 @@ export function FreightApp() {
           className="fr-tab-bar"
           role="tablist"
           aria-label={text.freight.title}
-          style={{ '--active-index': activeTabIndex } as CSSProperties}
+          style={{ '--active-index': activeTabIndex, '--tab-count': TABS.length } as CSSProperties}
           onKeyDown={handleTabKeyDown}
         >
           <span className="fr-tab-slider" aria-hidden="true" />
@@ -218,81 +209,88 @@ export function FreightApp() {
         </nav>
 
         <div className="fr-bar-side end">
-          {preview ? (
-            <span className="fr-preview-badge" aria-label={text.freight.waybill.previewBadge}>
-              <i className="fr-preview-dot" aria-hidden="true" />
-              <span>{text.freight.waybill.previewBadge}</span>
-            </span>
-          ) : telemetry ? (
-            <div className="fr-speed-chip" aria-label={`${speedValue} ${speedUnit}`}>
-              <strong>{speedValue}</strong>
-              <span>{speedUnit}</span>
-            </div>
-          ) : null}
+          {preview && !rawJob?.active && (
+            <button
+              type="button"
+              className="fr-preview-toggle"
+              onClick={() => {
+                setPreviewDispatchView((v) => (v === 'waybill' ? 'market' : 'waybill'))
+                setActiveTab('dispatch')
+              }}
+            >
+              {previewDispatchView === 'waybill'
+                ? text.freight.waybill.previewWaybill
+                : text.freight.waybill.previewMarket}
+            </button>
+          )}
         </div>
       </header>
 
-      {/* Main Cockpit Canvas */}
+      {/* Main Content Canvas */}
       <div className="fr-scroll">
         <div
-          key={activeTab}
+          key={activeTab === 'dispatch' ? (hasActiveJob ? 'waybill' : 'market') : activeTab}
           id={panelId(activeTab)}
           role="tabpanel"
           aria-labelledby={tabId(activeTab)}
           tabIndex={0}
           className="fr-panel"
         >
-          {!telemetry ? (
+          {activeTab === 'dispatch' ? (
+            hasActiveJob && job && telemetry ? (
+              <WaybillView
+                job={job}
+                telemetry={telemetry}
+                mph={mph}
+                isZh={isZh}
+                distUnit={distUnit}
+                gameTime={gameTime}
+                cabNow={cabNow}
+                cabOffset={cabOffset}
+                navSeconds={navSeconds}
+                navDistance={navDistance}
+                trackedTripProgress={trackedTripProgress}
+                displaySourceCity={displaySourceCity}
+                displaySourceCompany={displaySourceCompany}
+                displayDestCity={displayDestCity}
+                displayDestCompany={displayDestCompany}
+                hosRestDueText={hos.restDueText}
+                hosAdviceStatus={hos.adviceStatus}
+                nextBreakSubtitle={nextBreakSubtitle}
+                onOpenTab={(tab) => selectTab(tab)}
+              />
+            ) : !telemetry && !liveJobMarket && !preview ? (
+              <div className="fr-empty">
+                <div className="fr-empty-icon">
+                  <TruckLineGlyph size={40} />
+                </div>
+                <h1 className="fr-empty-title">{text.freight.waybill.noTelemetryTitle}</h1>
+                <p className="fr-empty-desc">{text.freight.waybill.noTelemetryDesc}</p>
+              </div>
+            ) : (
+              <MarketView job={job} telemetry={telemetry} mph={mph} isZh={isZh} preview={preview} labels={labels} />
+            )
+          ) : !telemetry ? (
             <div className="fr-empty">
-              <div className="fr-empty-bezel">
-                <TruckLineGlyph size={36} />
+              <div className="fr-empty-icon">
+                <TruckLineGlyph size={40} />
               </div>
               <h1 className="fr-empty-title">{text.freight.waybill.noTelemetryTitle}</h1>
               <p className="fr-empty-desc">{text.freight.waybill.noTelemetryDesc}</p>
             </div>
+          ) : activeTab === 'inspection' ? (
+            <InspectionView job={job} telemetry={telemetry} truck={truck} mph={mph} />
           ) : (
-            <>
-              {activeTab === 'waybill' && (
-                <WaybillView
-                  job={job}
-                  telemetry={telemetry}
-                  mph={mph}
-                  isZh={isZh}
-                  distUnit={distUnit}
-                  gameTime={gameTime}
-                  cabNow={cabNow}
-                  cabOffset={cabOffset}
-                  navSeconds={navSeconds}
-                  navDistance={navDistance}
-                  trackedTripProgress={trackedTripProgress}
-                  displaySourceCity={displaySourceCity}
-                  displaySourceCompany={displaySourceCompany}
-                  displayDestCity={displayDestCity}
-                  displayDestCompany={displayDestCompany}
-                  hosRestDueText={hos.restDueText}
-                  hosAdviceStatus={hos.adviceStatus}
-                  nextBreakSubtitle={nextBreakSubtitle}
-                  onOpenTab={(tab) => selectTab(tab)}
-                />
-              )}
-
-              {activeTab === 'inspection' && (
-                <InspectionView job={job} telemetry={telemetry} truck={truck} mph={mph} />
-              )}
-
-              {activeTab === 'hos' && (
-                <HosView
-                  job={job}
-                  telemetry={telemetry}
-                  hos={hos}
-                  gameTime={gameTime}
-                  cabNow={cabNow}
-                  cabOffset={cabOffset}
-                  navSeconds={navSeconds}
-                  nextBreakSubtitle={nextBreakSubtitle}
-                />
-              )}
-            </>
+            <HosView
+              job={job}
+              telemetry={telemetry}
+              hos={hos}
+              gameTime={gameTime}
+              cabNow={cabNow}
+              cabOffset={cabOffset}
+              navSeconds={navSeconds}
+              nextBreakSubtitle={nextBreakSubtitle}
+            />
           )}
         </div>
       </div>

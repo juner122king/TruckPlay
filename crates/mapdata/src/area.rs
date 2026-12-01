@@ -103,6 +103,8 @@ pub struct Destination {
     pub localized: Option<String>,
     /// The city it's in, or the nearest within reach (a token).
     pub city: Option<u64>,
+    /// For company depots, the permanent company token (`company.permanent.<id>`) for exact job-market matching.
+    pub company_id: Option<u64>,
     pub at: Point,
     pub node: u64,
     /// The other end of the lane past it, where which end a route comes to last depends on its way there (access.rs).
@@ -210,9 +212,10 @@ pub fn export(
     let mut prefab_places_at: Vec<(Place, Point)> = Vec::new();
     // Rest areas made of roads and models, marked only by their rest triggers: each trigger's middle.
     let mut rest_triggers: Vec<Point> = Vec::new();
-    // Where the player can be routed: each place as found (its kind, name, where, and the junction it's
-    // part of), routed once every junction's joined ends and every road are known.
-    let mut to_route: Vec<(Place, Option<String>, Point, Option<u64>)> = Vec::new();
+    // Where the player can be routed: each place as found (its kind, name, optional company token, where, and
+    // the junction it's part of), routed once every junction's joined ends and every road are known.
+    type PendingRoute = (Place, Option<String>, Option<u64>, Point, Option<u64>);
+    let mut to_route: Vec<PendingRoute> = Vec::new();
     let mut joined_ends: HashMap<u64, Vec<(u64, Point)>> = HashMap::new();
     // The ways through the prefabs of what a service area offers.
     let mut ways_through: HashMap<u64, Vec<Through>> = HashMap::new();
@@ -360,7 +363,10 @@ pub fn export(
                             let path = definitions.prefab_paths.get(model).map_or("", String::as_str);
                             let places = prefab_places(prefab, is_hotel(path));
                             if ends.len() > 1 && places.iter().any(|(place, _)| place.in_service_area()) {
-                                ways_through.insert(item.uid, ways_through_prefab(prefab, nodes, *origin as usize, &placement, &ends));
+                                ways_through.insert(
+                                    item.uid,
+                                    ways_through_prefab(prefab, nodes, *origin as usize, &placement, &ends),
+                                );
                             }
                             for (place, at) in places {
                                 // A dealer is named after its brand, which its prefab's folder says; a filling station
@@ -375,7 +381,7 @@ pub fn export(
                                 };
                                 let at = placement.place(at);
                                 // Routed to under its own name only (a brand's); the page says what it is otherwise.
-                                to_route.push((place, brand.clone(), at, Some(item.uid)));
+                                to_route.push((place, brand.clone(), None, at, Some(item.uid)));
                                 let name = brand.or_else(|| place.generic_name(strings));
                                 prefab_places_at.push((place, at));
                                 let mut feature = place_feature(at, place, name);
@@ -419,7 +425,7 @@ pub fn export(
                         }
                         let at = [node.position[0], node.position[2]];
                         let name = strings.resolve(name).unwrap_or(name).to_owned();
-                        to_route.push((Place::Company, Some(name.clone()), at, Some(*prefab)));
+                        to_route.push((Place::Company, Some(name.clone()), Some(*company), at, Some(*prefab)));
                         features.push(place_feature(at, Place::Company, Some(name)));
                         counts.places += 1;
                     }
@@ -549,7 +555,7 @@ pub fn export(
     }
 
     for at in lone_rests(&rest_triggers, &prefab_places_at) {
-        to_route.push((Place::Parking, None, at, None));
+        to_route.push((Place::Parking, None, None, at, None));
         features.push(place_feature(at, Place::Parking, Place::Parking.generic_name(strings)));
         counts.places += 1;
     }
@@ -560,7 +566,7 @@ pub fn export(
         let at = docks.iter().fold([0.0, 0.0], |sum, dock| [sum[0] + dock[0] / count, sum[1] + dock[1] / count]);
         let place = if train { Place::Train } else { Place::Ferry };
         let name = definitions.ferries.get(&port).map(|name| strings.resolve(name).unwrap_or(name).to_owned());
-        to_route.push((place, name.clone(), at, None));
+        to_route.push((place, name.clone(), None, at, None));
         features.push(place_feature(at, place, name.or_else(|| place.generic_name(strings))));
         counts.places += 1;
     }
@@ -598,7 +604,7 @@ pub fn export(
     crate::phases::mark("area: destinations");
     let mut destinations = Vec::new();
     let reached = |node: u64| access.reaches(node);
-    for (place, name, at, junction) in to_route {
+    for (place, name, company_id, at, junction) in to_route {
         let ends = junction.and_then(|uid| joined_ends.get(&uid)).map_or(&[][..], Vec::as_slice);
         let reached_ends: Vec<(u64, Point)> = ends.iter().copied().filter(|&(node, _)| reached(node)).collect();
         let through = junction.and_then(|uid| ways_through.get(&uid)).map_or(&[][..], Vec::as_slice);
@@ -616,6 +622,7 @@ pub fn export(
                 name,
                 localized: None,
                 city: city_of(at, &city_areas),
+                company_id,
                 at,
                 node,
                 also,
@@ -633,6 +640,7 @@ pub fn export(
                 name: Some(label.name.clone()),
                 localized: label.localized.clone(),
                 city: Some(*city),
+                company_id: None,
                 at: label.at,
                 node,
                 also: None,
@@ -1235,10 +1243,8 @@ fn shown_water(
     let rings: Vec<Vec<Point>> = sea::trace(&field, w, h, 0.0)
         .into_iter()
         .map(|ring| {
-            let ring: Vec<Point> = ring
-                .iter()
-                .map(|p| [origin[0] + (p[0] - 1.0) * step, origin[1] + (p[1] - 1.0) * step])
-                .collect();
+            let ring: Vec<Point> =
+                ring.iter().map(|p| [origin[0] + (p[0] - 1.0) * step, origin[1] + (p[1] - 1.0) * step]).collect();
             sea::simplify_ring(&ring, WATER_TOLERANCE)
         })
         .filter(|ring| ring.len() >= 3)
@@ -1288,7 +1294,9 @@ fn painted_water(map: &Map, definitions: &Definitions, surfaces: &Surfaces, boun
                 let (Some(start), Some(end)) = (map.nodes.get(start_node), map.nodes.get(end_node)) else { continue };
                 for (side, relief, sign) in [(right, &relief[0], 1.0), (left, &relief[1], -1.0)] {
                     if has_water(&side.grid) {
-                        pieces.extend(strip_ground(definitions, (start, end, research.length), 0.0, side, relief, sign).water);
+                        pieces.extend(
+                            strip_ground(definitions, (start, end, research.length), 0.0, side, relief, sign).water,
+                        );
                     }
                 }
             }
@@ -1317,7 +1325,8 @@ fn painted_water(map: &Map, definitions: &Definitions, surfaces: &Surfaces, boun
                 let sides = [(&terrain.right, &relief[0], 1.0, from[0]), (&terrain.left, &relief[1], -1.0, from[1])];
                 for (side, relief, sign, inner) in sides {
                     if has_water(&side.grid) {
-                        pieces.extend(strip_ground(definitions, (start, end, *length), inner, side, relief, sign).water);
+                        pieces
+                            .extend(strip_ground(definitions, (start, end, *length), inner, side, relief, sign).water);
                     }
                 }
             }
@@ -1385,7 +1394,9 @@ fn water_reach(
                 .chunks(run)
                 .map(|run| {
                     scope.spawn(|| {
-                        run.iter().map(|&(_, item)| item_reach(item, map, definitions, surfaces, water)).collect::<Vec<_>>()
+                        run.iter()
+                            .map(|&(_, item)| item_reach(item, map, definitions, surfaces, water))
+                            .collect::<Vec<_>>()
                     })
                 })
                 .collect();
@@ -1423,7 +1434,13 @@ fn water_reach(
 
 /// The pieces of painted water an item's land (terrain, a patch's, a road's surface and terrain) lies over,
 /// as the drawing finds them ([`item_work`]); none for other items.
-fn item_reach(item: &crate::sector::Item, map: &Map, definitions: &Definitions, surfaces: &Surfaces, water: &Water) -> Vec<u32> {
+fn item_reach(
+    item: &crate::sector::Item,
+    map: &Map,
+    definitions: &Definitions,
+    surfaces: &Surfaces,
+    water: &Water,
+) -> Vec<u32> {
     let mut quads: Vec<[Vertex; 4]> = Vec::new();
     match &item.data {
         ItemData::Terrain { start_node, end_node, right, left, relief, research } => {
@@ -1555,8 +1572,9 @@ fn item_work(item: &crate::sector::Item, drawing: &Drawing) -> Work {
             let from = surfaces.ground_from.get(&item.uid).copied().unwrap_or([width / 2.0; 2]);
             let ends = (start, end, *length);
             let grounds = terrain.map(|terrain| {
-                [(&terrain.right, &relief[0], 1.0, from[0]), (&terrain.left, &relief[1], -1.0, from[1])]
-                    .map(|(side, relief, sign, inner)| placed(strip_ground(definitions, ends, inner, side, relief, sign)))
+                [(&terrain.right, &relief[0], 1.0, from[0]), (&terrain.left, &relief[1], -1.0, from[1])].map(
+                    |(side, relief, sign, inner)| placed(strip_ground(definitions, ends, inner, side, relief, sign)),
+                )
             });
             Work::Road(RoadWork { outline, surface, grounds })
         }
@@ -1997,7 +2015,13 @@ fn one_each(destinations: Vec<Destination>) -> Vec<Destination> {
 }
 
 /// `prefab`'s ways through from each of its joined `ends` to each other, placed.
-fn ways_through_prefab(prefab: &Prefab, nodes: &[u64], origin: usize, placement: &PrefabPlacement, ends: &[(u64, Point)]) -> Vec<Through> {
+fn ways_through_prefab(
+    prefab: &Prefab,
+    nodes: &[u64],
+    origin: usize,
+    placement: &PrefabPlacement,
+    ends: &[(u64, Point)],
+) -> Vec<Through> {
     let world = |own: usize| nodes.get(geometry::prefab_world_node(own, origin, nodes.len())).copied();
     let joined = |uid: &u64| ends.iter().any(|(end, _)| end == uid);
     let mut ways = Vec::new();
@@ -2113,7 +2137,13 @@ const NO_ENTRY_ZOOM: u8 = 14;
 
 /// A no-entry sign at a hidden road's entrance ([`crate::no_entry`]).
 pub fn no_entry_feature(at: Point) -> Feature {
-    Feature { layer: "no_entry", minzoom: NO_ENTRY_ZOOM, maxzoom: u8::MAX, props: Vec::new(), geometry: Geometry::Point(to_mercator(at)) }
+    Feature {
+        layer: "no_entry",
+        minzoom: NO_ENTRY_ZOOM,
+        maxzoom: u8::MAX,
+        props: Vec::new(),
+        geometry: Geometry::Point(to_mercator(at)),
+    }
 }
 
 /// What a terrain quad is: painted with water, or land. (Its height is no test for water: the sea is flat
@@ -2290,7 +2320,11 @@ mod tests {
         let quads = [(0.0, 0.0), (50.0, 0.0), (0.0, 50.0), (50.0, 50.0)]
             .map(|(x, z)| ground_quad(x, z, x + 50.0, z + 50.0, 0.0, 0.0))
             .to_vec();
-        WaterPiece { quads, shapes: vec![vec![vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]]], open: false }
+        WaterPiece {
+            quads,
+            shapes: vec![vec![vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]]],
+            open: false,
+        }
     }
 
     /// A shape's extent along x.
@@ -2585,6 +2619,7 @@ mod tests {
             name: name.map(str::to_owned),
             localized: None,
             city: None,
+            company_id: None,
             at: [x, 0.0],
             node,
             also: None,
@@ -2659,7 +2694,11 @@ mod tests {
 
     #[test]
     fn rests_where_the_game_offers_rest_not_at_every_parking_space() {
-        let rest = |x: f32| Trigger { position: [x, 0.0], action: token::string_to_token(REST_TRIGGER).unwrap(), links: [-1, -1] };
+        let rest = |x: f32| Trigger {
+            position: [x, 0.0],
+            action: token::string_to_token(REST_TRIGGER).unwrap(),
+            links: [-1, -1],
+        };
         let spawn = |x: f32, kind| SpawnPoint { position: [x, 0.0], kind };
         let prefab = |spawn_points, triggers| Prefab {
             nodes: Vec::new(),

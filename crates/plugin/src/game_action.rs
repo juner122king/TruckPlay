@@ -161,6 +161,8 @@ fn poll_bridge(now: Instant) {
                 GameActionAnswer::NotInGame
             } else if requires_unpaused(action) && telemetry::paused() {
                 GameActionAnswer::GamePaused
+            } else if action == GameAction::QuickSave && (keys[5] == 0 || keys[5] > 0xFE) {
+                GameActionAnswer::KeyUnbound
             } else {
                 let steps = build_steps(action, flags, &keys);
                 let mut runner = RUNNER.lock().unwrap_or_else(|e| e.into_inner());
@@ -220,6 +222,7 @@ fn requires_unpaused(action: GameAction) -> bool {
             | GameAction::RoadsideEmergencyRefuel
             | GameAction::OpenAssistanceMenu
             | GameAction::ToggleHazardLights
+            | GameAction::QuickSave
     )
 }
 
@@ -234,6 +237,7 @@ fn build_steps(action: GameAction, flags: u32, keys: &[u32; GAME_ACTION_KEY_COUN
     let hazard = key_or(keys, 2, VK_DEFAULT_F);
     let garage = key_or(keys, 3, VK_DEFAULT_G);
     let esc = key_or(keys, 4, VK_DEFAULT_ESC);
+    let quicksave = keys[5];
     let auto_confirm = flags & GAME_ACTION_FLAG_AUTO_CONFIRM != 0;
 
     let tap = |vk: u32, gap_after_ms: u64| KeyStep { vk, hold_ms: KEY_HOLD_MS, gap_after_ms };
@@ -255,6 +259,13 @@ fn build_steps(action: GameAction, flags: u32, keys: &[u32; GAME_ACTION_KEY_COUN
         GameAction::ToggleHazardLights => vec![tap(hazard, 0)],
         GameAction::OpenGarageManager => vec![tap(garage, 0)],
         GameAction::OpenGameDesktop => vec![tap(esc, 0)],
+        GameAction::QuickSave => {
+            if quicksave != 0 && quicksave <= 0xFE {
+                vec![tap(quicksave, 0)]
+            } else {
+                Vec::new()
+            }
+        }
     }
 }
 
@@ -365,13 +376,17 @@ mod tests {
         assert_eq!(refuel.iter().map(|s| s.vk).collect::<Vec<_>>(), [VK_DEFAULT_F7, VK_DEFAULT_ENTER, VK_KEY_3]);
 
         // Respects custom profile bindings from controls.sii.
-        let custom = [0x77, 0x20, 0x48, 0x4B, 0x1B];
+        let custom = [0x77, 0x20, 0x48, 0x4B, 0x1B, 0x91];
         let hazard = build_steps(GameAction::ToggleHazardLights, 0, &custom);
         assert_eq!(hazard.iter().map(|s| s.vk).collect::<Vec<_>>(), [0x48]);
         let garage = build_steps(GameAction::OpenGarageManager, 0, &custom);
         assert_eq!(garage.iter().map(|s| s.vk).collect::<Vec<_>>(), [0x4B]);
         let menu = build_steps(GameAction::OpenAssistanceMenu, 0, &custom);
         assert_eq!(menu.iter().map(|s| s.vk).collect::<Vec<_>>(), [0x77, 0x20]);
+        let quicksave = build_steps(GameAction::QuickSave, 0, &custom);
+        assert_eq!(quicksave.iter().map(|s| s.vk).collect::<Vec<_>>(), [0x91]);
+        // Unbound QuickSave produces no synthetic key tap.
+        assert!(build_steps(GameAction::QuickSave, 0, &defaults).is_empty());
     }
 
     #[test]

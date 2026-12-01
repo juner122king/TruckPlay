@@ -31,7 +31,7 @@ pub fn bridge_name() -> String {
     format!("Local\\WestPlay.Bridge.v{BRIDGE_VERSION}")
 }
 pub const BRIDGE_MAGIC: u32 = u32::from_le_bytes(*b"WPB7");
-pub const BRIDGE_VERSION: u32 = 35;
+pub const BRIDGE_VERSION: u32 = 36;
 
 /// Size of the app's frames, and the base size of the screen textures in the mod (`westplay_setup::game_mod`
 /// builds them from these).
@@ -796,8 +796,8 @@ impl RouteAnswer {
 
 /// Number of profile key bindings forwarded to the plugin for [`GameActionBlock`]:
 /// `[0] = F7 (advpage3 / assistance)`, `[1] = Enter (activate)`, `[2] = F (flasher4way)`,
-/// `[3] = G (gar_man)`, `[4] = Esc (menu)`.
-pub const GAME_ACTION_KEY_COUNT: usize = 5;
+/// `[3] = G (gar_man)`, `[4] = Esc (menu)`, `[5] = Quick Save (quicksave; 0 = unbound)`.
+pub const GAME_ACTION_KEY_COUNT: usize = 6;
 
 /// [`GameActionBlock::flags`]: also press the final `Enter` after selecting a roadside assistance option.
 pub const GAME_ACTION_FLAG_AUTO_CONFIRM: u32 = 1 << 0;
@@ -838,6 +838,8 @@ pub enum GameAction {
     OpenGarageManager = 6,
     /// Open the game's main desktop menu (`Esc`) for Bank / Used Truck Dealer access.
     OpenGameDesktop = 7,
+    /// Trigger the player's bound Quick Save key (`mix quicksave` in `controls.sii`) to flush fresh job offers.
+    QuickSave = 8,
 }
 
 impl GameAction {
@@ -850,6 +852,7 @@ impl GameAction {
             Self::ToggleHazardLights,
             Self::OpenGarageManager,
             Self::OpenGameDesktop,
+            Self::QuickSave,
         ]
         .into_iter()
         .find(|action| *action as u32 == code)
@@ -862,7 +865,7 @@ impl GameAction {
 pub enum GameActionAnswer {
     /// Sequence queued / executed.
     Done = 1,
-    /// Game is paused so driving-only actions (roadside / hazards) cannot run.
+    /// Game is paused so driving-only actions (roadside / hazards / quick save) cannot run.
     GamePaused = -1,
     /// Game window is not visible / active.
     NotInGame = -2,
@@ -870,11 +873,13 @@ pub enum GameActionAnswer {
     Busy = -3,
     /// Action code is unrecognized or unsupported.
     Unsupported = -4,
+    /// Required action key (such as `quicksave`) is not bound to a keyboard key in `controls.sii`.
+    KeyUnbound = -5,
 }
 
 impl GameActionAnswer {
     pub fn from_code(code: i32) -> Option<Self> {
-        [Self::Done, Self::GamePaused, Self::NotInGame, Self::Busy, Self::Unsupported]
+        [Self::Done, Self::GamePaused, Self::NotInGame, Self::Busy, Self::Unsupported, Self::KeyUnbound]
             .into_iter()
             .find(|answer| *answer as i32 == code)
     }
@@ -1741,6 +1746,7 @@ mod tests {
             GameAction::ToggleHazardLights,
             GameAction::OpenGarageManager,
             GameAction::OpenGameDesktop,
+            GameAction::QuickSave,
         ] {
             assert_eq!(GameAction::from_code(action as u32), Some(action));
         }
@@ -1753,6 +1759,7 @@ mod tests {
             GameActionAnswer::NotInGame,
             GameActionAnswer::Busy,
             GameActionAnswer::Unsupported,
+            GameActionAnswer::KeyUnbound,
         ] {
             assert_eq!(GameActionAnswer::from_code(answer as i32), Some(answer));
         }

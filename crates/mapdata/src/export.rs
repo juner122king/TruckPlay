@@ -579,6 +579,9 @@ pub fn export(
             if let Some(id) = place.city.and_then(token_to_string) {
                 entry["cityId"] = json!(id);
             }
+            if let Some(id) = place.company_id.and_then(token_to_string) {
+                entry["companyId"] = json!(id);
+            }
             entry
         })
         .collect();

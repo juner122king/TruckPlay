@@ -34,6 +34,8 @@ export interface Destination {
   /** The city it's in (in the player's language), and its id (as the save names it). */
   city?: string
   cityId?: string
+  /** For company depots, the permanent company id (`company.permanent.<id>`) when exported. */
+  companyId?: string
   /** lng, lat */
   at: [number, number]
   /** The map node the game routes to (its uid, hex). */
