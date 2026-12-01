@@ -839,7 +839,7 @@ function HistoryView({ presence }: { presence: 'in' | 'out' }) {
         <BarButton label={text.safari.back} onClick={() => useSafari.setState({ view: 'page' })}>
           <BackGlyph />
         </BarButton>
-        <h2>{text.safari.history}</h2>
+        <div className="sf-capsule-title">{text.safari.history}</div>
         <div className="sf-overview-actions">
           <BarButton label={text.safari.more} onClick={() => setMore(!more)} disabled={history.length === 0}>
             <MoreGlyph />
@@ -863,18 +863,18 @@ function HistoryView({ presence }: { presence: 'in' | 'out' }) {
           )}
         </div>
       </header>
-      <div className="sf-history-search">
-        <TextField
-          id="safari-history"
-          value={search}
-          onChange={setSearch}
-          hint={text.safari.searchHistory}
-          label={text.safari.searchHistory}
-          returnKind="search"
-          icon={<SearchGlyph />}
-        />
-      </div>
       <div className="sf-history-list">
+        <div className="sf-history-search">
+          <TextField
+            id="safari-history"
+            value={search}
+            onChange={setSearch}
+            hint={text.safari.searchHistory}
+            label={text.safari.searchHistory}
+            returnKind="search"
+            icon={<SearchGlyph />}
+          />
+        </div>
         {days.length === 0 && <div className="sf-history-empty">{text.safari.noHistory}</div>}
         {days.map(([day, visits]) => (
           <section key={day}>
