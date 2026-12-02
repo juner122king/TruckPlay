@@ -979,6 +979,14 @@ export interface Strings {
       badgeHosDirect: string
       badgeFuelDirect: string
       badgeCompanyTruck: string
+      badgeUndiscovered: string
+      badgeMayExpire: string
+      warnPickupExpiring: string
+      warnPickupExpiringRest: string
+      flagUndiscoveredOrigin: string
+      flagNewDestination: string
+      flagDestOutbound: (count: number) => string
+      flagDestNoOutbound: string
       reasonNearPickup: (dist: string) => string
       reasonHighNetRate: (rate: string) => string
       reasonHighUnitRate: (rate: string) => string

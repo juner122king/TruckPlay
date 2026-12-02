@@ -4,7 +4,7 @@
 //! Reads the player's actual base `def.scs`, `locale.scs`, DLCs, and relevant active mods so modded economies,
 //! modded cargoes, and localized city/company/cargo names are priced and rendered accurately.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -262,6 +262,7 @@ pub struct JobMarketOffer {
     pub company_truck: Option<String>,
     pub trailer_definition: Option<String>,
     pub source_discovered: bool,
+    pub dest_discovered: bool,
     pub skill_unlocked: bool,
     pub estimated: bool,
     pub freight: PayoutBreakdown,
@@ -476,7 +477,7 @@ impl EconomyCatalog {
             if raw.save_game_time > 0 && offer.expiration_time > 0 && offer.expiration_time <= raw.save_game_time {
                 continue;
             }
-            offers.push(self.price_offer(offer, &raw.skills, player_level));
+            offers.push(self.price_offer(offer, &raw.skills, player_level, &raw.visited_cities));
         }
 
         // Default initial ordering: highest Freight Market unit price first, then total reward.
@@ -500,7 +501,13 @@ impl EconomyCatalog {
         }
     }
 
-    fn price_offer(&self, offer: &RawJobOffer, skills: &PlayerSkills, player_level: u32) -> JobMarketOffer {
+    fn price_offer(
+        &self,
+        offer: &RawJobOffer,
+        skills: &PlayerSkills,
+        player_level: u32,
+        visited_cities: &HashSet<String>,
+    ) -> JobMarketOffer {
         let cargo = self.cargoes.get(&offer.cargo_id);
         let estimated = cargo.is_none_or(|c| c.unit_reward_per_km <= 0.0);
 
@@ -607,6 +614,7 @@ impl EconomyCatalog {
             company_truck: offer.company_truck.clone(),
             trailer_definition: offer.trailer_definition.clone(),
             source_discovered: offer.source_discovered,
+            dest_discovered: visited_cities.contains(&offer.dest_city_id),
             skill_unlocked,
             estimated,
             freight,
@@ -979,6 +987,46 @@ localization_db : .localization
         assert!(!far.skill_unlocked, "1200 km exceeds long_dist level 3 threshold of 850 km");
         assert_eq!(far.adr_class, 3);
         assert!(far.quick.is_none());
+    }
+
+    #[test]
+    fn marks_dest_discovered_from_visited_cities() {
+        let catalog = sample_catalog();
+        let make_raw_offer = |id: &str, dest_city_id: &str| RawJobOffer {
+            id: id.into(),
+            source_company_id: "itcc".into(),
+            source_city_id: "berlin".into(),
+            dest_company_id: "eurogoodies".into(),
+            dest_city_id: dest_city_id.into(),
+            cargo_id: "fuel_oil".into(),
+            shortest_distance_km: 300,
+            units_count: 20,
+            fill_ratio: 1.0,
+            urgency: 0,
+            expiration_time: 12_000,
+            ferry_time: 0,
+            ferry_price: 0,
+            company_truck: None,
+            trailer_variant: None,
+            trailer_definition: None,
+            is_articulated: false,
+            is_cargo_market_job: false,
+            source_discovered: true,
+        };
+        let raw = RawJobMarket {
+            save_game_time: 10_000,
+            skills: PlayerSkills::default(),
+            visited_cities: ["berlin".into(), "munich".into()].into(),
+            offers: vec![
+                make_raw_offer("_nameless.visited", "munich"),
+                make_raw_offer("_nameless.unvisited", "hamburg"),
+            ],
+        };
+        let snap = catalog.build_job_market(&raw, SnapshotMeta::default());
+        let visited = snap.offers.iter().find(|o| o.id == "_nameless.visited").unwrap();
+        let unvisited = snap.offers.iter().find(|o| o.id == "_nameless.unvisited").unwrap();
+        assert!(visited.dest_discovered);
+        assert!(!unvisited.dest_discovered);
     }
 
     #[test]

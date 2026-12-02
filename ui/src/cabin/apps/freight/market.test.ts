@@ -61,6 +61,7 @@ function makeOffer(overrides: Partial<JobMarketOffer> & { id: string }): JobMark
     companyTruck: 'scania_4x2',
     trailerDefinition: null,
     sourceDiscovered: true,
+    destDiscovered: true,
     skillUnlocked: true,
     estimated: false,
     freight,
@@ -241,14 +242,17 @@ describe('Freight Market smart dispatch engine', () => {
     const byPickup = run({ sortBy: 'pickupDistanceKm', sortDir: 'asc' })
     expect(byPickup.items[0].raw.id).toBe('preview-best-overall')
 
-    // Radius filter <= 100 km excludes far cities (Amsterdam ~149km, Hamburg ~323km, Calais ~360km)
+    // Radius filter <= 100 km includes nearby undiscovered offer by default (4 nearby), discoveredOnly keeps 3
     const nearbyOnly = run({ radiusKm: 100 })
     expect(nearbyOnly.items.every((i) => (i.pickupDistanceKm ?? Infinity) <= 100)).toBe(true)
-    expect(nearbyOnly.items.length).toBe(3)
+    expect(nearbyOnly.items.length).toBe(4)
+    expect(nearbyOnly.items.some((i) => i.raw.id === 'preview-undiscovered-near')).toBe(true)
+    expect(run({ radiusKm: 100, discoveredOnly: true }).items.length).toBe(3)
 
-    // Quick Jobs excludes offers where hasCompanyTruck=false and uses lower quick payout
+    // Quick Jobs excludes offers where hasCompanyTruck=false OR sourceDiscovered=false, and uses lower quick payout
     const quickView = run({ mode: 'quick' })
-    expect(quickView.items.every((i) => i.raw.hasCompanyTruck)).toBe(true)
+    expect(quickView.items.every((i) => i.raw.hasCompanyTruck && i.raw.sourceDiscovered)).toBe(true)
+    expect(quickView.items.some((i) => i.raw.id === 'preview-undiscovered-near')).toBe(false)
     const quickBest = quickView.items.find((i) => i.raw.id === 'preview-best-overall')!
     expect(quickBest.payout.totalReward).toBeLessThan(quickBest.raw.freight.totalReward)
 
@@ -352,7 +356,7 @@ describe('Freight Market smart dispatch engine', () => {
         ...DEFAULT_MARKET_FILTER,
         radiusKm: 300,
         urgentOnly: true,
-        discoveredOnly: false,
+        discoveredOnly: true,
       }),
     ).toBe(3)
     expect(
@@ -360,8 +364,413 @@ describe('Freight Market smart dispatch engine', () => {
         ...DEFAULT_MARKET_FILTER,
         mode: 'quick',
         radiusKm: 100,
+        discoveredOnly: true,
         adrOnly: true,
       }),
     ).toBe(1)
+  })
+
+  it('preserves full unit rate discrimination under Realistic Economy low rates (1.1–1.6 €/km)', () => {
+    const places: Destination[] = [
+      { kind: 'company', companyId: 'itcc', name: 'ITCC', cityId: 'berlin', at: toLngLat(500, 0), node: 'b-itcc' },
+    ]
+    const offers = [
+      makeOffer({ id: 're-low', sourceCityId: 'berlin', distanceKm: 500, freight: makeBreakdown(550, 500) }),
+      makeOffer({ id: 're-mid', sourceCityId: 'berlin', distanceKm: 500, freight: makeBreakdown(675, 500) }),
+      makeOffer({ id: 're-high', sourceCityId: 'berlin', distanceKm: 500, freight: makeBreakdown(800, 500) }),
+    ]
+
+    const view = computeMarketView({
+      snapshot: makeSnapshot(offers, 10_000),
+      filter: DEFAULT_MARKET_FILTER,
+      truckPos: [0, 0],
+      liveGameTime: 10_000,
+      nextRestStopMinutes: 600,
+      fuelRangeKm: 1200,
+      placeIndex: indexMarketPlaces(places),
+      mapScale: 19,
+      labels: undefined,
+      ownedGarages: [],
+      headquarters: null,
+      mph: false,
+      isZh: true,
+    })
+
+    const byId = new Map(view.items.map((i) => [i.raw.id, i]))
+    expect(byId.get('re-low')!.score.netRate).toBeLessThanOrEqual(2)
+    expect(byId.get('re-mid')!.score.netRate).toBeGreaterThanOrEqual(18)
+    expect(byId.get('re-mid')!.score.netRate).toBeLessThanOrEqual(27)
+    expect(byId.get('re-high')!.score.netRate).toBe(45)
+  })
+
+  it('anchors Freight normalization locally so 100 distant undiscovered offers do not inflate local rate scores', () => {
+    const places: Destination[] = [
+      { kind: 'company', companyId: 'itcc', name: 'ITCC', cityId: 'local', at: toLngLat(1000, 0), node: 'p-local' },
+      {
+        kind: 'company',
+        companyId: 'tradeaux',
+        name: 'TradeAux',
+        cityId: 'distant',
+        at: toLngLat(45_000, 0), // 855 km straight-line deadhead
+        node: 'p-distant',
+      },
+    ]
+    const localOffers = Array.from({ length: 8 }, (_, idx) => {
+      const rate = 1.2 + idx * 0.15 // 1.2 .. 2.25 €/km
+      return makeOffer({
+        id: `local-${idx}`,
+        sourceCityId: 'local',
+        destCityId: 'hamburg',
+        distanceKm: 500,
+        freight: makeBreakdown(Math.round(rate * 500), 500),
+      })
+    })
+    const run = (offers: JobMarketOffer[]) =>
+      computeMarketView({
+        snapshot: makeSnapshot(offers, 10_000),
+        filter: DEFAULT_MARKET_FILTER,
+        truckPos: [0, 0],
+        liveGameTime: 10_000,
+        nextRestStopMinutes: 600,
+        fuelRangeKm: 1500,
+        placeIndex: indexMarketPlaces(places),
+        mapScale: 19,
+        labels: undefined,
+        ownedGarages: [],
+        headquarters: null,
+        mph: false,
+        isZh: true,
+      })
+
+    const baselineMidRate = run(localOffers).items.find((i) => i.raw.id === 'local-4')!.score.netRate
+
+    const distantNoise = Array.from({ length: 100 }, (_, idx) =>
+      makeOffer({
+        id: `distant-${idx}`,
+        sourceCompanyId: 'tradeaux',
+        sourceCompanyName: 'TradeAux',
+        sourceCityId: 'distant',
+        destCityId: 'berlin',
+        sourceDiscovered: false,
+        distanceKm: 300,
+        freight: makeBreakdown(750, 300),
+      }),
+    )
+    const pollutedView = run([...localOffers, ...distantNoise])
+    const pollutedMidRate = pollutedView.items.find((i) => i.raw.id === 'local-4')!.score.netRate
+
+    expect(pollutedMidRate).toBe(baselineMidRate)
+    expect(pollutedMidRate).toBeLessThan(35)
+  })
+
+  it('includes near undiscovered origins cleanly in Freight Market while burying far deadhead traps', () => {
+    // Near undiscovered: ~50 km straight-line (2632 m * 19); Far undiscovered: ~350 km (18421 m * 19)
+    const places: Destination[] = [
+      { kind: 'company', companyId: 'itcc', name: 'ITCC', cityId: 'near_new', at: toLngLat(2632, 0), node: 'p-near' },
+      {
+        kind: 'company',
+        companyId: 'tradeaux',
+        name: 'TradeAux',
+        cityId: 'far_new',
+        at: toLngLat(18_421, 0),
+        node: 'p-far',
+      },
+    ]
+    const nearUndiscovered = makeOffer({
+      id: 'near-undisc',
+      sourceCityId: 'near_new',
+      sourceDiscovered: false,
+      distanceKm: 500,
+      freight: makeBreakdown(1000, 500),
+    })
+    const farUndiscovered = makeOffer({
+      id: 'far-undisc',
+      sourceCompanyId: 'tradeaux',
+      sourceCompanyName: 'TradeAux',
+      sourceCityId: 'far_new',
+      sourceDiscovered: false,
+      distanceKm: 500,
+      freight: makeBreakdown(1150, 500),
+    })
+
+    const view = computeMarketView({
+      snapshot: makeSnapshot([farUndiscovered, nearUndiscovered], 10_000),
+      filter: DEFAULT_MARKET_FILTER,
+      truckPos: [0, 0],
+      liveGameTime: 10_000,
+      nextRestStopMinutes: 600,
+      fuelRangeKm: 1200,
+      placeIndex: indexMarketPlaces(places),
+      mapScale: 19,
+      labels: undefined,
+      ownedGarages: [],
+      headquarters: null,
+      mph: false,
+      isZh: true,
+    })
+
+    expect(view.items.map((i) => i.raw.id)).toEqual(['near-undisc', 'far-undisc'])
+    const nearItem = view.items[0]
+    const farItem = view.items[1]
+    expect(nearItem.score.proximity).toBeGreaterThanOrEqual(14)
+    expect(farItem.score.proximity).toBe(0)
+  })
+
+  it('hides all undiscovered pickup offers in Quick Jobs mode regardless of discoveredOnly filter', () => {
+    const offers = [
+      makeOffer({ id: 'disc-1', sourceDiscovered: true, hasCompanyTruck: true }),
+      makeOffer({ id: 'disc-2', sourceDiscovered: true, hasCompanyTruck: true }),
+      makeOffer({ id: 'undisc-1', sourceDiscovered: false, hasCompanyTruck: true }),
+      makeOffer({ id: 'undisc-2', sourceDiscovered: false, hasCompanyTruck: true }),
+    ]
+    const quickView = computeMarketView({
+      snapshot: makeSnapshot(offers, 10_000),
+      filter: { ...DEFAULT_MARKET_FILTER, mode: 'quick', discoveredOnly: false },
+      truckPos: [0, 0],
+      liveGameTime: 10_000,
+      nextRestStopMinutes: 600,
+      fuelRangeKm: 1200,
+      placeIndex: indexMarketPlaces([]),
+      mapScale: 19,
+      labels: undefined,
+      ownedGarages: [],
+      headquarters: null,
+      mph: false,
+      isZh: true,
+    })
+
+    expect(quickView.totalInMode).toBe(2)
+    expect(quickView.items.map((i) => i.raw.id).sort()).toEqual(['disc-1', 'disc-2'])
+  })
+
+  it('caps pickup-unreachable offers (1.25x circuity or mid-way HOS rest) at <= 25 and excludes from Spotlights', () => {
+    const places: Destination[] = [
+      // Depot A: 60 km straight -> 75 km road (85 min drive+buffer). Straight-line would fit in 78m, road 1.25x misses it.
+      { kind: 'company', companyId: 'itcc', name: 'ITCC', cityId: 'city_a', at: toLngLat(3158, 0), node: 'p-a' },
+      // Depot B: 72 km straight -> 90 km road (99 min drive > nextRestStop 60m -> +540m HOS rest = 639m ETA).
+      { kind: 'company', companyId: 'bcp', name: 'BCP', cityId: 'city_b', at: toLngLat(3790, 0), node: 'p-b' },
+      // Depot C: 10 km straight -> 12.5 km road (27 min ETA < nextRestStop 60m, easily reachable before 300m expiry).
+      { kind: 'company', companyId: 'kaarfor', name: 'Kaarfor', cityId: 'city_c', at: toLngLat(526, 0), node: 'p-c' },
+    ]
+    const offers = [
+      makeOffer({
+        id: 'miss-circuity',
+        sourceCompanyId: 'itcc',
+        sourceCityId: 'city_a',
+        expirationTime: 10_078, // 78m remaining < 85m road ETA (though > 71m straight ETA)
+        freight: makeBreakdown(40_000, 500),
+      }),
+      makeOffer({
+        id: 'miss-hos-rest',
+        sourceCompanyId: 'bcp',
+        sourceCityId: 'city_b',
+        expirationTime: 10_300, // 300m remaining < 639m (99m drive + 540m mandatory rest)
+        freight: makeBreakdown(45_000, 500),
+      }),
+      makeOffer({
+        id: 'reachable-good',
+        sourceCompanyId: 'kaarfor',
+        sourceCityId: 'city_c',
+        expirationTime: 10_300,
+        freight: makeBreakdown(20_000, 500),
+      }),
+    ]
+
+    const view = computeMarketView({
+      snapshot: makeSnapshot(offers, 10_000),
+      filter: DEFAULT_MARKET_FILTER,
+      truckPos: [0, 0],
+      liveGameTime: 10_000,
+      nextRestStopMinutes: 60,
+      fuelRangeKm: 1200,
+      placeIndex: indexMarketPlaces(places),
+      mapScale: 19,
+      labels: undefined,
+      ownedGarages: [],
+      headquarters: null,
+      mph: false,
+      isZh: true,
+    })
+
+    const byId = new Map(view.items.map((i) => [i.raw.id, i]))
+    expect(byId.get('miss-circuity')!.pickupUnreachable).toBe(true)
+    expect(byId.get('miss-circuity')!.score.total).toBeLessThanOrEqual(25)
+    expect(byId.get('miss-hos-rest')!.pickupNeedsRest).toBe(true)
+    expect(byId.get('miss-hos-rest')!.pickupUnreachable).toBe(true)
+    expect(byId.get('miss-hos-rest')!.score.total).toBeLessThanOrEqual(25)
+    expect(byId.get('reachable-good')!.pickupUnreachable).toBe(false)
+    expect(view.spotlights.bestOverall?.raw.id).toBe('reachable-good')
+    expect(view.spotlights.rateKing?.raw.id).toBe('reachable-good')
+    expect(view.spotlights.topPayout?.raw.id).toBe('reachable-good')
+  })
+
+  it('penalizes long ferry time overhead against equal-rate overland routes', () => {
+    const places: Destination[] = [
+      { kind: 'company', companyId: 'itcc', name: 'ITCC', cityId: 'berlin', at: toLngLat(500, 0), node: 'p-berlin' },
+    ]
+    const overland = makeOffer({
+      id: 'overland',
+      sourceCityId: 'berlin',
+      distanceKm: 500,
+      ferryTime: 0,
+      ferryPrice: 0,
+      freight: makeBreakdown(1000, 500),
+    })
+    const slowFerry = makeOffer({
+      id: 'slow-ferry',
+      sourceCityId: 'berlin',
+      distanceKm: 500,
+      ferryTime: 600, // 10 hours on ferry = +550 km opportunity cost
+      ferryPrice: 0,
+      freight: makeBreakdown(1000, 500),
+    })
+
+    const view = computeMarketView({
+      snapshot: makeSnapshot([slowFerry, overland], 10_000),
+      filter: DEFAULT_MARKET_FILTER,
+      truckPos: [0, 0],
+      liveGameTime: 10_000,
+      nextRestStopMinutes: 900,
+      fuelRangeKm: 1200,
+      placeIndex: indexMarketPlaces(places),
+      mapScale: 19,
+      labels: undefined,
+      ownedGarages: [],
+      headquarters: null,
+      mph: false,
+      isZh: true,
+    })
+
+    const landItem = view.items.find((i) => i.raw.id === 'overland')!
+    const ferryItem = view.items.find((i) => i.raw.id === 'slow-ferry')!
+    expect(landItem.effectiveRatePerKm).toBeCloseTo(ferryItem.effectiveRatePerKm, 5)
+    expect(landItem.scoreRatePerKm).toBeGreaterThan(ferryItem.scoreRatePerKm * 1.8)
+    expect(landItem.score.netRate - ferryItem.score.netRate).toBeGreaterThan(30)
+    expect(landItem.score.total).toBeGreaterThan(ferryItem.score.total + 30)
+  })
+
+  it('rewards outbound destination liquidity, penalizes dead-ends, and adds +2 for undiscovered destinations', () => {
+    const places: Destination[] = [
+      { kind: 'company', companyId: 'itcc', name: 'ITCC', cityId: 'origin', at: toLngLat(500, 0), node: 'p-origin' },
+    ]
+    // 9 unlocked offers departing from `hub_city` (>= 8 threshold) + 6 from `other_city` -> >= 15 total unlocked
+    const fillerOffers: JobMarketOffer[] = [
+      ...Array.from({ length: 9 }, (_, i) =>
+        makeOffer({ id: `hub-out-${i}`, sourceCityId: 'hub_city', destCityId: 'origin', distanceKm: 500 }),
+      ),
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeOffer({ id: `other-out-${i}`, sourceCityId: 'other_city', destCityId: 'origin', distanceKm: 500 }),
+      ),
+    ]
+    const toHubVisited = makeOffer({
+      id: 'to-hub-visited',
+      sourceCityId: 'origin',
+      destCityId: 'hub_city',
+      destDiscovered: true,
+      distanceKm: 500,
+    })
+    const toHubNew = makeOffer({
+      id: 'to-hub-new',
+      sourceCityId: 'origin',
+      destCityId: 'hub_city',
+      destDiscovered: false,
+      distanceKm: 500,
+    })
+    const toDeadEndVisited = makeOffer({
+      id: 'to-deadend-visited',
+      sourceCityId: 'origin',
+      destCityId: 'deadend_city',
+      destDiscovered: true,
+      distanceKm: 500,
+    })
+
+    const view = computeMarketView({
+      snapshot: makeSnapshot([...fillerOffers, toHubVisited, toHubNew, toDeadEndVisited], 10_000),
+      filter: DEFAULT_MARKET_FILTER,
+      truckPos: [0, 0],
+      liveGameTime: 10_000,
+      nextRestStopMinutes: 600,
+      fuelRangeKm: 1200,
+      placeIndex: indexMarketPlaces(places),
+      mapScale: 19,
+      labels: undefined,
+      ownedGarages: [],
+      headquarters: null,
+      mph: false,
+      isZh: true,
+    })
+
+    const byId = new Map(view.items.map((i) => [i.raw.id, i]))
+    const hubVisited = byId.get('to-hub-visited')!
+    const hubNew = byId.get('to-hub-new')!
+    const deadEnd = byId.get('to-deadend-visited')!
+
+    expect(hubVisited.destOutboundCount).toBe(9)
+    expect(deadEnd.destOutboundCount).toBe(0)
+    expect(hubVisited.score.feasibility - deadEnd.score.feasibility).toBe(4) // +2 hub vs -2 dead-end
+    expect(hubNew.score.feasibility - hubVisited.score.feasibility).toBe(2) // +2 undiscovered destination
+  })
+
+  it('matches suburban untagged, cross-city border, and *_dlr dealer depots within 8km before city center fallback', () => {
+    const places: Destination[] = [
+      { kind: 'city', name: 'Duisburg', cityId: 'duisburg', at: toLngLat(0, 0), node: 'city-duisburg' },
+      // Untagged suburban depot (4,500 m <= 8,000 m) vs distant Berlin depot (25,000 m)
+      { kind: 'company', companyId: 'itcc', name: 'ITCC', at: toLngLat(4500, 0), node: 'duisburg-outskirts-itcc' },
+      {
+        kind: 'company',
+        companyId: 'itcc',
+        name: 'ITCC',
+        cityId: 'berlin',
+        at: toLngLat(25_000, 0),
+        node: 'berlin-itcc',
+      },
+      // Border depot mis-tagged to neighboring city within 8,000 m
+      {
+        kind: 'company',
+        companyId: 'kaarfor',
+        name: 'Kaarfor',
+        cityId: 'mulheim',
+        at: toLngLat(3600, 0),
+        node: 'border-kaarfor',
+      },
+      // Truck dealer in places.json lacks companyId and carries prefab brand name
+      { kind: 'dealer', name: 'SCANIA', at: toLngLat(2200, 0), node: 'dealer-scania-duisburg' },
+      // Far away company only present in Berlin (> 8,000 m from Duisburg)
+      { kind: 'company', companyId: 'bcp', name: 'BCP', cityId: 'berlin', at: toLngLat(25_000, 0), node: 'berlin-bcp' },
+    ]
+    const index = indexMarketPlaces(places)
+
+    const suburbanHit = matchPickupPlace(
+      index,
+      makeOffer({ id: 'suburb', sourceCompanyId: 'itcc', sourceCompanyName: 'ITCC', sourceCityId: 'duisburg' }),
+    )
+    expect(suburbanHit?.place.node).toBe('duisburg-outskirts-itcc')
+    expect(suburbanHit?.matchedDepot).toBe(true)
+
+    const borderHit = matchPickupPlace(
+      index,
+      makeOffer({ id: 'border', sourceCompanyId: 'kaarfor', sourceCompanyName: 'Kaarfor', sourceCityId: 'duisburg' }),
+    )
+    expect(borderHit?.place.node).toBe('border-kaarfor')
+    expect(borderHit?.matchedDepot).toBe(true)
+
+    const dealerHit = matchPickupPlace(
+      index,
+      makeOffer({
+        id: 'dlr',
+        sourceCompanyId: 'scania_dlr',
+        sourceCompanyName: 'Scania Truck Center', // even if a Real Company mod changes display name
+        sourceCityId: 'duisburg',
+      }),
+    )
+    expect(dealerHit?.place.node).toBe('dealer-scania-duisburg')
+    expect(dealerHit?.matchedDepot).toBe(true)
+
+    const distantFallback = matchPickupPlace(
+      index,
+      makeOffer({ id: 'miss', sourceCompanyId: 'bcp', sourceCompanyName: 'BCP', sourceCityId: 'duisburg' }),
+    )
+    expect(distantFallback?.place.node).toBe('city-duisburg')
+    expect(distantFallback?.matchedDepot).toBe(false)
   })
 })

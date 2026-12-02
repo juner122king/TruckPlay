@@ -454,6 +454,24 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
               </span>
             </span>
           )}
+          {!isQuick && offer.pickupUnreachable && (
+            <span className="fr-mk-flag bad">
+              <AlertTriangleGlyph size={15} />
+              <span>{offer.pickupNeedsRest ? mk.warnPickupExpiringRest : mk.warnPickupExpiring}</span>
+            </span>
+          )}
+          {!isQuick && !offer.raw.sourceDiscovered && (
+            <span className="fr-mk-flag neutral">{mk.flagUndiscoveredOrigin}</span>
+          )}
+          {!isQuick && offer.raw.destDiscovered === false && (
+            <span className="fr-mk-flag good">{mk.flagNewDestination}</span>
+          )}
+          {!isQuick && offer.destOutboundCount > 0 && (
+            <span className="fr-mk-flag neutral">{mk.flagDestOutbound(offer.destOutboundCount)}</span>
+          )}
+          {!isQuick && offer.destOutboundCount === 0 && (computed?.totalInMode ?? 0) >= 15 && (
+            <span className="fr-mk-flag warn">{mk.flagDestNoOutbound}</span>
+          )}
           {!isQuick && offer.remainingMinutes !== null && offer.remainingMinutes < 180 && (
             <span className={`fr-mk-flag ${offer.remainingMinutes < 90 ? 'bad' : 'warn'}`}>
               <ClockGlyph size={15} />
@@ -696,6 +714,12 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
                     </span>
 
                     <span className="fr-mk-card-pills">
+                      {!isQuick && item.pickupUnreachable && (
+                        <span className="fr-mk-pill bad">{mk.badgeMayExpire}</span>
+                      )}
+                      {!isQuick && !item.raw.sourceDiscovered && !item.pickupUnreachable && (
+                        <span className="fr-mk-pill neutral">{mk.badgeUndiscovered}</span>
+                      )}
                       {!item.raw.skillUnlocked && (
                         <span className="fr-mk-pill bad">
                           <LockGlyph size={13} />
@@ -805,11 +829,13 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
             <section className="fr-mk-sheet-group">
               <h3 className="fr-mk-sheet-label">{mk.tagsSectionTitle}</h3>
               <div className="fr-mk-option-grid">
-                <SheetToggle
-                  active={filter.discoveredOnly}
-                  label={mk.filterDiscovered}
-                  onClick={() => updateFilter({ discoveredOnly: !filter.discoveredOnly })}
-                />
+                {!isQuick && (
+                  <SheetToggle
+                    active={filter.discoveredOnly}
+                    label={mk.filterDiscovered}
+                    onClick={() => updateFilter({ discoveredOnly: !filter.discoveredOnly })}
+                  />
+                )}
                 <SheetToggle
                   active={filter.urgentOnly}
                   label={mk.filterUrgent}

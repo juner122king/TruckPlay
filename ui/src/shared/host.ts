@@ -446,6 +446,7 @@ export interface JobMarketOffer {
   companyTruck?: string | null
   trailerDefinition?: string | null
   sourceDiscovered: boolean
+  destDiscovered?: boolean
   skillUnlocked: boolean
   estimated: boolean
   freight: PayoutBreakdown
