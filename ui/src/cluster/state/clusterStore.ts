@@ -20,10 +20,13 @@ import {
   type Telemetry,
   type TrafficVehicle,
   type TruckInfo,
+  computeClusterMediaPosition,
   isInHost,
   postToHost,
   subscribeHostMessages,
 } from '../../shared/host'
+
+export { computeClusterMediaPosition as computeMediaPosition }
 
 export interface ClusterNotificationItem {
   id: number
@@ -90,6 +93,7 @@ export interface ClusterState {
   settings: ClusterSettings
   profile: ClusterProfile
   media: ClusterMediaSnapshot | null
+  mediaIsDemo?: boolean
   nav: ClusterNavSnapshot | null
   notifications: ClusterNotificationItem[]
   trip: TripStats
@@ -309,7 +313,12 @@ export function createDemoState(overrides?: Partial<ClusterState>): ClusterState
       source: 'Apple Music',
       position: 112,
       duration: 248,
+      updatedAt: now,
+      rate: 1,
+      loading: false,
+      live: false,
     },
+    mediaIsDemo: true,
     nav: {
       active: true,
       turn: 'slight-right',
@@ -505,9 +514,11 @@ export function buildDevIdleState(prev: ClusterState): ClusterState {
     mapFolder: prev.mapFolder,
     mapBuilt: prev.mapBuilt,
   })
+  const keepRealMedia = prev.media !== null && !prev.mediaIsDemo
   return {
     ...demo,
-    media: prev.media ?? demo.media,
+    media: keepRealMedia ? prev.media : demo.media,
+    mediaIsDemo: !keepRealMedia,
     nav: prev.nav ?? demo.nav,
   }
 }
@@ -516,7 +527,13 @@ export function stepDemoState(prev: ClusterState, tSec: number, nowMs: number): 
   const speedMs = 22.8 + Math.sin(tSec * 0.35) * 1.4
   const rpm = 1240 + Math.sin(tSec * 0.35) * 140
   const posZ = prev.telemetry.z - speedMs * 0.05
-  const mediaPos = prev.media && prev.media.duration > 0 ? (prev.media.position + 0.05) % prev.media.duration : 0
+  // Never mutate real media snapshots from cabin; for synthetic demo media, only loop once the track reaches its end.
+  let nextMedia = prev.media
+  if (prev.media && prev.mediaIsDemo && prev.media.playing && prev.media.duration > 0) {
+    if (computeClusterMediaPosition(prev.media, nowMs) >= prev.media.duration) {
+      nextMedia = { ...prev.media, position: 0, updatedAt: nowMs }
+    }
+  }
   return {
     ...prev,
     nowMs,
@@ -533,7 +550,7 @@ export function stepDemoState(prev: ClusterState, tSec: number, nowMs: number): 
       ...v,
       z: idx === 3 ? posZ - 30 - ((tSec * 36) % 90) : posZ - (24 + idx * 14) + Math.sin(tSec * 0.6 + idx) * 4,
     })),
-    media: prev.media ? { ...prev.media, position: mediaPos } : null,
+    media: nextMedia,
   }
 }
 
@@ -564,6 +581,7 @@ function createInitialState(inHost: boolean): ClusterState {
       settings: { ...DEFAULT_CLUSTER_SETTINGS },
       profile: { ...DEFAULT_CLUSTER_PROFILE },
       media: null,
+      mediaIsDemo: false,
       nav: null,
       notifications: [],
       trip: { distanceKm: 0, fuelUsedL: 0, elapsedSeconds: 0, maxSpeedKmh: 0 },
@@ -725,12 +743,16 @@ function sameMedia(a: ClusterMediaSnapshot | null, b: ClusterMediaSnapshot | nul
   if (!a || !b) return false
   return (
     a.playing === b.playing &&
+    a.loading === b.loading &&
+    a.live === b.live &&
+    a.rate === b.rate &&
     a.title === b.title &&
     a.artist === b.artist &&
     a.artwork === b.artwork &&
     a.source === b.source &&
     a.position === b.position &&
-    a.duration === b.duration
+    a.duration === b.duration &&
+    a.updatedAt === b.updatedAt
   )
 }
 
@@ -832,7 +854,7 @@ export function applyClusterHostMessage(msg: HostMessage, now = Date.now()): voi
       if (!msg.running && prev.devPreview) {
         clearStartupTimers()
         clearOilGraceTimer()
-        const next = buildDevIdleState({ ...prev, media: null, nav: null })
+        const next = buildDevIdleState({ ...prev, media: prev.mediaIsDemo ? null : prev.media, nav: null })
         syncAssistLiveFromState(next)
         useClusterStore.setState(next)
       } else {
@@ -1030,9 +1052,10 @@ export function applyClusterHostMessage(msg: HostMessage, now = Date.now()): voi
       return
     }
     case 'clusterMedia': {
-      const nextMedia = msg.data === null && prev.devPreview && !prev.gameRunning ? createDemoState().media : msg.data
-      if (!sameMedia(prev.media, nextMedia)) {
-        useClusterStore.setState({ media: nextMedia })
+      const useDemo = msg.data === null && Boolean(prev.devPreview) && !prev.gameRunning
+      const nextMedia = useDemo ? createDemoState().media : msg.data
+      if (prev.mediaIsDemo !== useDemo || !sameMedia(prev.media, nextMedia)) {
+        useClusterStore.setState({ media: nextMedia, mediaIsDemo: useDemo })
       }
       return
     }

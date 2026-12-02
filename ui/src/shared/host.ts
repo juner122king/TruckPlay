@@ -238,8 +238,34 @@ export interface ClusterMediaSnapshot {
   artist: string
   artwork: string | null
   source: string
+  /** Playback position in seconds sampled at `updatedAt`. */
   position: number
+  /** Total duration in seconds (`0` for live streams or unknown duration). */
   duration: number
+  /** Unix epoch timestamp (ms, `Date.now()`) when `position` was sampled, for cross-WebView interpolation. */
+  updatedAt?: number
+  /** Playback speed multiplier (defaults to `1`). */
+  rate?: number
+  /** True while buffering/loading so the cluster holds the progress bar still instead of drifting ahead. */
+  loading?: boolean
+  /** True for live streams (radio) without bounded duration. */
+  live?: boolean
+}
+
+/**
+ * Computes the live playback position (seconds) of a `ClusterMediaSnapshot` at `nowMs` (`Date.now()`).
+ * Advances linearly at `rate` only while `playing && !loading && !live` with a valid `updatedAt` anchor.
+ */
+export function computeClusterMediaPosition(media: ClusterMediaSnapshot | null, nowMs = Date.now()): number {
+  if (!media || media.live) return 0
+  const base = Number.isFinite(media.position) ? Math.max(0, media.position) : 0
+  const duration = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0
+  const rate = typeof media.rate === 'number' && Number.isFinite(media.rate) && media.rate > 0 ? media.rate : 1
+  const running =
+    media.playing && !media.loading && typeof media.updatedAt === 'number' && Number.isFinite(media.updatedAt)
+  const elapsed = running ? Math.max(0, (nowMs - media.updatedAt!) / 1000) * rate : 0
+  const pos = base + elapsed
+  return duration > 0 ? Math.min(duration, pos) : pos
 }
 
 export interface ClusterNavSnapshot {

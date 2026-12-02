@@ -1,7 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_CLUSTER_SETTINGS, type Telemetry } from '../../../shared/host'
+import { type ClusterMediaSnapshot, DEFAULT_CLUSTER_SETTINGS, type Telemetry } from '../../../shared/host'
+import { useBilibili } from '../bilibili/bilibili'
+import { useDouyin } from '../douyin/douyin'
+import { useHongguo } from '../hongguo/hongguo'
+import { useAppleMusic } from '../music/appleMusic'
+import { useNetease } from '../netease/netease'
+import { usePlayer } from '../player/player'
+import { useQqmusic } from '../qqmusic/qqmusic'
+import { useXimalaya } from '../ximalaya/ximalaya'
+import { useYouTube } from '../youtube/youtube'
 import { useCabin, useLive } from '../../state/store'
-import { quantizeRemainingDistance, quantizeRemainingTime, startClusterBridgeSync } from './useClusterBridgeSync'
+import {
+  clusterMediaEquivalent,
+  quantizeRemainingDistance,
+  quantizeRemainingTime,
+  startClusterBridgeSync,
+} from './useClusterBridgeSync'
 
 function makeTelemetry(overrides: Partial<Telemetry> = {}): Telemetry {
   return {
@@ -163,5 +177,311 @@ describe('startClusterBridgeSync', () => {
     expect(posted.length).toBe(countBeforeDisable)
 
     stop()
+  })
+})
+
+describe('cluster audio-only media sync and timeline anchoring', () => {
+  beforeEach(() => {
+    useCabin.setState({ clusterSettings: { ...DEFAULT_CLUSTER_SETTINGS, enabled: false } })
+    useLive.setState({ telemetry: null, route: null, routeNext: 0 })
+    useAppleMusic.setState({ playback: null })
+    useNetease.setState({ playback: null })
+    useQqmusic.setState({ playback: null })
+    useXimalaya.setState({ playback: null, playbackSpeed: 1 })
+    usePlayer.setState({
+      playback: null,
+      songs: [{ file: 'road.mp3', title: 'Open Road', artist: 'Trucker Band', seconds: 210 }],
+      videos: [{ file: 'clip.mp4', title: 'Highway Clip', artist: '', seconds: 120 }],
+    })
+    useYouTube.setState({ current: null, state: null, stateAt: 0 })
+    useBilibili.setState({ playback: null })
+    useDouyin.setState({ playback: null })
+    useHongguo.setState({ playback: null })
+  })
+
+  it('excludes video apps (YouTube, Bilibili, Douyin, Hongguo) and local Player video mode from clusterMedia', () => {
+    const posted: Array<{ type: string; data?: ClusterMediaSnapshot | null }> = []
+    const stop = startClusterBridgeSync({
+      inHost: () => true,
+      post: (msg) => posted.push(msg as { type: string; data?: ClusterMediaSnapshot | null }),
+      now: () => 10_000,
+      epochNow: () => 1_700_000_000_000,
+    })
+
+    useCabin.setState({ clusterSettings: { ...DEFAULT_CLUSTER_SETTINGS, enabled: true } })
+    expect(posted.filter((m) => m.type === 'clusterMedia')).toEqual([{ type: 'clusterMedia', data: null }])
+
+    useYouTube.setState({
+      current: {
+        video: 'abc',
+        title: 'Dashcam Video',
+        channel: 'YT',
+        avatar: null,
+        thumbnail: null,
+        duration: '5:00',
+        views: '',
+        age: '',
+        live: false,
+      },
+      state: {
+        video: 'abc',
+        title: 'Dashcam Video',
+        author: 'YT',
+        live: false,
+        state: 1,
+        time: 42,
+        duration: 300,
+        volume: 80,
+        ad: false,
+        captions: [],
+        caption: null,
+        qualities: [],
+        quality: 'auto',
+        qualityLabel: '',
+        rates: [1],
+        rate: 1,
+        audioTracks: [],
+        audioTrack: null,
+        stableVolume: null,
+        voiceBoost: null,
+      },
+      stateAt: 10_000,
+    })
+    useBilibili.setState({
+      playback: { title: 'Bili Video', artist: 'UP', duration: 200, position: 30, status: 'playing', at: 10_000 },
+    })
+    useDouyin.setState({
+      playback: { title: 'Short Clip', artist: 'Creator', duration: 45, position: 10, status: 'playing', at: 10_000 },
+    })
+    useHongguo.setState({
+      playback: { title: 'Drama Ep 1', duration: 90, position: 12, status: 'playing', at: 10_000 },
+    })
+    usePlayer.setState({
+      playback: {
+        file: 'clip.mp4',
+        kind: 'video',
+        playing: true,
+        loading: false,
+        position: 20,
+        duration: 120,
+        shuffle: false,
+        repeat: 'off',
+        volume: 1,
+        index: 0,
+        count: 1,
+        at: 10_000,
+      },
+    })
+
+    // Still only the initial null snapshot — video sources never enter the digital cluster.
+    expect(posted.filter((m) => m.type === 'clusterMedia')).toHaveLength(1)
+
+    // Switching Player to local audio immediately surfaces it with real interpolated position + epoch anchor.
+    usePlayer.setState({
+      playback: {
+        file: 'road.mp3',
+        kind: 'audio',
+        playing: true,
+        loading: false,
+        position: 15,
+        duration: 210,
+        shuffle: false,
+        repeat: 'off',
+        volume: 1,
+        rate: 1,
+        index: 0,
+        count: 1,
+        at: 8_000,
+      },
+    })
+    const mediaPosts = posted.filter((m) => m.type === 'clusterMedia')
+    expect(mediaPosts).toHaveLength(2)
+    expect(mediaPosts[1].data).toMatchObject({
+      source: 'Player',
+      title: 'Open Road',
+      artist: 'Trucker Band',
+      playing: true,
+      loading: false,
+      live: false,
+      rate: 1,
+      position: 17,
+      duration: 210,
+      updatedAt: 1_700_000_000_000,
+    })
+
+    stop()
+  })
+
+  it('samples Apple Music real interpolated position, deduplicates natural drift, and forwards seeks immediately', () => {
+    let perf = 1_000
+    let epoch = 1_700_000_000_000
+    const posted: Array<{ type: string; data?: ClusterMediaSnapshot | null }> = []
+    const stop = startClusterBridgeSync({
+      inHost: () => true,
+      post: (msg) => posted.push(msg as { type: string; data?: ClusterMediaSnapshot | null }),
+      now: () => perf,
+      epochNow: () => epoch,
+    })
+    useCabin.setState({ clusterSettings: { ...DEFAULT_CLUSTER_SETTINGS, enabled: true } })
+
+    const track = {
+      id: 'songs:1',
+      name: 'Night Drive',
+      artist: 'Synth',
+      album: 'Highway',
+      albumId: null,
+      artistId: null,
+      image: 'https://example.com/art.jpg',
+      color: '#112233',
+      duration: 240,
+      explicit: false,
+      number: 1,
+    }
+
+    // Track starts playing at position 10s, sampled 2.5s later -> real position is 12.5s.
+    perf = 3_500
+    epoch = 1_700_000_002_500
+    useAppleMusic.setState({
+      playback: {
+        context: null,
+        tracks: [track],
+        index: 0,
+        playing: true,
+        loading: false,
+        position: 10,
+        at: 1_000,
+        duration: 240,
+        preview: false,
+        shuffle: false,
+        repeat: 'off',
+        volume: 0.8,
+        direction: 1,
+      },
+    })
+
+    const postsAfterStart = posted.filter((m) => m.type === 'clusterMedia')
+    expect(postsAfterStart).toHaveLength(2)
+    expect(postsAfterStart[1].data).toEqual({
+      playing: true,
+      loading: false,
+      live: false,
+      rate: 1,
+      title: 'Night Drive',
+      artist: 'Synth',
+      artwork: 'https://example.com/art.jpg',
+      source: 'Apple Music',
+      position: 12.5,
+      duration: 240,
+      updatedAt: 1_700_000_002_500,
+    })
+
+    // 5 seconds later, an unrelated playback object refresh within drift tolerance produces ZERO redundant posts.
+    perf = 8_500
+    epoch = 1_700_000_007_500
+    useAppleMusic.setState({
+      playback: {
+        ...useAppleMusic.getState().playback!,
+        position: 17.6,
+        at: 8_500,
+      },
+    })
+    expect(posted.filter((m) => m.type === 'clusterMedia')).toHaveLength(2)
+
+    // User seeks to 95s -> drift > 0.75s -> posted immediately.
+    perf = 9_000
+    epoch = 1_700_000_008_000
+    useAppleMusic.setState({
+      playback: {
+        ...useAppleMusic.getState().playback!,
+        position: 95,
+        at: 9_000,
+      },
+    })
+    const postsAfterSeek = posted.filter((m) => m.type === 'clusterMedia')
+    expect(postsAfterSeek).toHaveLength(3)
+    expect(postsAfterSeek[2].data?.position).toBe(95)
+    expect(postsAfterSeek[2].data?.updatedAt).toBe(1_700_000_008_000)
+
+    stop()
+  })
+
+  it('marks Ximalaya live radio streams as live with source Radio and preserves playback speed for audiobooks', () => {
+    const perf = 5_000
+    const epoch = 1_700_000_010_000
+    const posted: Array<{ type: string; data?: ClusterMediaSnapshot | null }> = []
+    const stop = startClusterBridgeSync({
+      inHost: () => true,
+      post: (msg) => posted.push(msg as { type: string; data?: ClusterMediaSnapshot | null }),
+      now: () => perf,
+      epochNow: () => epoch,
+    })
+    useCabin.setState({ clusterSettings: { ...DEFAULT_CLUSTER_SETTINGS, enabled: true } })
+
+    useXimalaya.setState({
+      playback: {
+        title: 'Traffic FM 103.9',
+        artist: 'Morning Show',
+        duration: 0,
+        position: 0,
+        status: 'playing',
+        owner: 'radio',
+        isLive: true,
+        at: 5_000,
+      },
+    })
+    let mediaPosts = posted.filter((m) => m.type === 'clusterMedia')
+    expect(mediaPosts.at(-1)?.data).toMatchObject({
+      source: 'Radio',
+      live: true,
+      playing: true,
+      position: 0,
+      duration: 0,
+      rate: 1,
+    })
+
+    useXimalaya.setState({
+      playbackSpeed: 1.5,
+      playback: {
+        title: 'Chapter 12',
+        artist: 'Narrator',
+        duration: 1800,
+        position: 100,
+        status: 'playing',
+        owner: 'ximalaya',
+        isLive: false,
+        speed: 1.5,
+        at: 3_000,
+      },
+    })
+    mediaPosts = posted.filter((m) => m.type === 'clusterMedia')
+    expect(mediaPosts.at(-1)?.data).toMatchObject({
+      source: 'Ximalaya',
+      live: false,
+      rate: 1.5,
+      position: 103,
+      duration: 1800,
+    })
+
+    stop()
+  })
+
+  it('clusterMediaEquivalent detects paused seeks and loading/rate changes', () => {
+    const base: ClusterMediaSnapshot = {
+      playing: false,
+      loading: false,
+      live: false,
+      rate: 1,
+      title: 'Track',
+      artist: 'Artist',
+      artwork: null,
+      source: 'NetEase Music',
+      position: 40,
+      duration: 200,
+      updatedAt: 10_000,
+    }
+    expect(clusterMediaEquivalent(base, { ...base, position: 40.1, updatedAt: 12_000 })).toBe(true)
+    expect(clusterMediaEquivalent(base, { ...base, position: 55, updatedAt: 12_000 })).toBe(false)
+    expect(clusterMediaEquivalent(base, { ...base, loading: true })).toBe(false)
+    expect(clusterMediaEquivalent(base, { ...base, rate: 1.5 })).toBe(false)
   })
 })

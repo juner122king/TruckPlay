@@ -8,6 +8,7 @@ import {
   type ClusterDesign,
   type ClusterGaugeStyle,
   type ClusterIndicatorsMode,
+  type ClusterMediaSnapshot,
   type ClusterSettings,
 } from '../../../shared/host'
 import { ClusterRenderer } from '../../../cluster/ClusterRenderer'
@@ -16,6 +17,7 @@ import '../../../cluster/cluster.css'
 import { createDemoState, isZhLang } from '../../../cluster/state/clusterStore'
 import { useCabin, useLive } from '../../state/store'
 import { useLanguage } from '../../state/text'
+import { readClusterMediaSnapshot, subscribeClusterMedia } from './useClusterBridgeSync'
 import './cluster.css'
 
 const ACCENT_PRESETS = [
@@ -134,6 +136,9 @@ function ClusterLivePreview({ lang, settings }: { lang: string; settings: Cluste
     const s = useLive.getState()
     return { telemetry: s.telemetry, truck: s.truck, job: s.job, weather: s.weather, mph: s.mph }
   })
+  const [liveMedia, setLiveMedia] = useState<ClusterMediaSnapshot | null>(() => readClusterMediaSnapshot().snapshot)
+
+  useEffect(() => subscribeClusterMedia(setLiveMedia), [])
 
   useEffect(() => {
     let last = performance.now()
@@ -181,11 +186,17 @@ function ClusterLivePreview({ lang, settings }: { lang: string; settings: Cluste
         truck: liveSnap.truck ?? demo.truck,
         job: liveSnap.job ?? demo.job,
         weather: liveSnap.weather ?? demo.weather,
+        media: liveMedia,
+        mediaIsDemo: false,
         settings,
       }
     }
-    return demo
-  }, [lang, settings, liveSnap])
+    return {
+      ...demo,
+      media: liveMedia ?? demo.media,
+      mediaIsDemo: liveMedia === null,
+    }
+  }, [lang, settings, liveSnap, liveMedia])
 
   return <ClusterRenderer state={previewState} settingsOverride={settings} preview />
 }

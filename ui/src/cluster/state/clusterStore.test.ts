@@ -5,6 +5,7 @@ import {
   applyClusterHostMessage,
   assistLiveRef,
   buildDevIdleState,
+  computeMediaPosition,
   computeShiftHint,
   createDemoState,
   formatClock,
@@ -278,5 +279,70 @@ describe('clusterStore Zustand slices and assistLiveRef isolation', () => {
     )
     expect(useClusterStore.getState().startupActive).toBe(false)
     expect(useClusterStore.getState().oilGraceElapsed).toBe(false)
+  })
+
+  it('computes live media position accurately across playing, paused, loading, speed rates, live streams, and clamping', () => {
+    const base = {
+      playing: true,
+      loading: false,
+      live: false,
+      rate: 1,
+      title: 'Highway Star',
+      artist: 'Deep Purple',
+      artwork: null,
+      source: 'Apple Music',
+      position: 30,
+      duration: 120,
+      updatedAt: 10_000,
+    }
+    expect(computeMediaPosition(base, 15_500)).toBeCloseTo(35.5, 4)
+    expect(computeMediaPosition({ ...base, rate: 1.5 }, 20_000)).toBeCloseTo(45, 4)
+    expect(computeMediaPosition({ ...base, playing: false }, 25_000)).toBe(30)
+    expect(computeMediaPosition({ ...base, loading: true }, 25_000)).toBe(30)
+    expect(computeMediaPosition({ ...base, live: true }, 25_000)).toBe(0)
+    // Clamps to duration and never moves backwards on slight clock skew.
+    expect(computeMediaPosition(base, 500_000)).toBe(120)
+    expect(computeMediaPosition(base, 8_000)).toBe(30)
+    expect(computeMediaPosition(null, 20_000)).toBe(0)
+  })
+
+  it('never overwrites real clusterMedia progress during dev stepDemoState and wraps only demo media at end', () => {
+    applyClusterHostMessage({ type: 'clusterDev', enabled: true })
+    expect(useClusterStore.getState().mediaIsDemo).toBe(true)
+
+    // Real paused track arrives from cabin while !gameRunning
+    const realMedia = {
+      playing: false,
+      loading: false,
+      live: false,
+      rate: 1,
+      title: 'Real Song',
+      artist: 'Real Artist',
+      artwork: null,
+      source: 'QQ Music',
+      position: 64.5,
+      duration: 210,
+      updatedAt: 50_000,
+    }
+    applyClusterHostMessage({ type: 'clusterMedia', data: realMedia })
+    const withReal = useClusterStore.getState()
+    expect(withReal.mediaIsDemo).toBe(false)
+    expect(withReal.media).toEqual(realMedia)
+
+    // Stepping demo simulation does NOT mutate real media position.
+    const steppedReal = stepDemoState(withReal, 2.0, 90_000)
+    expect(steppedReal.media).toBe(withReal.media)
+    expect(steppedReal.media?.position).toBe(64.5)
+
+    // Clearing real media while in devPreview falls back to demo media, which only wraps once reaching duration.
+    applyClusterHostMessage({ type: 'clusterMedia', data: null })
+    const withDemo = useClusterStore.getState()
+    expect(withDemo.mediaIsDemo).toBe(true)
+    const demoStart = withDemo.media!
+    const midStep = stepDemoState(withDemo, 2.0, (demoStart.updatedAt ?? 0) + 10_000)
+    expect(midStep.media).toBe(demoStart)
+    const wrappedStep = stepDemoState(withDemo, 3.0, (demoStart.updatedAt ?? 0) + demoStart.duration * 1000)
+    expect(wrappedStep.media?.position).toBe(0)
+    expect(wrappedStep.media?.updatedAt).toBe((demoStart.updatedAt ?? 0) + demoStart.duration * 1000)
   })
 })

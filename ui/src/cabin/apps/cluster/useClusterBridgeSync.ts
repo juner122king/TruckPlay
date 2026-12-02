@@ -1,23 +1,57 @@
 import { useEffect } from 'react'
-import { type ClusterMediaSnapshot, type ClusterNavSnapshot, isInHost, postToHost } from '../../../shared/host'
-import { useBilibili } from '../bilibili/bilibili'
-import { useDouyin } from '../douyin/douyin'
-import { useHongguo } from '../hongguo/hongguo'
-import { currentTrack as currentAppleTrack, useAppleMusic } from '../music/appleMusic'
-import { useNetease } from '../netease/netease'
+import {
+  type ClusterMediaSnapshot,
+  type ClusterNavSnapshot,
+  computeClusterMediaPosition,
+  isInHost,
+  postToHost,
+} from '../../../shared/host'
+import { currentTrack as currentAppleTrack, positionOf as applePositionOf, useAppleMusic } from '../music/appleMusic'
+import { positionOf as neteasePositionOf, useNetease } from '../netease/netease'
 import {
   coverOf as playerCoverOf,
   currentSong as currentPlayerSong,
+  isVideoPlayback,
   nameOf as playerSongName,
+  positionOf as playerPositionOf,
   usePlayer,
 } from '../player/player'
-import { useQqmusic } from '../qqmusic/qqmusic'
-import { useXimalaya } from '../ximalaya/ximalaya'
-import { useYouTube } from '../youtube/youtube'
-import { type NowPlayingSource, shownSource } from '../../dashboard/nowPlaying'
+import { positionOf as qqmusicPositionOf, useQqmusic } from '../qqmusic/qqmusic'
+import { positionOf as ximalayaPositionOf, useXimalaya } from '../ximalaya/ximalaya'
 import { useCabin, useLive } from '../../state/store'
 
 const NAV_THROTTLE_MS = 250
+const MEDIA_DRIFT_TOLERANCE_SEC = 0.75
+const MEDIA_PAUSED_TOLERANCE_SEC = 0.25
+
+/**
+ * Only music & audio apps are surfaced on the digital instrument cluster (video apps such as YouTube,
+ * Bilibili, Douyin, Hongguo, and local Player videos are intentionally excluded).
+ */
+export const CLUSTER_AUDIO_ORDER = ['netease', 'qqmusic', 'ximalaya', 'appleMusic', 'player'] as const
+export type ClusterAudioSource = (typeof CLUSTER_AUDIO_ORDER)[number]
+
+function shownAudioSource(
+  playing: Record<ClusterAudioSource, boolean>,
+  has: Record<ClusterAudioSource, boolean>,
+  last: ClusterAudioSource | null,
+): ClusterAudioSource | null {
+  return (
+    CLUSTER_AUDIO_ORDER.find((each) => playing[each]) ??
+    (last !== null && has[last] ? last : undefined) ??
+    CLUSTER_AUDIO_ORDER.find((each) => has[each]) ??
+    null
+  )
+}
+
+function roundTenths(seconds: number): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0
+  return Math.round(seconds * 10) / 10
+}
+
+function normalizeRate(rate: number | undefined): number {
+  return typeof rate === 'number' && Number.isFinite(rate) && rate > 0 ? rate : 1
+}
 
 /** Quantize remaining navigation distance to suppress 20Hz cross-process chatter while keeping display crisp. */
 export function quantizeRemainingDistance(metres: number): number {
@@ -41,18 +75,212 @@ function quantizeTurnDistance(metres: number | null): number | null {
   return Math.round(metres / 50) * 50
 }
 
-function mediaEqual(a: ClusterMediaSnapshot | null, b: ClusterMediaSnapshot | null): boolean {
+/**
+ * Returns true when `b` represents the same track/state and stays within timeline drift tolerance of `a`,
+ * suppressing redundant cross-WebView posts while immediately forwarding seeks, state transitions, and rate changes.
+ */
+export function clusterMediaEquivalent(a: ClusterMediaSnapshot | null, b: ClusterMediaSnapshot | null): boolean {
   if (a === b) return true
   if (!a || !b) return false
-  return (
-    a.playing === b.playing &&
-    a.title === b.title &&
-    a.artist === b.artist &&
-    a.artwork === b.artwork &&
-    a.source === b.source &&
-    a.position === b.position &&
-    a.duration === b.duration
-  )
+  if (
+    a.playing !== b.playing ||
+    Boolean(a.loading) !== Boolean(b.loading) ||
+    Boolean(a.live) !== Boolean(b.live) ||
+    normalizeRate(a.rate) !== normalizeRate(b.rate) ||
+    a.title !== b.title ||
+    a.artist !== b.artist ||
+    a.artwork !== b.artwork ||
+    a.source !== b.source ||
+    Math.abs(a.duration - b.duration) > MEDIA_PAUSED_TOLERANCE_SEC
+  ) {
+    return false
+  }
+  if (b.live) return true
+  if (!b.playing || b.loading) {
+    return Math.abs(a.position - b.position) <= MEDIA_PAUSED_TOLERANCE_SEC
+  }
+  const at = typeof b.updatedAt === 'number' && Number.isFinite(b.updatedAt) ? b.updatedAt : Date.now()
+  const expectedFromA = computeClusterMediaPosition(a, at)
+  return Math.abs(expectedFromA - b.position) <= MEDIA_DRIFT_TOLERANCE_SEC
+}
+
+/**
+ * Samples the active cabin music/audio source with a live-interpolated `position` and Unix epoch `updatedAt` anchor.
+ * Returns the snapshot and the active audio source key (for preserving the last-played source when paused).
+ */
+export function readClusterMediaSnapshot(
+  lastPlayed: ClusterAudioSource | null = null,
+  perfNow = performance.now(),
+  epochNow = Date.now(),
+): { snapshot: ClusterMediaSnapshot | null; source: ClusterAudioSource | null } {
+  const ximalayaState = useXimalaya.getState()
+  const ximalaya = ximalayaState.playback
+  const netease = useNetease.getState().playback
+  const qqmusic = useQqmusic.getState().playback
+  const applePlayback = useAppleMusic.getState().playback
+  const appleTrack = currentAppleTrack(applePlayback)
+  const playerState = usePlayer.getState()
+  const playerSong = currentPlayerSong(playerState)
+  const playerPlayback =
+    playerState.playback && !isVideoPlayback(playerState.playback) && playerSong ? playerState.playback : null
+
+  const playing: Record<ClusterAudioSource, boolean> = {
+    netease: netease?.status === 'playing',
+    qqmusic: qqmusic?.status === 'playing',
+    ximalaya: ximalaya?.status === 'playing',
+    appleMusic: Boolean(applePlayback && appleTrack && applePlayback.playing),
+    player: Boolean(playerPlayback && playerPlayback.playing && !playerPlayback.ended),
+  }
+  const has: Record<ClusterAudioSource, boolean> = {
+    netease: Boolean(netease),
+    qqmusic: Boolean(qqmusic),
+    ximalaya: Boolean(ximalaya),
+    appleMusic: Boolean(applePlayback && appleTrack),
+    player: Boolean(playerPlayback),
+  }
+  const showing = shownAudioSource(playing, has, lastPlayed)
+  const nextLast = showing !== null && playing[showing] ? showing : lastPlayed
+
+  let snapshot: ClusterMediaSnapshot | null = null
+  switch (showing) {
+    case 'appleMusic':
+      if (applePlayback && appleTrack) {
+        snapshot = {
+          playing: playing.appleMusic,
+          loading: Boolean(applePlayback.loading),
+          live: false,
+          rate: 1,
+          title: appleTrack.name,
+          artist: appleTrack.artist,
+          artwork: appleTrack.image,
+          source: 'Apple Music',
+          position: roundTenths(applePositionOf(applePlayback, perfNow)),
+          duration: roundTenths(applePlayback.duration),
+          updatedAt: epochNow,
+        }
+      }
+      break
+    case 'netease':
+      if (netease) {
+        snapshot = {
+          playing: playing.netease,
+          loading: netease.status === 'loading',
+          live: false,
+          rate: 1,
+          title: netease.title,
+          artist: netease.artist,
+          artwork: netease.artwork ?? null,
+          source: 'NetEase Music',
+          position: roundTenths(neteasePositionOf(netease, perfNow)),
+          duration: roundTenths(netease.duration),
+          updatedAt: epochNow,
+        }
+      }
+      break
+    case 'qqmusic':
+      if (qqmusic) {
+        snapshot = {
+          playing: playing.qqmusic,
+          loading: qqmusic.status === 'loading',
+          live: false,
+          rate: 1,
+          title: qqmusic.title,
+          artist: qqmusic.artist,
+          artwork: qqmusic.artwork ?? null,
+          source: 'QQ Music',
+          position: roundTenths(qqmusicPositionOf(qqmusic, perfNow)),
+          duration: roundTenths(qqmusic.duration),
+          updatedAt: epochNow,
+        }
+      }
+      break
+    case 'ximalaya':
+      if (ximalaya) {
+        const live = Boolean(ximalaya.isLive)
+        const rate = live ? 1 : normalizeRate(ximalaya.speed ?? ximalayaState.playbackSpeed)
+        snapshot = {
+          playing: playing.ximalaya,
+          loading: ximalaya.status === 'loading',
+          live,
+          rate,
+          title: ximalaya.title,
+          artist: ximalaya.artist,
+          artwork: ximalaya.artwork ?? null,
+          source: ximalaya.owner === 'radio' ? 'Radio' : 'Ximalaya',
+          position: live ? 0 : roundTenths(ximalayaPositionOf(ximalaya, perfNow)),
+          duration: live ? 0 : roundTenths(ximalaya.duration),
+          updatedAt: epochNow,
+        }
+      }
+      break
+    case 'player':
+      if (playerPlayback && playerSong) {
+        snapshot = {
+          playing: playing.player,
+          loading: Boolean(playerPlayback.loading),
+          live: false,
+          rate: normalizeRate(playerPlayback.rate),
+          title: playerSongName(playerSong),
+          artist: playerSong.artist ?? '',
+          artwork: playerCoverOf(playerSong, playerState.posters),
+          source: 'Player',
+          position: roundTenths(playerPositionOf(playerPlayback, perfNow)),
+          duration: roundTenths(playerPlayback.duration || playerSong.seconds),
+          updatedAt: epochNow,
+        }
+      }
+      break
+    default:
+      snapshot = null
+  }
+
+  return { snapshot, source: nextLast }
+}
+
+/**
+ * Subscribes to cabin music/audio stores and emits deduplicated `ClusterMediaSnapshot` updates.
+ * Shared by both the host bridge (`startClusterBridgeSync`) and the in-cabin `ClusterLivePreview`.
+ */
+export function subscribeClusterMedia(
+  onChange: (snapshot: ClusterMediaSnapshot | null) => void,
+  options?: { perfNow?: () => number; epochNow?: () => number },
+): () => void {
+  const perfNow = options?.perfNow ?? (() => performance.now())
+  const epochNow = options?.epochNow ?? (() => Date.now())
+  let lastPlayed: ClusterAudioSource | null = null
+  let lastMedia: ClusterMediaSnapshot | null | undefined
+
+  const sync = () => {
+    const { snapshot, source } = readClusterMediaSnapshot(lastPlayed, perfNow(), epochNow())
+    lastPlayed = source
+    if (lastMedia !== undefined && clusterMediaEquivalent(lastMedia, snapshot)) return
+    lastMedia = snapshot
+    onChange(snapshot)
+  }
+
+  sync()
+
+  const unsubs = [
+    useXimalaya.subscribe((s, p) => {
+      if (s.playback !== p.playback || s.playbackSpeed !== p.playbackSpeed) sync()
+    }),
+    useNetease.subscribe((s, p) => {
+      if (s.playback !== p.playback) sync()
+    }),
+    useQqmusic.subscribe((s, p) => {
+      if (s.playback !== p.playback) sync()
+    }),
+    useAppleMusic.subscribe((s, p) => {
+      if (s.playback !== p.playback) sync()
+    }),
+    usePlayer.subscribe((s, p) => {
+      if (s.playback !== p.playback || s.songs !== p.songs || s.posters !== p.posters) sync()
+    }),
+  ]
+
+  return () => {
+    for (const unsub of unsubs) unsub()
+  }
 }
 
 function lanesEqual(a: ClusterNavSnapshot['lanes'], b: ClusterNavSnapshot['lanes']): boolean {
@@ -89,191 +317,36 @@ function navEqual(a: ClusterNavSnapshot | null, b: ClusterNavSnapshot | null): b
 }
 
 /**
- * Pure imperative background bridge that forwards unified Now Playing metadata and active navigation guidance
- * to `cluster.html` through the host bridge. Zero React hooks; attaches store listeners ONLY while inside
+ * Pure imperative background bridge that forwards unified music/audio Now Playing metadata and active navigation
+ * guidance to `cluster.html` through the host bridge. Zero React hooks; attaches store listeners ONLY while inside
  * WebView2 AND `clusterSettings.enabled === true`.
  */
 export function startClusterBridgeSync(options?: {
   inHost?: () => boolean
   post?: typeof postToHost
   now?: () => number
+  epochNow?: () => number
 }): () => void {
   const checkHost = options?.inHost ?? isInHost
   const send = options?.post ?? postToHost
   const now = options?.now ?? (() => performance.now())
+  const epochNow = options?.epochNow ?? (() => Date.now())
 
   if (!checkHost()) return () => {}
 
   let stopListeners: (() => void) | null = null
 
   const attachBridgeSubscriptions = (): (() => void) => {
-    let lastPlayed: NowPlayingSource | null = null
-    let lastMedia: ClusterMediaSnapshot | null | undefined
     let lastNav: ClusterNavSnapshot | null | undefined
     let lastNavPostedAt = -Infinity
     let pendingNavTimer: ReturnType<typeof setTimeout> | null = null
 
-    const buildMediaSnapshot = (): ClusterMediaSnapshot | null => {
-      const bilibili = useBilibili.getState().playback
-      const ximalaya = useXimalaya.getState().playback
-      const douyin = useDouyin.getState().playback
-      const hongguo = useHongguo.getState().playback
-      const netease = useNetease.getState().playback
-      const qqmusic = useQqmusic.getState().playback
-      const applePlayback = useAppleMusic.getState().playback
-      const appleTrack = currentAppleTrack(applePlayback)
-      const playerState = usePlayer.getState()
-      const playerSong = currentPlayerSong(playerState)
-      const playerPlayback = playerState.playback && playerSong ? playerState.playback : null
-      const yt = useYouTube.getState()
-      const video = yt.current
-      const videoPlaying = video !== null && yt.state?.state === 1 && yt.state.video === video.video
-
-      const playing: Record<NowPlayingSource, boolean> = {
-        video: videoPlaying,
-        bilibili: bilibili?.status === 'playing',
-        ximalaya: ximalaya?.status === 'playing',
-        douyin: douyin?.status === 'playing',
-        hongguo: hongguo?.status === 'playing',
-        netease: netease?.status === 'playing',
-        qqmusic: qqmusic?.status === 'playing',
-        appleMusic: Boolean(applePlayback && appleTrack && applePlayback.playing),
-        player: Boolean(playerPlayback?.playing),
-      }
-      const has: Record<NowPlayingSource, boolean> = {
-        video: video !== null,
-        bilibili: Boolean(bilibili),
-        ximalaya: Boolean(ximalaya),
-        douyin: Boolean(douyin),
-        hongguo: Boolean(hongguo),
-        netease: Boolean(netease),
-        qqmusic: Boolean(qqmusic),
-        appleMusic: Boolean(applePlayback && appleTrack),
-        player: Boolean(playerPlayback),
-      }
-      const showing = shownSource(playing, has, lastPlayed)
-      if (showing !== null && playing[showing]) lastPlayed = showing
-
-      switch (showing) {
-        case 'video':
-          return video
-            ? {
-                playing: playing.video,
-                title: video.title,
-                artist: video.channel,
-                artwork: video.thumbnail,
-                source: 'YouTube',
-                position: 0,
-                duration: 0,
-              }
-            : null
-        case 'appleMusic':
-          return applePlayback && appleTrack
-            ? {
-                playing: playing.appleMusic,
-                title: appleTrack.name,
-                artist: appleTrack.artist,
-                artwork: appleTrack.image,
-                source: 'Apple Music',
-                position: Math.round(applePlayback.position),
-                duration: Math.round(applePlayback.duration),
-              }
-            : null
-        case 'netease':
-          return netease
-            ? {
-                playing: playing.netease,
-                title: netease.title,
-                artist: netease.artist,
-                artwork: netease.artwork ?? null,
-                source: 'NetEase Music',
-                position: Math.round(netease.position),
-                duration: Math.round(netease.duration),
-              }
-            : null
-        case 'qqmusic':
-          return qqmusic
-            ? {
-                playing: playing.qqmusic,
-                title: qqmusic.title,
-                artist: qqmusic.artist,
-                artwork: qqmusic.artwork ?? null,
-                source: 'QQ Music',
-                position: Math.round(qqmusic.position),
-                duration: Math.round(qqmusic.duration),
-              }
-            : null
-        case 'bilibili':
-          return bilibili
-            ? {
-                playing: playing.bilibili,
-                title: bilibili.title,
-                artist: bilibili.artist,
-                artwork: bilibili.artwork ?? null,
-                source: 'Bilibili',
-                position: Math.round(bilibili.position),
-                duration: Math.round(bilibili.duration),
-              }
-            : null
-        case 'ximalaya':
-          return ximalaya
-            ? {
-                playing: playing.ximalaya,
-                title: ximalaya.title,
-                artist: ximalaya.artist,
-                artwork: ximalaya.artwork ?? null,
-                source: 'Ximalaya',
-                position: Math.round(ximalaya.position),
-                duration: Math.round(ximalaya.duration),
-              }
-            : null
-        case 'douyin':
-          return douyin
-            ? {
-                playing: playing.douyin,
-                title: douyin.title,
-                artist: douyin.author ?? douyin.artist,
-                artwork: douyin.artwork ?? null,
-                source: 'Douyin',
-                position: Math.round(douyin.position),
-                duration: Math.round(douyin.duration),
-              }
-            : null
-        case 'hongguo':
-          return hongguo
-            ? {
-                playing: playing.hongguo,
-                title: hongguo.title,
-                artist: hongguo.author ?? hongguo.artist ?? '红果短剧',
-                artwork: hongguo.artwork ?? null,
-                source: 'Hongguo',
-                position: Math.round(hongguo.position),
-                duration: Math.round(hongguo.duration),
-              }
-            : null
-        case 'player':
-          return playerPlayback && playerSong
-            ? {
-                playing: playing.player,
-                title: playerSongName(playerSong),
-                artist: playerSong.artist ?? '',
-                artwork: playerCoverOf(playerSong, playerState.posters),
-                source: 'Player',
-                position: Math.round(playerPlayback.position),
-                duration: Math.round(playerPlayback.duration || playerSong.seconds),
-              }
-            : null
-        default:
-          return null
-      }
-    }
-
-    const syncMedia = () => {
-      const snapshot = buildMediaSnapshot()
-      if (lastMedia !== undefined && mediaEqual(lastMedia, snapshot)) return
-      lastMedia = snapshot
-      send({ type: 'clusterMedia', data: snapshot })
-    }
+    const stopMedia = subscribeClusterMedia(
+      (snapshot) => {
+        send({ type: 'clusterMedia', data: snapshot })
+      },
+      { perfNow: now, epochNow },
+    )
 
     const buildNavSnapshot = (): ClusterNavSnapshot | null => {
       const { telemetry, route, routeNext } = useLive.getState()
@@ -356,55 +429,24 @@ export function startClusterBridgeSync(options?: {
       }
     }
 
-    syncMedia()
     flushNav()
 
-    const unsubs = [
-      useBilibili.subscribe((s, p) => {
-        if (s.playback !== p.playback) syncMedia()
-      }),
-      useXimalaya.subscribe((s, p) => {
-        if (s.playback !== p.playback) syncMedia()
-      }),
-      useDouyin.subscribe((s, p) => {
-        if (s.playback !== p.playback) syncMedia()
-      }),
-      useHongguo.subscribe((s, p) => {
-        if (s.playback !== p.playback) syncMedia()
-      }),
-      useNetease.subscribe((s, p) => {
-        if (s.playback !== p.playback) syncMedia()
-      }),
-      useQqmusic.subscribe((s, p) => {
-        if (s.playback !== p.playback) syncMedia()
-      }),
-      useAppleMusic.subscribe((s, p) => {
-        if (s.playback !== p.playback) syncMedia()
-      }),
-      usePlayer.subscribe((s, p) => {
-        if (s.playback !== p.playback || s.songs !== p.songs || s.videos !== p.videos || s.posters !== p.posters) {
-          syncMedia()
-        }
-      }),
-      useYouTube.subscribe((s, p) => {
-        if (s.current !== p.current || s.state !== p.state) syncMedia()
-      }),
-      useLive.subscribe((s, p) => {
-        const routeChanged = s.route !== p.route || s.routeNext !== p.routeNext
-        const navChanged =
-          s.telemetry?.navigationDistance !== p.telemetry?.navigationDistance ||
-          s.telemetry?.navigationTime !== p.telemetry?.navigationTime
-        if (!routeChanged && !navChanged) return
-        scheduleNav(routeChanged)
-      }),
-    ]
+    const unsubNav = useLive.subscribe((s, p) => {
+      const routeChanged = s.route !== p.route || s.routeNext !== p.routeNext
+      const navChanged =
+        s.telemetry?.navigationDistance !== p.telemetry?.navigationDistance ||
+        s.telemetry?.navigationTime !== p.telemetry?.navigationTime
+      if (!routeChanged && !navChanged) return
+      scheduleNav(routeChanged)
+    })
 
     return () => {
+      stopMedia()
       if (pendingNavTimer !== null) {
         clearTimeout(pendingNavTimer)
         pendingNavTimer = null
       }
-      for (const unsub of unsubs) unsub()
+      unsubNav()
     }
   }
 
