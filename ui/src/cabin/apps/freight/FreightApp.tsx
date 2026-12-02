@@ -1,4 +1,5 @@
 import { type CSSProperties, type KeyboardEvent, type ReactNode, useId, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { IS_DEMO, isInHost } from '../../../shared/host'
 import { formatDeadline } from '../../dashboard/destination'
 import { useTripProgress } from '../../dashboard/tripProgress'
@@ -51,9 +52,42 @@ export function FreightApp() {
     hos: null,
   })
 
-  // Live simulator telemetry & market snapshot from store
+  // Live simulator telemetry (quantized to ~1-2Hz) & market snapshot from store
   const rawJob = useLive((state) => state.job)
-  const rawTelemetry = useLive((state) => state.telemetry)
+  const telKey = useLive(
+    useShallow((state) => {
+      const t = state.telemetry
+      if (!t) return null
+      return {
+        gameTime: t.gameTime,
+        mpOffset: t.multiplayerTimeOffset,
+        navDist: Math.round(t.navigationDistance / 100) * 100,
+        navTime: Math.round(t.navigationTime / 30) * 30,
+        fuel: Math.round(t.fuel),
+        fuelRange: Math.round(t.fuelRange / 5) * 5,
+        speed: Math.round(t.speed * 3.6),
+        restMin: t.nextRestStop !== undefined ? Math.round(t.nextRestStop) : undefined,
+        wearEng: Math.round((t.wearEngine ?? 0) * 100),
+        wearTrn: Math.round((t.wearTransmission ?? 0) * 100),
+        wearCab: Math.round((t.wearCabin ?? 0) * 100),
+        wearChs: Math.round((t.wearChassis ?? 0) * 100),
+        wearWhl: Math.round((t.wearWheels ?? 0) * 100),
+        cargoDmg: Math.round((t.cargoDamage ?? 0) * 100),
+        odometer: Math.round(t.odometer ?? 0),
+        electric: t.electricEnabled,
+        engine: t.engineEnabled,
+        airWarn: t.brakeAirPressureWarning,
+        oilWarn: t.oilPressureWarning,
+        waterWarn: t.waterTemperatureWarning,
+        batWarn: t.batteryVoltageWarning,
+        adblue: Math.round(t.adblue ?? 0),
+        oilTemp: Math.round(t.oilTemperature ?? 0),
+        waterTemp: Math.round(t.waterTemperature ?? 0),
+        airPress: Math.round(t.brakeAirPressure ?? 0),
+      }
+    }),
+  )
+  const rawTelemetry = useMemo(() => (telKey ? useLive.getState().telemetry : null), [telKey])
   const rawTruck = useLive((state) => state.truck)
   const liveJobMarket = useLive((state) => state.jobMarket)
   const mph = useLive((state) => state.mph)

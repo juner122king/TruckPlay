@@ -1,4 +1,5 @@
 import { type CSSProperties, useEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { isInHost } from '../../../shared/host'
 import { useLanguage } from '../../state/text'
 import { BackGlyph, FilterGlyph, PauseGlyph, PlayGlyph, QueueGlyph, RadioGlyph, StarGlyph } from '../music/glyphs'
@@ -32,7 +33,20 @@ export function RadioApp() {
   const chinese = useLanguage().startsWith('zh')
   const t = (zh: string, en: string) => (chinese ? zh : en)
   const state = useRadio()
-  const { playback, playing } = useXimalaya()
+  const xim = useXimalaya(
+    useShallow((s) => {
+      const p = s.playback?.owner === 'radio' ? s.playback : null
+      return {
+        hasLive: Boolean(p),
+        radioId: p?.radioId,
+        status: p?.status ?? 'paused',
+        title: p?.title ?? '',
+        playing: s.playing,
+      }
+    }),
+  )
+  const live = xim.hasLive ? xim : null
+  const playing = xim.playing
   const [filterOpen, setFilterOpen] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const [chipsFade, setChipsFade] = useState({ left: false, right: false })
@@ -103,7 +117,7 @@ export function RadioApp() {
   }
 
   const stations = state.tab === 'favorites' ? state.favorites : state.stations
-  const live = playback?.owner === 'radio' ? playback : null
+  // Live radio summary comes directly from the narrow selector above.
   const pages = Math.max(1, Math.ceil(state.total / 48))
   const hasFilter = state.locationId !== 0 || state.categoryId !== 0
   const activeRegion =

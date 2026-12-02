@@ -21,6 +21,8 @@
 use std::cell::RefCell;
 use std::path::Path;
 
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
+
 use crate::signin::{self, Confirming, Progress, SignInWindow};
 use crate::speakers::{self, Equalizer, Head, Speaker};
 use crate::webview::{self, OffscreenWebView, PageSize, Stage};
@@ -698,8 +700,22 @@ pub struct YouTube {
 
 impl YouTube {
     /// Opens YouTube in a hidden WebView of `stage`'s frame (`width` x `height`), under the cabin page.
+    #[allow(dead_code)]
     pub fn start(stage: &Stage, width: u32, height: u32, user_data: &Path) -> Result<Self, webview::Error> {
-        let view = OffscreenWebView::new(stage, width, height, user_data)?;
+        Self::from_view(stage, OffscreenWebView::new(stage, width, height, user_data)?)
+    }
+
+    /// Opens YouTube reusing an already-created WebView2 environment for the same profile.
+    pub fn start_in_environment(
+        stage: &Stage,
+        width: u32,
+        height: u32,
+        environment: ICoreWebView2Environment,
+    ) -> Result<Self, webview::Error> {
+        Self::from_view(stage, OffscreenWebView::in_environment(stage, width, height, environment)?)
+    }
+
+    fn from_view(stage: &Stage, view: OffscreenWebView) -> Result<Self, webview::Error> {
         view.log_as("youtube")?;
         view.show(false)?;
         stage.add(&view, false)?;

@@ -41,7 +41,7 @@ import { FinishUpdate, UpdateSheet } from './pages/UpdateSheet'
 import { GameStoppedSheet } from './pages/GameStoppedSheet'
 import { useGameStopped } from './gameStopped'
 import { type CompanionWords, companionWords, type SectionId } from './pages/words'
-import { RoomText, n, WordsContext } from './room/room'
+import { RoomText, n, useTilt, WordsContext } from './room/room'
 import './room/room.css'
 import { GLOW, type Screen, ScreenContext } from './room/screen'
 import { type Banner, GlassCursor, type Pose, TruckScreen } from './room/TruckScreen'
@@ -243,7 +243,7 @@ function Room({
   const pose: Pose = arrivedPose ? POSE[phase] : 'dive'
   const interactionKey = settings.settings?.interaction.key ?? DEFAULT_KEY
   const held = useHeldKey(interactionKey, settings.settings?.interaction.mode ?? 'hold', phase === 'lesson')
-  const demo = useDemo()
+  const demo = useDemo({ gameRunning: Boolean(status?.gameConnected), canHibernate: phase === 'room' })
   const [powered, setPowered] = useState(false)
   const [banner, setBanner] = useState<Banner | null>(null)
   const [scanning, setScanning] = useState(false)
@@ -316,12 +316,15 @@ function Room({
     settling: () => Math.max(0, arrived.current - performance.now()),
   }
 
-  // On as soon as WestPlay in it is ready: it's been on all along (the player dove into it).
+  // On as soon as WestPlay in it is ready (including after waking from hibernation).
   useEffect(() => {
-    if (!demo.ready || powered) return
+    if (!demo.ready) {
+      lastGo.current = null
+      return
+    }
     send({ type: 'power', on: true })
     setPowered(true)
-  }, [demo.ready, powered, send])
+  }, [demo.ready, send])
   useEffect(() => {
     if (demo.ready) send({ type: 'language', code })
   }, [demo.ready, code, send])
@@ -343,12 +346,7 @@ function Room({
     }, LEAVE_MS)
   }
 
-  const tilt = (event: React.PointerEvent) => {
-    const box = root.current?.getBoundingClientRect()
-    if (!box) return
-    root.current?.style.setProperty('--tilt-x', (((event.clientX - box.left) / box.width) * 2 - 1).toFixed(3))
-    root.current?.style.setProperty('--tilt-y', (((event.clientY - box.top) / box.height) * 2 - 1).toFixed(3))
-  }
+  useTilt(root, phase === 'lesson')
 
   const nextInTour = () => {
     const at = TOUR.indexOf(section)
@@ -391,7 +389,6 @@ function Room({
       data-leaving-pc={leavingPc || undefined}
       data-phase={phase}
       style={{ '--section-glow': SECTION_GLOW[section] } as CSSProperties}
-      onPointerMove={tilt}
     >
       {!(demo.hibernating && phase === 'room') && (
         <TruckScreen frame={demo.frame} ready={demo.ready} pose={pose} glow={glow} banner={banner} scanning={scanning}>
@@ -561,7 +558,7 @@ function SectionList({
         </span>
       </header>
       <div ref={list} className="cp-list-items">
-        {lit && <i className="cp-lit" style={{ top: lit.top, height: lit.height }} />}
+        {lit && <i className="cp-lit" style={{ height: lit.height, transform: `translate3d(0, ${lit.top}px, 0)` }} />}
         {SECTIONS.map((group, g) => (
           <div key={g} className="cp-group">
             {group.map((id) => (

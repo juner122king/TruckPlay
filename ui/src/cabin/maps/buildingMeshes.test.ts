@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest'
-import { lightAt, readModel, readTile } from './buildingMeshes'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type maplibregl from 'maplibre-gl'
+import { buildingMeshes, lightAt, readModel, readTile } from './buildingMeshes'
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
 /** A model's file as crates/mapdata meshes.rs writes it: one level, a triangle. */
 function modelBytes(): ArrayBuffer {
@@ -65,5 +71,77 @@ describe('buildingMeshes', () => {
     const [tx, ty] = lightAt(90)
     expect(tx).toBeCloseTo(0.498, 3)
     expect(ty).toBeCloseTo(0.2875, 3)
+  })
+
+  it('does not repeatedly schedule triggerRepaint when the camera view is static and no tiles are loading', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => [[0, 0]],
+      })),
+    )
+    let zoom = 16
+    let pitch = 45
+    let bearing = 30
+    let lng = 10
+    let lat = 50
+    const triggerRepaint = vi.fn()
+    const map = {
+      on: vi.fn(),
+      off: vi.fn(),
+      triggerRepaint,
+      getZoom: () => zoom,
+      getPitch: () => pitch,
+      getBearing: () => bearing,
+      getCenter: () => ({ lng, lat }),
+      getBounds: () => ({
+        getWest: () => lng - 0.01,
+        getEast: () => lng + 0.01,
+        getNorth: () => lat + 0.01,
+        getSouth: () => lat - 0.01,
+      }),
+    } as unknown as maplibregl.Map
+
+    const meshes = buildingMeshes(map, '/meshes', () => 'dark')
+    // Flush index.json fetch microtasks.
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+    expect(meshes.stats().known).toBe(1)
+
+    // Initial scan completes for the static camera.
+    meshes.update(1000)
+    expect(triggerRepaint).toHaveBeenCalledTimes(0)
+
+    // Subsequent frames with identical camera view must NOT schedule triggerRepaint timers.
+    meshes.update(1016)
+    meshes.update(1032)
+    meshes.update(1048)
+    vi.advanceTimersByTime(1000)
+    expect(triggerRepaint).toHaveBeenCalledTimes(0)
+
+    meshes.update(2016)
+    meshes.update(2032)
+    vi.advanceTimersByTime(1000)
+    expect(triggerRepaint).toHaveBeenCalledTimes(0)
+
+    // Moving the camera within LOOK_EVERY_MS of a fresh scan schedules a single deferred repaint.
+    lng = 10.5
+    meshes.update(3000) // runs scan immediately (3000 - 1000 >= 300)
+    expect(triggerRepaint).toHaveBeenCalledTimes(0)
+
+    bearing = 45
+    meshes.update(3050) // camera changed within 300ms -> schedules deferred triggerRepaint
+    vi.advanceTimersByTime(300)
+    expect(triggerRepaint).toHaveBeenCalledTimes(1)
+
+    // Once the deferred scan completes, a stationary camera stays idle again.
+    meshes.update(3350)
+    meshes.update(3366)
+    meshes.update(3382)
+    vi.advanceTimersByTime(1000)
+    expect(triggerRepaint).toHaveBeenCalledTimes(1)
+
+    meshes.dispose()
   })
 })

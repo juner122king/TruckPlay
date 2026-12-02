@@ -1,4 +1,5 @@
 import { type CSSProperties, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { type QqmusicArtist, type QqmusicPlaylist, type QqmusicRadio, type QqmusicTrack } from '../../../shared/host'
 import { useKeyboard } from '../../keyboard/store'
 import { TextField } from '../../keyboard/TextField'
@@ -186,9 +187,28 @@ export function QqmusicApp() {
     myCategory,
     discoverChartId,
     loading,
-    playback,
+    hasPlayback,
     userProfile,
-  } = useQqmusic()
+  } = useQqmusic(
+    useShallow((s) => ({
+      signedIn: s.signedIn,
+      signingIn: s.signingIn,
+      tracks: s.tracks,
+      playlists: s.playlists,
+      radios: s.radios,
+      artists: s.artists,
+      recommendedPlaylists: s.recommendedPlaylists,
+      currentPlaylist: s.currentPlaylist,
+      currentCollectionKind: s.currentCollectionKind,
+      currentCollectionSubtitle: s.currentCollectionSubtitle,
+      tab: s.tab,
+      myCategory: s.myCategory,
+      discoverChartId: s.discoverChartId,
+      loading: s.loading,
+      hasPlayback: Boolean(s.playback),
+      userProfile: s.userProfile,
+    })),
+  )
 
   const [query, setQuery] = useState('')
   const [beforeSearchTab, setBeforeSearchTab] = useState<Exclude<QqmusicTab, 'search'>>('recommend')
@@ -372,7 +392,7 @@ export function QqmusicApp() {
         </header>
 
         {/* Scrollable Content Viewport */}
-        <div ref={scrollRef} className={`qqm-scroll${playback ? ' has-mini' : ''}`}>
+        <div ref={scrollRef} className={`qqm-scroll${hasPlayback ? ' has-mini' : ''}`}>
           {signingIn && (
             <div className="qqm-qr-notice glass" role="status">
               <span className="qqm-qr-icon" aria-hidden="true">
@@ -937,7 +957,11 @@ function SongListView({
   loading: boolean
   showRank?: boolean
 }) {
-  const playback = useQqmusic((s) => s.playback)
+  const playback = useQqmusic(
+    useShallow((s) =>
+      s.playback ? { trackId: s.playback.trackId, title: s.playback.title, artist: s.playback.artist } : null,
+    ),
+  )
   const playing = useQqmusic((s) => Boolean(s.playing))
   const likedTrackIds = useQqmusic((s) => s.likedTrackIds)
   const albumArt = useCabin((s) => s.albumArt)

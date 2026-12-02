@@ -184,6 +184,7 @@ function writeMatrixFrom(out: Float32Array, main: ArrayLike<number>, x: number, 
 
 function linked(gl: WebGL2RenderingContext, vertex: string, fragment: string): WebGLProgram {
   const program = gl.createProgram()
+  const shaders: WebGLShader[] = []
   for (const [kind, text] of [
     [gl.VERTEX_SHADER, vertex],
     [gl.FRAGMENT_SHADER, fragment],
@@ -192,8 +193,13 @@ function linked(gl: WebGL2RenderingContext, vertex: string, fragment: string): W
     gl.shaderSource(shader, text)
     gl.compileShader(shader)
     gl.attachShader(program, shader)
+    shaders.push(shader)
   }
   gl.linkProgram(program)
+  for (const shader of shaders) {
+    gl.detachShader(program, shader)
+    gl.deleteShader(shader)
+  }
   return program
 }
 
@@ -274,10 +280,13 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
   let queue: number[] = []
   let known: Set<Key> | null = null
   let looked = -Infinity
+  let lastScanKey: string | null = null
+  let needsRescan = false
   let context: WebGL2RenderingContext | null = null
   let program: WebGLProgram | null = null
   let uniforms: Record<string, WebGLUniformLocation | null> = {}
   const attributes: Record<string, number> = {}
+  const runVaos = new Map<Tile, Map<Run, Map<Level, WebGLVertexArrayObject>>>()
   let showing = true
   let lite = false
   let frame = 0
@@ -294,6 +303,8 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
       if (disposed) return
       known = new Set(list.map(([x, y]) => `${x}/${y}` as Key))
       looked = -Infinity
+      lastScanKey = null
+      needsRescan = true
     })
     .catch(() => {
       known = new Set()
@@ -311,10 +322,14 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
           return
         }
         tiles.set(key, tile)
+        needsRescan = true
         map.triggerRepaint()
       })
       .catch(() => known?.delete(key))
-      .finally(() => loading.delete(key))
+      .finally(() => {
+        loading.delete(key)
+        if (!disposed) needsRescan = true
+      })
   }
 
   function loadModel(id: number) {
@@ -347,6 +362,15 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
   }
 
   function dropTile(key: Key, tile: Tile) {
+    const byRun = runVaos.get(tile)
+    if (byRun) {
+      if (context) {
+        for (const byLevel of byRun.values()) {
+          for (const vao of byLevel.values()) context.deleteVertexArray(vao)
+        }
+      }
+      runVaos.delete(tile)
+    }
     if (context) {
       if (tile.buffer) context.deleteBuffer(tile.buffer)
       if (tile.bridgeBuffer) context.deleteBuffer(tile.bridgeBuffer)
@@ -356,8 +380,17 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
   }
 
   function dropModel(id: number, model: Model) {
-    if (context) {
-      for (const level of model.levels) {
+    for (const level of model.levels) {
+      for (const byRun of runVaos.values()) {
+        for (const byLevel of byRun.values()) {
+          const vao = byLevel.get(level)
+          if (vao) {
+            context?.deleteVertexArray(vao)
+            byLevel.delete(level)
+          }
+        }
+      }
+      if (context) {
         if (level.vertexBuffer) context.deleteBuffer(level.vertexBuffer)
         if (level.indexBuffer) context.deleteBuffer(level.indexBuffer)
         if (level.array) context.deleteVertexArray(level.array)
@@ -388,8 +421,27 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
     ]
   }
 
+  function cameraKey(x0: number, y0: number, x1: number, y1: number, zoom: number): string {
+    const boundsKey = `${Math.round(x0 * 16)},${Math.round(y0 * 16)},${Math.round(x1 * 16)},${Math.round(y1 * 16)}`
+    const zoomBucket = Math.round(zoom * 20)
+    const pitchBucket = Math.round(map.getPitch?.() ?? 0)
+    const bearingBucket = Math.round(map.getBearing?.() ?? 0)
+    return `${boundsKey}|${zoomBucket}|${pitchBucket}|${bearingBucket}`
+  }
+
   function update(now: number) {
-    if (!known || map.getZoom() < BUILDING_RISE_ZOOMS[0]) return
+    if (!known) return
+    const zoom = map.getZoom()
+    if (zoom < BUILDING_RISE_ZOOMS[0]) return
+    const [x0, y0, x1, y1] = viewTiles()
+    const camKey = cameraKey(x0, y0, x1, y1, zoom)
+    if (camKey === lastScanKey && loading.size === 0 && !needsRescan) {
+      if (again !== null) {
+        clearTimeout(again)
+        again = null
+      }
+      return
+    }
     if (now - looked < LOOK_EVERY_MS) {
       again ??= setTimeout(() => {
         again = null
@@ -397,8 +449,12 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
       }, LOOK_EVERY_MS)
       return
     }
+    if (again !== null) {
+      clearTimeout(again)
+      again = null
+    }
     looked = now
-    const [x0, y0, x1, y1] = viewTiles()
+    needsRescan = false
     const [mx, my] = middle()
     const away = (x: number, y: number) => (x + 0.5 - mx) ** 2 + (y + 0.5 - my) ** 2
     const inView = (x: number, y: number) => x + 1 >= x0 && x <= x1 && y + 1 >= y0 && y <= y1
@@ -442,24 +498,54 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
       const byUse = [...models].sort((a, b) => a[1].used - b[1].used)
       for (const [id, model] of byUse.slice(0, models.size - modelsCap)) dropModel(id, model)
     }
+    lastScanKey = camKey
   }
 
   function uploadLevel(gl: WebGL2RenderingContext, level: Level) {
-    level.array = gl.createVertexArray()
     level.vertexBuffer = gl.createBuffer()
     level.indexBuffer = gl.createBuffer()
-    gl.bindVertexArray(level.array)
+    gl.bindVertexArray(null)
     gl.bindBuffer(gl.ARRAY_BUFFER, level.vertexBuffer)
     gl.bufferData(gl.ARRAY_BUFFER, level.vertices, gl.STATIC_DRAW)
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, level.indexBuffer)
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, level.indices, gl.STATIC_DRAW)
+  }
+
+  function vaoFor(gl: WebGL2RenderingContext, tile: Tile, run: Run, level: Level): WebGLVertexArrayObject {
+    let byRun = runVaos.get(tile)
+    if (!byRun) {
+      byRun = new Map()
+      runVaos.set(tile, byRun)
+    }
+    let byLevel = byRun.get(run)
+    if (!byLevel) {
+      byLevel = new Map()
+      byRun.set(run, byLevel)
+    }
+    let vao = byLevel.get(level)
+    if (vao) return vao
+    vao = gl.createVertexArray()!
+    gl.bindVertexArray(vao)
+    gl.bindBuffer(gl.ARRAY_BUFFER, level.vertexBuffer)
     gl.enableVertexAttribArray(attributes.a_pos)
     gl.vertexAttribPointer(attributes.a_pos, 3, gl.SHORT, false, 6, 0)
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, level.indexBuffer)
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, level.indices, gl.STATIC_DRAW)
-    for (const name of ['a_at', 'a_yaw', 'a_scale', 'a_cap']) {
-      gl.enableVertexAttribArray(attributes[name])
-      gl.vertexAttribDivisor(attributes[name], 1)
-    }
-    gl.bindVertexArray(null)
+    gl.bindBuffer(gl.ARRAY_BUFFER, tile.buffer)
+    const base = run.first * PLACING_BYTES
+    gl.enableVertexAttribArray(attributes.a_at)
+    gl.vertexAttribPointer(attributes.a_at, 2, gl.UNSIGNED_SHORT, true, PLACING_BYTES, base + 4)
+    gl.vertexAttribDivisor(attributes.a_at, 1)
+    gl.enableVertexAttribArray(attributes.a_yaw)
+    gl.vertexAttribPointer(attributes.a_yaw, 1, gl.FLOAT, false, PLACING_BYTES, base + 8)
+    gl.vertexAttribDivisor(attributes.a_yaw, 1)
+    gl.enableVertexAttribArray(attributes.a_scale)
+    gl.vertexAttribPointer(attributes.a_scale, 3, gl.FLOAT, false, PLACING_BYTES, base + 12)
+    gl.vertexAttribDivisor(attributes.a_scale, 1)
+    gl.enableVertexAttribArray(attributes.a_cap)
+    gl.vertexAttribPointer(attributes.a_cap, 1, gl.UNSIGNED_SHORT, false, PLACING_BYTES, base + 24)
+    gl.vertexAttribDivisor(attributes.a_cap, 1)
+    byLevel.set(level, vao)
+    return vao
   }
 
   function uploadTile(gl: WebGL2RenderingContext, tile: Tile) {
@@ -486,6 +572,7 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
       const gl = raw as WebGL2RenderingContext
       context = gl
       // A new context, if the last was lost: nothing made in it is there any more.
+      runVaos.clear()
       for (const tile of tiles.values()) Object.assign(tile, { buffer: null, bridgeArray: null, bridgeBuffer: null })
       for (const model of models.values()) {
         for (const level of model.levels) Object.assign(level, { array: null, vertexBuffer: null, indexBuffer: null })
@@ -544,20 +631,15 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
         gl.uniformMatrix4fv(uniforms.u_matrix, false, writeMatrixFrom(scratchMatrix, main, tile.x, tile.y))
         const near = zoom >= NEAR_ZOOM && Math.hypot(tile.x + 0.5 - mx, tile.y + 0.5 - my) <= NEAR_TILES + 0.75
         gl.uniform1f(uniforms.u_bridge, 0)
+        gl.bindBuffer(gl.ARRAY_BUFFER, tile.buffer)
         for (const run of tile.runs) {
           const model = models.get(run.model)
           if (!model) continue
           model.used = frame
           const level = model.levels[near ? 0 : Math.min(1, model.levels.length - 1)]
           if (!level || level.indices.length === 0) continue
-          if (!level.array) uploadLevel(gl, level)
-          gl.bindVertexArray(level.array)
-          gl.bindBuffer(gl.ARRAY_BUFFER, tile.buffer)
-          const base = run.first * PLACING_BYTES
-          gl.vertexAttribPointer(attributes.a_at, 2, gl.UNSIGNED_SHORT, true, PLACING_BYTES, base + 4)
-          gl.vertexAttribPointer(attributes.a_yaw, 1, gl.FLOAT, false, PLACING_BYTES, base + 8)
-          gl.vertexAttribPointer(attributes.a_scale, 3, gl.FLOAT, false, PLACING_BYTES, base + 12)
-          gl.vertexAttribPointer(attributes.a_cap, 1, gl.UNSIGNED_SHORT, false, PLACING_BYTES, base + 24)
+          if (!level.vertexBuffer) uploadLevel(gl, level)
+          gl.bindVertexArray(vaoFor(gl, tile, run, level))
           gl.uniform1f(uniforms.u_unit, model.unit)
           gl.uniform1f(uniforms.u_top, model.top)
           const type = level.indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT
@@ -579,6 +661,8 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
     if (shown === showing) return
     showing = shown
     looked = -Infinity
+    lastScanKey = null
+    needsRescan = true
     map.triggerRepaint()
   }
 
@@ -586,6 +670,8 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
     if (on === lite) return
     lite = on
     looked = -Infinity
+    lastScanKey = null
+    needsRescan = true
     if (lite && models.size > MODELS_KEPT_LITE) {
       const byUse = [...models].sort((a, b) => a[1].used - b[1].used)
       for (const [id, model] of byUse.slice(0, models.size - MODELS_KEPT_LITE)) dropModel(id, model)
@@ -616,6 +702,7 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
     map.off('style.load', restoreLayers)
     for (const [key, tile] of tiles) dropTile(key, tile)
     for (const [id, model] of models) dropModel(id, model)
+    runVaos.clear()
     if (context && program) context.deleteProgram(program)
     queue = []
     loading.clear()

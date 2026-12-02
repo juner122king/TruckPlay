@@ -27,10 +27,12 @@ use std::time::{Duration, Instant};
 
 use westplay_shared::BridgeMapping;
 
-use crate::route::{Memory, Process, Section, section};
+use crate::route::{Memory, Process, Section};
 
-/// How often the weather is read: it changes every few minutes, over about one.
+/// How often the weather is read while a game is running: it changes every few minutes, over about one.
 const READ_EVERY: Duration = Duration::from_secs(2);
+/// Poll interval while no game is running (`pid == 0`).
+const IDLE_EVERY: Duration = Duration::from_secs(5);
 /// How long before a game whose weather couldn't be found is looked at again.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 
@@ -122,18 +124,17 @@ impl WeatherWatch {
                     }
                     sent = Some(weather);
                 }
-                std::thread::sleep(READ_EVERY);
+                ended.sleep(if pid == 0 { IDLE_EVERY } else { READ_EVERY });
             }
         });
         Self { updates, _ending: ending }
     }
 }
 
-/// The game's process, and where it keeps its weather (from its executable file).
+/// The game's process, and where it keeps its weather (from its executable file, sharing the PE scan cache with `route`).
 fn open(pid: u32) -> Option<(Process, Layout)> {
     let process = Process::open(pid, "weather")?;
-    let image = std::fs::read(&process.exe).ok()?;
-    let Some(layout) = section(&image, b".text\0").and_then(|text| locate(&text)) else {
+    let Some(layout) = crate::route::cached_exe_layouts(&process.exe).1 else {
         log!("weather: the game's weather wasn't found in {} (a new game version?)", process.exe.display());
         return None;
     };
@@ -180,7 +181,7 @@ const GLOBAL_BEFORE: usize = 0x800;
 /// The weather's layout, from the game's code (`.text`): the save's copy of the weather (see the module's
 /// notes), with the weather object's pointer and the weather there is and coming in it, and before it the
 /// load of the global (`48 8B 3D disp32`: mov rdi, [rip + disp32]) nearest it.
-fn locate(text: &Section) -> Option<Layout> {
+pub(crate) fn locate(text: &Section) -> Option<Layout> {
     let code = text.bytes;
     let word = |at: usize| u32::from_le_bytes(code[at..at + 4].try_into().unwrap()) as usize;
     // The copy: its fixed bytes at their places, the rest (offsets, jumps) anything.
@@ -218,6 +219,7 @@ fn locate(text: &Section) -> Option<Layout> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::route::section;
     use std::collections::BTreeMap;
 
     /// The weather's layout found in each game build named by `WESTPLAY_GAME_EXES` (paths to the games'

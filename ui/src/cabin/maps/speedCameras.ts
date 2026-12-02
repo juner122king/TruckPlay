@@ -11,6 +11,7 @@ import {
   nearestAheadOnCorridor,
   removeUnusedMarkers,
   type UpcomingCorridor,
+  type ViewportSize,
 } from './corridor'
 import { useMapData } from './mapData'
 import { toLngLat } from './projection'
@@ -218,6 +219,7 @@ export function syncSpeedCameras(
   cameras: readonly SpeedCamera[],
   hidden = false,
   precomputed?: NearestSpeedCamera | null,
+  viewport?: ViewportSize,
 ) {
   const { telemetry, route, routeNext, mph } = useLive.getState()
   const zoom = map.getZoom()
@@ -248,7 +250,7 @@ export function syncSpeedCameras(
   }
 
   const lngLat = toLngLat(c.x, c.z)
-  if (!isPointInsideViewport(map, lngLat)) {
+  if (!isPointInsideViewport(map, lngLat, 50, viewport)) {
     clearPool()
     return
   }
@@ -275,7 +277,7 @@ export function syncSpeedCameras(
     return
   }
 
-  if (!prev || prev.overspeed !== overspeed || (prev.limit <= 0) !== (limit <= 0)) {
+  if (!prev || prev.overspeed !== overspeed || prev.limit <= 0 !== limit <= 0) {
     if (badge.classList) {
       badge.classList.toggle('overspeed', overspeed)
       badge.classList.toggle('no-limit', limit <= 0)

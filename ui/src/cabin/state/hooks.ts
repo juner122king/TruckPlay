@@ -36,15 +36,19 @@ function useWantedLook(): ResolvedLook {
   const mode = useCabin((state) => state.appearanceMode)
   const wallpaperId = useCabin((state) => state.wallpaperId)
   const wallpapers = useWallpapers()
-  // Select primitives: telemetry arrives ~20 times a second, but these only change every game minute.
-  const gameTime = useLive((state) => (state.telemetry ? cabClock(state.telemetry, state.clockShift) : null))
-  const lowBeam = useLive((state) => state.telemetry?.lowBeam ?? false)
+  // Resolve to 'dark' | 'light' inside the selector so components only re-render on actual day/night flips,
+  // not every ~3s when gameTime advances by a game minute.
+  const wanted = useLive((state) =>
+    resolveAppearance(mode, {
+      gameTime: state.telemetry ? cabClock(state.telemetry, state.clockShift) : null,
+      lowBeam: state.telemetry?.lowBeam ?? false,
+    }),
+  )
 
   return useMemo(() => {
-    const wanted = resolveAppearance(mode, { gameTime, lowBeam })
     const { appearance, src } = pickVariant(findWallpaper(wallpaperId, wallpapers), wanted)
     return { appearance, wallpaperSrc: src }
-  }, [mode, wallpaperId, wallpapers, gameTime, lowBeam])
+  }, [wallpaperId, wallpapers, wanted])
 }
 
 /** The appearance and wallpaper image on the screen: everything draws in this one, so it changes as one. */

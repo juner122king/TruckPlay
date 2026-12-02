@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { postToHost } from '../../shared/host'
-import { useLive } from '../state/store'
+import { useCabin, useLive } from '../state/store'
 import { lightUnder } from './cursorLight'
 
 /** How long the cursor stays without the mouse moving, clicking or scrolling, ms. */
@@ -9,12 +9,6 @@ const IDLE_MS = 5000
  * under it), ms. */
 const LOOK_MOVING = 80
 const LOOK_STILL = 250
-
-interface CursorState {
-  x: number
-  y: number
-  pressed: boolean
-}
 
 /**
  * Where the player points on the screen while holding the interaction key (the host sends the mouse as
@@ -26,76 +20,139 @@ interface CursorState {
  *
  * Where the host draws it (crates/host cursor.rs: into the frames the game takes, the moment the mouse moves;
  * the page's showed three or four frames late), the page draws none, and only says what's under it: light or not.
+ *
+ * Zero React re-renders on pointer move / idle: all position, pressed, idle, and light updates are applied
+ * imperatively to refs (or posted straight to the host when `byHost === true`), and 250ms under-cursor
+ * sampling pauses completely while idle, outside the viewport, or handed over to the truck screen.
  */
 export function Cursor() {
-  const [cursor, setCursor] = useState<CursorState | null>(null)
-  const [idle, setIdle] = useState(false)
-  const [light, setLight] = useState(false)
-  const where = useRef<{ x: number; y: number } | null>(null)
   const byHost = useLive((state) => state.cursorByHost)
+  const truckScreen = useCabin((state) => state.truckScreen)
 
-  // What's under it, for the host drawing it: said as it changes, and again as the host starts drawing it.
-  useEffect(() => {
-    if (byHost) postToHost({ type: 'cursorLight', light })
-  }, [byHost, light])
+  const outerRef = useRef<HTMLDivElement>(null)
+  const dotRef = useRef<HTMLDivElement>(null)
+  const whereRef = useRef<{ x: number; y: number } | null>(null)
+  const idleRef = useRef(true)
+  const lightRef = useRef(false)
+  const byHostRef = useRef(byHost)
+  const truckScreenRef = useRef(truckScreen)
 
-  // What's under it, looked at as it moves and while it stays: changed only when two looks in a row say so.
   useEffect(() => {
-    let showing = false
+    byHostRef.current = byHost
+    if (byHost) {
+      postToHost({ type: 'cursorLight', light: lightRef.current })
+    } else if (outerRef.current) {
+      outerRef.current.classList.toggle('on-light', lightRef.current)
+      outerRef.current.classList.toggle('idle', idleRef.current)
+      if (!whereRef.current) outerRef.current.style.display = 'none'
+    }
+  }, [byHost])
+
+  useEffect(() => {
+    truckScreenRef.current = truckScreen
+  }, [truckScreen])
+
+  // Pointer tracking & light sampling — zero React state updates.
+  useEffect(() => {
+    let idleTimer: ReturnType<typeof setTimeout> | undefined
+    let lookTimer: ReturnType<typeof setInterval> | undefined
+    let showing = lightRef.current
     let pending = 0
     let lookedAt = 0
+
+    const applyLight = (wanted: boolean) => {
+      showing = wanted
+      lightRef.current = wanted
+      if (byHostRef.current) {
+        postToHost({ type: 'cursorLight', light: wanted })
+      } else if (outerRef.current) {
+        outerRef.current.classList.toggle('on-light', wanted)
+      }
+    }
+
+    const stopLookTimer = () => {
+      if (lookTimer !== undefined) {
+        clearInterval(lookTimer)
+        lookTimer = undefined
+      }
+    }
+
     const look = () => {
-      const at = where.current
-      if (!at) return
+      const at = whereRef.current
+      if (!at || idleRef.current || truckScreenRef.current) {
+        stopLookTimer()
+        return
+      }
       lookedAt = performance.now()
       const wanted = lightUnder(at.x, at.y, showing)
       if (wanted === null) return
       pending = wanted === showing ? 0 : pending + 1
       if (pending >= 2) {
-        showing = wanted
         pending = 0
-        setLight(wanted)
+        applyLight(wanted)
       }
     }
-    const moved = () => {
-      if (performance.now() - lookedAt >= LOOK_MOVING) look()
-    }
-    window.addEventListener('pointermove', moved)
-    const timer = setInterval(look, LOOK_STILL)
-    return () => {
-      window.removeEventListener('pointermove', moved)
-      clearInterval(timer)
-    }
-  }, [])
 
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    // Any use of the mouse shows the cursor and starts the wait again (none while a button is held:
-    // a drag can pause without the cursor leaving).
-    const awake = (pressed: boolean) => {
-      setIdle(false)
-      clearTimeout(timer)
-      if (!pressed) timer = setTimeout(() => setIdle(true), IDLE_MS)
+    const ensureLookTimer = () => {
+      if (lookTimer === undefined && whereRef.current && !idleRef.current && !truckScreenRef.current) {
+        lookTimer = setInterval(look, LOOK_STILL)
+      }
     }
+
+    const setIdleDom = (isIdle: boolean) => {
+      if (idleRef.current === isIdle) return
+      idleRef.current = isIdle
+      if (!byHostRef.current && outerRef.current) {
+        outerRef.current.classList.toggle('idle', isIdle)
+      }
+      if (isIdle) stopLookTimer()
+      else ensureLookTimer()
+    }
+
+    const awake = (pressed: boolean) => {
+      setIdleDom(false)
+      clearTimeout(idleTimer)
+      if (!pressed) {
+        idleTimer = setTimeout(() => setIdleDom(true), IDLE_MS)
+      }
+    }
+
     const move = (event: PointerEvent) => {
       const pressed = (event.buttons & 1) !== 0
-      setCursor({ x: event.clientX, y: event.clientY, pressed })
-      where.current = { x: event.clientX, y: event.clientY }
+      const x = event.clientX
+      const y = event.clientY
+      whereRef.current = { x, y }
+      if (!byHostRef.current && outerRef.current) {
+        outerRef.current.style.display = ''
+        outerRef.current.style.transform = `translate(${x}px, ${y}px)`
+        if (dotRef.current) dotRef.current.classList.toggle('pressed', pressed)
+      }
       awake(pressed)
+      if (!truckScreenRef.current && performance.now() - lookedAt >= LOOK_MOVING) {
+        look()
+      }
     }
+
     const wheel = (event: WheelEvent) => awake((event.buttons & 1) !== 0)
+
     const leave = () => {
-      clearTimeout(timer)
-      setCursor(null)
-      where.current = null
+      clearTimeout(idleTimer)
+      stopLookTimer()
+      whereRef.current = null
+      idleRef.current = true
+      if (!byHostRef.current && outerRef.current) {
+        outerRef.current.style.display = 'none'
+      }
     }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerdown', move)
-    window.addEventListener('pointerup', move)
+
+    window.addEventListener('pointermove', move, { passive: true })
+    window.addEventListener('pointerdown', move, { passive: true })
+    window.addEventListener('pointerup', move, { passive: true })
     window.addEventListener('wheel', wheel, { passive: true })
     document.documentElement.addEventListener('pointerleave', leave)
     return () => {
-      clearTimeout(timer)
+      clearTimeout(idleTimer)
+      stopLookTimer()
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerdown', move)
       window.removeEventListener('pointerup', move)
@@ -104,17 +161,13 @@ export function Cursor() {
     }
   }, [])
 
-  if (!cursor || byHost) return null
+  if (byHost) return null
   return (
     // The outer element only positions; the dot inside shrinks while pressed. (Scaling the positioned
     // element itself would scale its position too, pulling the dot towards the top-left corner.)
     // Its own transition name keeps it live and on top while screens animate (shell/transitions.css).
-    <div
-      className={`cursor${idle ? ' idle' : ''}${light ? ' on-light' : ''}`}
-      style={{ transform: `translate(${cursor.x}px, ${cursor.y}px)`, viewTransitionName: 'cursor' }}
-      aria-hidden
-    >
-      <div className={cursor.pressed ? 'cursor-dot pressed' : 'cursor-dot'} />
+    <div ref={outerRef} className="cursor" style={{ display: 'none', viewTransitionName: 'cursor' }} aria-hidden>
+      <div ref={dotRef} className="cursor-dot" />
     </div>
   )
 }

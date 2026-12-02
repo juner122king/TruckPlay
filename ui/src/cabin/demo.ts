@@ -1,59 +1,13 @@
-import type { Customizations, IconStyle } from '../shared/customize'
+import { DEMO_CHANNEL, type DemoCommand, type DemoReport } from '../shared/demoProtocol'
 import { IS_DEMO } from '../shared/host'
 import { showMapAt } from './maps/mapData'
-import type { AppId } from './state/apps'
 import { setIcons, useLooks } from './state/looks'
 import { buttonAt } from './shell/clickThrough'
 import { routeKey } from './state/navigation'
 import { go, useCabin, useLive } from './state/store'
 import './demo.css'
 
-/**
- * The cabin page as a live demo, in the companion's onboarding (`cabin.html?demo&power`, in an iframe of the
- * companion's own page): the real WestPlay, driven by the onboarding instead of the game. It powers on (the
- * WestPlay intro), goes where it's told (Home, the Dashboard, an app), shows the map the onboarding names,
- * and says where an app's icon is, for the onboarding's cursor to move there and tap it.
- *
- * It shows the player's wallpaper and icons as the companion tells it (`looks`), is always dark, and keeps its
- * state apart from the player's (state/store.ts).
- */
-export type DemoCommand =
-  /** On: the WestPlay intro, then the screen. Off: black. */
-  | { type: 'power'; on: boolean }
-  | { type: 'go'; to: 'home' | 'dashboard' | AppId }
-  /** Where something on the screen is (`target`, a CSS selector: an app's icon on Home,
-   * `.app[data-app="music"] img`), answered with `located`. */
-  | { type: 'locate'; target: string; id: number }
-  /** Presses something on the screen (`target`, a CSS selector), as a player does. */
-  | { type: 'tap'; target: string }
-  /** Presses what's at `x`, `y` (the screen's own pixels, 1280x720): the player's own click, in the
-   * tutorial (the companion keeps the keyboard, to know the key they hold). */
-  | { type: 'press'; x: number; y: number }
-  | { type: 'map'; base: string | null; built: number | null }
-  /** The companion's window isn't in front (`away`): every animation holds still until it is again. */
-  | { type: 'away'; away: boolean }
-  /** The language it speaks: a game language code (`tr_tr`), as the game would say. */
-  | { type: 'language'; code: string }
-  /** The player's wallpapers and icon sets (their files at `base`, the companion's address for them), and the
-   * wallpaper and icon set chosen (`null`: none chosen, WestPlay's own). */
-  | {
-      type: 'looks'
-      custom: Customizations
-      base: string
-      wallpaper: string | null
-      iconSet: string | null
-      iconStyle: IconStyle
-    }
-
-export type DemoReport =
-  | { type: 'ready' }
-  /** The icon's box in the screen's own pixels (1280x720), `null` if it isn't on screen. */
-  | { type: 'located'; id: number; rect: { x: number; y: number; width: number; height: number } | null }
-  /** Where it is now (`home`, `dashboard`, `app:music`), each time that changes. */
-  | { type: 'route'; route: string }
-
-/** Marks demo messages apart from anything else posted between the windows. */
-export const DEMO_CHANNEL = 'westplay-demo'
+export { DEMO_CHANNEL, type DemoCommand, type DemoReport }
 
 export function installDemo(): void {
   if (!IS_DEMO) return

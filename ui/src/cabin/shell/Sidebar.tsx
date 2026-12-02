@@ -65,6 +65,28 @@ export function Sidebar() {
   )
 }
 
+function MessagesSidebarBadge() {
+  const text = useText()
+  const badge = useMessagesUnreadCount()
+  if (badge <= 0) return null
+  return (
+    <span className="sidebar-badge" aria-label={text.messages.unreadBadge(badge)}>
+      {badge > 99 ? '99+' : badge}
+    </span>
+  )
+}
+
+function PhoneSidebarBadge() {
+  const text = useText()
+  const badge = useMissedCallsCount()
+  if (badge <= 0) return null
+  return (
+    <span className="sidebar-badge" aria-label={text.phone.recents.missedBadge(badge)}>
+      {badge > 99 ? '99+' : badge}
+    </span>
+  )
+}
+
 /**
  * A sidebar app. Its icon has a transition name of its own, for the window growing out of it and shrinking back
  * into it. When it opens its app, the window grows out of a copy laid exactly over it for that moment.
@@ -73,10 +95,6 @@ function RecentApp({ app, current }: { app: AppId; current: boolean }) {
   const launching = useCarriesLaunch(app, { kind: 'icon', origin: 'sidebar' })
   const icon = useAppIcon(APPS[app].icon)
   const text = useText()
-  const unread = useMessagesUnreadCount()
-  const missedCalls = useMissedCallsCount()
-  const badge = app === 'messages' ? unread : app === 'phone' ? missedCalls : 0
-  const badgeLabel = app === 'phone' ? text.phone.recents.missedBadge(badge) : text.messages.unreadBadge(badge)
   return (
     <button
       type="button"
@@ -86,11 +104,8 @@ function RecentApp({ app, current }: { app: AppId; current: boolean }) {
     >
       <img src={icon} alt="" style={{ viewTransitionName: `recent-${app}`, viewTransitionClass: 'recent' }} />
       {launching && <img className="launch-copy" src={icon} alt="" style={LAUNCH_STYLE} />}
-      {badge > 0 && (
-        <span className="sidebar-badge" aria-label={badgeLabel}>
-          {badge > 99 ? '99+' : badge}
-        </span>
-      )}
+      {app === 'messages' && <MessagesSidebarBadge />}
+      {app === 'phone' && <PhoneSidebarBadge />}
     </button>
   )
 }

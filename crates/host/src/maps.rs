@@ -42,8 +42,10 @@ fn truckersmp_record(kind: Kind, promods: bool) -> &'static str {
     }
 }
 
-/// How often to look again: the profile played, the game running or not.
+/// How often to look again while a game is running or work is active.
 const CHECK_EVERY: Duration = Duration::from_secs(10);
+/// Idle poll interval when no game is running and no builds are pending (still wakes immediately on user actions).
+const IDLE_CHECK_EVERY: Duration = Duration::from_secs(30);
 
 /// How often a map being built looks whether the game has started (which ends the build: [`carry_out`]); a look
 /// is a list of the PC's processes.
@@ -387,6 +389,7 @@ fn watch(
     // Maps (by folder) whose build the game starting ended, until they're built again.
     let mut ended_by_game: HashSet<PathBuf> = HashSet::new();
     let left_outs = LeftOuts::default();
+    let mut log_cache: HashMap<PathBuf, GameLogCache> = HashMap::new();
     while !builds.stopped() {
         let userdata = places::steam_user();
         let set_up_in = set_up.state().clone();
@@ -414,7 +417,7 @@ fn watch(
         let mut all_worked_out = true;
         let mut played_failed: Option<String> = None;
         for (index, (game, documents)) in games.iter().enumerate() {
-            let mut basis = basis(game, documents, userdata.as_deref());
+            let mut basis = basis(game, documents, userdata.as_deref(), &mut log_cache);
             basis.selection = settings.generation().wrapping_add(set_up.control.generation().rotate_left(32));
             // A TruckersMP session's packs, kept for its map until the next session: once the game has closed, its
             // log whole. While it starts, the log has only the packs mounted so far (23 of 24), which made another
@@ -519,9 +522,44 @@ fn watch(
         }
         // A map just built: on to the next at once.
         if !more {
-            set_up.wait_for_another(&set_up_in, CHECK_EVERY, builds);
+            let wait = if westplay_setup::game::running() { CHECK_EVERY } else { IDLE_CHECK_EVERY };
+            set_up.wait_for_another(&set_up_in, wait, builds);
         }
     }
+}
+
+/// Cached parse of `game.log.txt` keyed by file modification timestamp so unchanged logs perform zero disk reads
+/// and changed logs are read once instead of twice.
+struct GameLogCache {
+    mtime: Option<SystemTime>,
+    selected: Option<String>,
+    session: Option<Vec<PathBuf>>,
+}
+
+fn read_game_log(
+    documents: &Path,
+    cache: &mut HashMap<PathBuf, GameLogCache>,
+) -> (Option<String>, Option<Vec<PathBuf>>) {
+    let path = documents.join("game.log.txt");
+    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    if let Some(entry) = cache.get(documents)
+        && entry.mtime == mtime
+    {
+        return (entry.selected.clone(), entry.session.clone());
+    }
+    let (selected, session) = match std::fs::read(&path) {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            let selected = text.lines().rev().find_map(|line| {
+                line.trim_end().split_once("New profile selected: '")?.1.strip_suffix('\'').map(str::to_owned)
+            });
+            let session = truckersmp::mounted(&text);
+            (selected, session)
+        }
+        Err(_) => (None, None),
+    };
+    cache.insert(documents.to_path_buf(), GameLogCache { mtime, selected: selected.clone(), session: session.clone() });
+    (selected, session)
 }
 
 /// The games set up (each with its folder in Documents), the one played first: the one running, else the one
@@ -589,14 +627,20 @@ fn work_out(
     }
 }
 
-fn basis(game: &Game, documents: &Path, userdata: Option<&Path>) -> Basis {
+fn basis(
+    game: &Game,
+    documents: &Path,
+    userdata: Option<&Path>,
+    log_cache: &mut HashMap<PathBuf, GameLogCache>,
+) -> Basis {
     let profile = save::latest(documents, userdata, game.kind.steam_app())
         .and_then(|save| save::profile_of(&save)?.parent().map(Path::to_path_buf));
     let written = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let (selected, session) = read_game_log(documents, log_cache);
     Basis {
         selection: 0,
         game: game.dir.clone(),
-        selected: profiles::selected(documents),
+        selected,
         profile,
         profiles: profile_dirs(game.kind, documents, userdata)
             .into_iter()
@@ -613,9 +657,7 @@ fn basis(game: &Game, documents: &Path, userdata: Option<&Path>) -> Basis {
             });
             (installation.clone(), packs.collect())
         }),
-        session: std::fs::read(documents.join("game.log.txt"))
-            .ok()
-            .and_then(|log| truckersmp::mounted(&String::from_utf8_lossy(&log))),
+        session,
         round: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
             / RECHECK_MODS.as_secs(),
     }
@@ -1044,24 +1086,60 @@ fn watch_preparation<T>(
     })
 }
 
-fn dependency_unreadable(folder: &Path) -> bool {
-    std::fs::read(folder.join("map.json"))
+/// Mtime-cached header flags from `<folder>/map.json` so polling doesn't re-read and re-parse multi-MB manifests.
+#[derive(Clone, Copy, Default)]
+struct ManifestFlags {
+    dependency_unreadable: bool,
+    has_valid_dependencies: bool,
+}
+
+fn manifest_flags(folder: &Path) -> ManifestFlags {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<PathBuf, (Option<SystemTime>, ManifestFlags)>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let path = folder.join("map.json");
+    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    if let Ok(guard) = cache.lock()
+        && let Some((cached_mtime, flags)) = guard.get(folder)
+        && *cached_mtime == mtime
+    {
+        return *flags;
+    }
+    let flags = std::fs::read(&path)
         .ok()
         .and_then(|v| serde_json::from_slice::<serde_json::Value>(&v).ok())
-        .is_some_and(|v| v["dependencies"]["unreadable"] == true)
+        .map(|v| {
+            let dep_unreadable = v["dependencies"]["unreadable"] == true;
+            let has_deps =
+                serde_json::from_value::<westplay_mapdata::dependencies::Dependencies>(v["dependencies"].clone())
+                    .ok()
+                    .is_some_and(|d| {
+                        d.version == westplay_mapdata::dependencies::VERSION
+                            && d.stable
+                            && !d.unreadable
+                            && !d.queries.is_empty()
+                    });
+            ManifestFlags {
+                dependency_unreadable: dep_unreadable,
+                has_valid_dependencies: has_deps && map::left_out(folder).is_empty(),
+            }
+        })
+        .unwrap_or_default();
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(folder.to_path_buf(), (mtime, flags));
+    }
+    flags
+}
+
+fn dependency_unreadable(folder: &Path) -> bool {
+    manifest_flags(folder).dependency_unreadable
 }
 
 fn cache_has_dependencies(folder: &Path) -> bool {
-    std::fs::read(folder.join("map.json"))
-        .ok()
-        .and_then(|v| serde_json::from_slice::<serde_json::Value>(&v).ok())
-        .and_then(|v| {
-            serde_json::from_value::<westplay_mapdata::dependencies::Dependencies>(v["dependencies"].clone()).ok()
-        })
-        .is_some_and(|d| {
-            d.version == westplay_mapdata::dependencies::VERSION && d.stable && !d.unreadable && !d.queries.is_empty()
-        })
-        && map::left_out(folder).is_empty()
+    manifest_flags(folder).has_valid_dependencies
 }
 
 #[allow(clippy::too_many_arguments)]

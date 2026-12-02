@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { cabClock, IS_DEMO, isInHost } from '../../../shared/host'
 import { useMapData } from '../../maps/mapData'
 import { usePlaces } from '../../maps/places'
@@ -68,7 +69,30 @@ export function PhoneApp() {
   const places = usePlaces()
   const labels = useMapData()?.labels
 
-  const rawTelemetry = useLive((s) => s.telemetry)
+  const telKey = useLive(
+    useShallow((s) => {
+      const t = s.telemetry
+      if (!t) return null
+      return {
+        gameTime: t.gameTime,
+        mpOffset: t.multiplayerTimeOffset,
+        fuelRange: Math.round(t.fuelRange / 5) * 5,
+        airWarn: t.brakeAirPressureWarning,
+        maxWearPct: Math.round(
+          Math.max(
+            t.wearEngine ?? 0,
+            t.wearTransmission ?? 0,
+            t.wearCabin ?? 0,
+            t.wearChassis ?? 0,
+            t.wearWheels ?? 0,
+          ) * 100,
+        ),
+        cargoDmg: Math.round((t.cargoDamage ?? 0) * 100),
+        navMin: Math.ceil(Math.max(0, t.navigationTime) / 60),
+      }
+    }),
+  )
+  const rawTelemetry = useMemo(() => (telKey ? useLive.getState().telemetry : null), [telKey])
   const rawJob = useLive((s) => s.job)
   const rawTruck = useLive((s) => s.truck)
   const rawCompany = useLive((s) => s.company)
@@ -76,8 +100,6 @@ export function PhoneApp() {
   const headquarters = useLive((s) => s.headquarters)
   const clockShift = useLive((s) => s.clockShift)
   const mph = useLive((s) => s.mph)
-  const route = useLive((s) => s.route)
-  const routeNext = useLive((s) => s.routeNext)
 
   const storeLogbook = useSimulation((s) => s.logbook)
 
@@ -132,17 +154,20 @@ export function PhoneApp() {
     startCall(contact, currentGameTime ?? 0, { direction: 'outgoing' })
   }
 
-  const routeCtx: RouteContext = {
-    places,
-    labels,
-    rawTelemetry,
-    route,
-    routeNext,
-    job: rawJob,
-    mph,
-    isZh,
-    usingPreview,
-    strings: text,
+  const getRouteCtx = (): RouteContext => {
+    const liveNow = useLive.getState()
+    return {
+      places,
+      labels,
+      rawTelemetry: liveNow.telemetry,
+      route: liveNow.route,
+      routeNext: liveNow.routeNext,
+      job: liveNow.job,
+      mph,
+      isZh,
+      usingPreview,
+      strings: text,
+    }
   }
 
   const handleDialDigits = async () => {
@@ -156,7 +181,7 @@ export function PhoneApp() {
       return
     }
     if (res.kind === 'quickStop') {
-      const fb = await routeNearestStopWithFeedback(res.category, routeCtx)
+      const fb = await routeNearestStopWithFeedback(res.category, getRouteCtx())
       setKeypadFeedback(fb)
       if (fb.status === 'ok') setDigits('')
       return
@@ -164,7 +189,7 @@ export function PhoneApp() {
     if (res.kind === 'routeHq') {
       const hqId = headquarters ?? company?.garages.find((g) => g.isHq)?.cityId ?? null
       const fb = hqId
-        ? await routePlaceWithFeedback('garage', routeCtx, hqId)
+        ? await routePlaceWithFeedback('garage', getRouteCtx(), hqId)
         : ({ status: 'error', text: text.phone.feedback.navNoPlaces } satisfies PhoneFeedback)
       setKeypadFeedback(fb)
       if (fb.status === 'ok') setDigits('')
@@ -188,8 +213,8 @@ export function PhoneApp() {
           logbook={logbook}
           places={places}
           labels={labels}
-          route={route}
-          routeNext={routeNext}
+          route={useLive.getState().route}
+          routeNext={useLive.getState().routeNext}
           clockShift={clockShift}
           mph={mph}
           isZh={isZh}
@@ -280,7 +305,12 @@ export function PhoneApp() {
                 <h2 className="phone-group-title">{text.phone.sections.activeTrip}</h2>
                 <div className="phone-list-grid">
                   {tripContacts.map((contact) => (
-                    <ContactRow key={contact.id} contact={contact} onCall={dialContact} callLabel={text.phone.call.callNow} />
+                    <ContactRow
+                      key={contact.id}
+                      contact={contact}
+                      onCall={dialContact}
+                      callLabel={text.phone.call.callNow}
+                    />
                   ))}
                 </div>
               </section>
@@ -294,7 +324,12 @@ export function PhoneApp() {
               <h2 className="phone-group-title">{text.phone.sections.defaultServices}</h2>
               <div className="phone-list-grid">
                 {defaultContacts.map((contact) => (
-                  <ContactRow key={contact.id} contact={contact} onCall={dialContact} callLabel={text.phone.call.callNow} />
+                  <ContactRow
+                    key={contact.id}
+                    contact={contact}
+                    onCall={dialContact}
+                    callLabel={text.phone.call.callNow}
+                  />
                 ))}
               </div>
             </section>
@@ -325,7 +360,12 @@ export function PhoneApp() {
               ) : (
                 <div className="phone-list-grid">
                   {drivers.map((contact) => (
-                    <ContactRow key={contact.id} contact={contact} onCall={dialContact} callLabel={text.phone.call.callNow} />
+                    <ContactRow
+                      key={contact.id}
+                      contact={contact}
+                      onCall={dialContact}
+                      callLabel={text.phone.call.callNow}
+                    />
                   ))}
                 </div>
               )}

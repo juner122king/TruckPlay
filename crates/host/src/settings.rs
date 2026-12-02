@@ -7,8 +7,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -271,10 +271,7 @@ fn lenient_true<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::E
 
 fn lenient_accent<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(String::deserialize(value)
-        .ok()
-        .filter(|s| is_hex_color(s))
-        .unwrap_or_else(|| DEFAULT_CLUSTER_ACCENT.to_owned()))
+    Ok(String::deserialize(value).ok().filter(|s| is_hex_color(s)).unwrap_or_else(|| DEFAULT_CLUSTER_ACCENT.to_owned()))
 }
 
 fn lenient_designs<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<ClusterDesign>, D::Error> {
@@ -290,11 +287,7 @@ fn lenient_designs<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Clu
             out.push(design);
         }
     }
-    if out.is_empty() {
-        Ok(ClusterDesign::ALL.to_vec())
-    } else {
-        Ok(out)
-    }
+    if out.is_empty() { Ok(ClusterDesign::ALL.to_vec()) } else { Ok(out) }
 }
 
 /// One of the game's language codes, as its `config.cfg` writes them (`tr_tr`, `pt_br`): two letters, `_`, two.
@@ -787,21 +780,25 @@ impl SettingsFile {
 /// them). The generation tells the host something changed.
 #[derive(Default)]
 pub struct SharedSettings {
-    current: RwLock<Settings>,
+    current: RwLock<Arc<Settings>>,
     generation: AtomicU64,
 }
 
 impl SharedSettings {
     pub fn new(settings: Settings) -> Self {
-        Self { current: RwLock::new(settings), generation: AtomicU64::new(1) }
+        Self { current: RwLock::new(Arc::new(settings)), generation: AtomicU64::new(1) }
+    }
+
+    pub fn get_arc(&self) -> Arc<Settings> {
+        Arc::clone(&self.current.read().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn get(&self) -> Settings {
-        self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
+        (*self.get_arc()).clone()
     }
 
     pub fn set(&self, settings: Settings) {
-        *self.current.write().unwrap_or_else(|e| e.into_inner()) = settings;
+        *self.current.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(settings);
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
 

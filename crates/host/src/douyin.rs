@@ -3,6 +3,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::rc::Rc;
+
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 
 use crate::signin::{self, Progress, SignInWindow};
 use crate::speakers::{self, CabCache, Equalizer, Head, Speaker};
@@ -368,15 +371,29 @@ pub struct Douyin {
     view: OffscreenWebView,
     frame: PageSize,
     sign_in: RefCell<Option<SignInWindow>>,
-    pending: RefCell<Vec<Report>>,
+    pending: Rc<RefCell<Vec<Report>>>,
     outbox: RefCell<Outbox>,
     checked_initial_cookie: Cell<bool>,
+    cookie_signed_in: Rc<Cell<bool>>,
     told: RefCell<CabCache>,
 }
 
 impl Douyin {
+    #[allow(dead_code)]
     pub fn start(stage: &Stage, width: u32, height: u32, user_data: &Path) -> Result<Self, webview::Error> {
-        let view = OffscreenWebView::new(stage, width, height, user_data)?;
+        Self::from_view(stage, OffscreenWebView::new(stage, width, height, user_data)?)
+    }
+
+    pub fn start_in_environment(
+        stage: &Stage,
+        width: u32,
+        height: u32,
+        environment: ICoreWebView2Environment,
+    ) -> Result<Self, webview::Error> {
+        Self::from_view(stage, OffscreenWebView::in_environment(stage, width, height, environment)?)
+    }
+
+    fn from_view(stage: &Stage, view: OffscreenWebView) -> Result<Self, webview::Error> {
         view.log_as("douyin")?;
         view.show(false)?;
         stage.add(&view, false)?;
@@ -387,9 +404,10 @@ impl Douyin {
             view,
             frame,
             sign_in: RefCell::new(None),
-            pending: RefCell::new(Vec::new()),
+            pending: Rc::new(RefCell::new(Vec::new())),
             outbox: RefCell::new(Outbox::default()),
             checked_initial_cookie: Cell::new(false),
+            cookie_signed_in: Rc::new(Cell::new(false)),
             told: RefCell::default(),
         })
     }
@@ -430,6 +448,7 @@ impl Douyin {
             }
             Command::SignOut => {
                 let _ = self.view.delete_cookies();
+                self.cookie_signed_in.set(false);
                 self.told.borrow_mut().reset();
                 self.outbox.borrow_mut().reset_navigation(false);
                 let _ = self.view.navigate(HOME);
@@ -447,7 +466,7 @@ impl Douyin {
 
     fn pass(&self, command: &Command) -> windows::core::Result<()> {
         if let Some(json) = self.outbox.borrow_mut().send(command) {
-            self.view.post_json(&json)?;
+            self.view.post_raw(&json)?;
         }
         Ok(())
     }
@@ -475,10 +494,19 @@ impl Douyin {
 
         if !self.checked_initial_cookie.get() {
             self.checked_initial_cookie.set(true);
-            let signed_in = self.view.has_cookie(COOKIE_URL, &["sessionid", "sessionid_ss", "sid_tt"]);
-            if signed_in {
-                reports.push(Report::State(State { signed_in: true, playing: false, nickname: None, avatar: None }));
-            }
+            let pending = Rc::clone(&self.pending);
+            let cookie = Rc::clone(&self.cookie_signed_in);
+            self.view.check_cookie(COOKIE_URL, &["sessionid", "sessionid_ss", "sid_tt"], move |signed_in| {
+                cookie.set(signed_in);
+                if signed_in {
+                    pending.borrow_mut().push(Report::State(State {
+                        signed_in: true,
+                        playing: false,
+                        nickname: None,
+                        avatar: None,
+                    }));
+                }
+            });
         }
 
         let progress = self.sign_in.borrow().as_ref().map(SignInWindow::progress);
@@ -488,9 +516,22 @@ impl Douyin {
             self.told.borrow_mut().reset();
             self.outbox.borrow_mut().reset_navigation(false);
             let _ = self.view.navigate(HOME);
-            let signed_in =
-                p == Progress::SignedIn || self.view.has_cookie(COOKIE_URL, &["sessionid", "sessionid_ss", "sid_tt"]);
-            reports.push(Report::State(State { signed_in, playing: false, nickname: None, avatar: None }));
+            if p == Progress::SignedIn {
+                self.cookie_signed_in.set(true);
+                reports.push(Report::State(State { signed_in: true, playing: false, nickname: None, avatar: None }));
+            } else {
+                let pending = Rc::clone(&self.pending);
+                let cookie = Rc::clone(&self.cookie_signed_in);
+                self.view.check_cookie(COOKIE_URL, &["sessionid", "sessionid_ss", "sid_tt"], move |signed_in| {
+                    cookie.set(signed_in);
+                    pending.borrow_mut().push(Report::State(State {
+                        signed_in,
+                        playing: false,
+                        nickname: None,
+                        avatar: None,
+                    }));
+                });
+            }
         }
 
         for message in self.view.take_page_messages() {
@@ -502,7 +543,7 @@ impl Douyin {
                 if value.get("ready").and_then(serde_json::Value::as_bool) == Some(true) {
                     self.told.borrow_mut().reset();
                     for queued in self.outbox.borrow_mut().ready() {
-                        let _ = self.view.post_json(&queued);
+                        let _ = self.view.post_raw(&queued);
                     }
                     continue;
                 }
@@ -517,9 +558,9 @@ impl Douyin {
                         if let Some(state_val) = value.get("state") {
                             match serde_json::from_value::<State>(state_val.clone()) {
                                 Ok(mut s) => {
-                                    if !s.signed_in
-                                        && self.view.has_cookie(COOKIE_URL, &["sessionid", "sessionid_ss", "sid_tt"])
-                                    {
+                                    if s.signed_in {
+                                        self.cookie_signed_in.set(true);
+                                    } else if self.cookie_signed_in.get() {
                                         s.signed_in = true;
                                     }
                                     reports.push(Report::State(s));
@@ -568,7 +609,7 @@ impl Douyin {
         if let Some(message) =
             self.told.borrow_mut().message_if_changed(speakers, head, outside, distance, equalizer, spectrum)
         {
-            self.view.post_json(&message)?;
+            self.view.post_raw(&message)?;
         }
         Ok(())
     }

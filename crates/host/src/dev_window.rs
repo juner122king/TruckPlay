@@ -149,15 +149,7 @@ impl DevWindow {
                 let adj_x = (adj_max_x / 2 + options.offset.0).clamp(0, adj_max_x);
                 let adj_y = (adj_max_y / 2 + options.offset.1).clamp(0, adj_max_y);
                 let _ = unsafe {
-                    SetWindowPos(
-                        window,
-                        None,
-                        adj_x,
-                        adj_y,
-                        adjusted_w,
-                        adjusted_h,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    )
+                    SetWindowPos(window, None, adj_x, adj_y, adjusted_w, adjusted_h, SWP_NOZORDER | SWP_NOACTIVATE)
                 };
             }
         }

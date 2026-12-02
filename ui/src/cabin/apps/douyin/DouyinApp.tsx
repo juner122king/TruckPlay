@@ -1,4 +1,5 @@
 import { type CSSProperties, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { type DouyinVideo, isInHost } from '../../../shared/host'
 import { useKeyboard } from '../../keyboard/store'
 import { TextField } from '../../keyboard/TextField'
@@ -143,17 +144,16 @@ function TabIcon({ id, on }: { id: MainTab; on: boolean }) {
 function useStagePosition(): { time: number; duration: number } {
   const playback = useDouyin((s) => s.playback)
   const playing = useDouyin((s) => s.playing)
+  const fullscreen = useDouyin((s) => s.open)
   const [now, setNow] = useState(() => performance.now())
   const active = Boolean(playing || playback?.status === 'playing')
 
   useEffect(() => {
-    if (!active) return
-    let frame = requestAnimationFrame(function tick() {
-      setNow(performance.now())
-      frame = requestAnimationFrame(tick)
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [active])
+    if (!active || fullscreen) return
+    setNow(performance.now())
+    const timer = setInterval(() => setNow(performance.now()), 100)
+    return () => clearInterval(timer)
+  }, [active, fullscreen])
 
   return {
     time: positionOf(playback, active ? now : (playback?.at ?? now)),
@@ -165,7 +165,15 @@ export function DouyinApp() {
   const chinese = useLanguage().startsWith('zh')
   const t = (zh: string, en: string) => (chinese ? zh : en)
 
-  const state = useDouyin()
+  const { playbackId, playbackStatus, playbackArtwork, ...state } = useDouyin(
+    useShallow((s) => ({
+      ...s,
+      playback: null,
+      playbackId: s.playback?.id ?? null,
+      playbackStatus: s.playback?.status ?? null,
+      playbackArtwork: s.playback?.artwork ?? null,
+    })),
+  )
   const [query, setQuery] = useState(state.searchQuery)
   const [beforeSearchTab, setBeforeSearchTab] = useState<MainTab>('recommend')
   const [accountOpen, setAccountOpen] = useState(false)
@@ -281,8 +289,8 @@ export function DouyinApp() {
   // Left stage is anchored strictly to the actual playback context, decoupled from the browsed tab.
   const queueCurrent = state.queue ? (state.queue.items[state.queue.index] ?? state.queue.items[0] ?? null) : null
   const activeVideo = state.current ?? queueCurrent ?? recommendFeed.items[0] ?? null
-  const activeId = state.playback?.id || activeVideo?.id
-  const isPlayingNow = Boolean(state.playing || state.playback?.status === 'playing')
+  const activeId = playbackId || activeVideo?.id
+  const isPlayingNow = Boolean(state.playing || playbackStatus === 'playing')
 
   const displayedList: DouyinVideo[] = getDisplayedList(state)
   const canRefresh =
@@ -488,7 +496,7 @@ export function DouyinApp() {
                 app="douyin"
                 className="dy-video-hole"
                 crop={state.crop}
-                thumbnailSrc={state.playback?.artwork ?? activeVideo?.artwork ?? null}
+                thumbnailSrc={playbackArtwork ?? activeVideo?.artwork ?? null}
               />
             )}
 

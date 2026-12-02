@@ -144,6 +144,77 @@ export function QqmusicMiniPlayer({ aside }: { aside: boolean }) {
   )
 }
 
+function QqmusicNowProgress({ open }: { open: boolean }) {
+  const playback = useQqmusic((s) => s.playback)
+  const [scrubPos, setScrubPos] = useState<number | null>(null)
+  const scrubbingRef = useRef(false)
+  const now = usePlaybackClock(Boolean(open && playback && playback.status === 'playing' && scrubPos === null))
+  if (!playback) return null
+  const duration = playback.duration || 240
+  const displayPos = scrubPos ?? Math.min(duration, Math.max(0, positionOf(playback, Math.max(now, playback.at))))
+  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (displayPos / duration) * 100)) : 0
+  return (
+    <div className="qqm-now-progress">
+      <span className="qqm-now-time">{formatTime(displayPos)}</span>
+      <input
+        type="range"
+        className="qqm-range qqm-seek-range"
+        min={0}
+        max={duration}
+        step={0.5}
+        value={displayPos}
+        aria-label="播放进度"
+        aria-valuetext={`${formatTime(displayPos)} / ${formatTime(duration)}`}
+        tabIndex={open ? 0 : -1}
+        style={{ '--slider-progress': `${progressPercent}%` } as CSSProperties}
+        onPointerDown={() => {
+          scrubbingRef.current = true
+        }}
+        onChange={(e) => {
+          const next = Number(e.target.value)
+          if (scrubbingRef.current) {
+            setScrubPos(next)
+          } else {
+            seek(next)
+          }
+        }}
+        onPointerUp={(e) => {
+          if (!scrubbingRef.current) return
+          scrubbingRef.current = false
+          const target = Number(e.currentTarget.value)
+          setScrubPos(null)
+          seek(target)
+        }}
+        onPointerCancel={() => {
+          scrubbingRef.current = false
+          setScrubPos(null)
+        }}
+        onBlur={() => {
+          if (scrubbingRef.current) {
+            scrubbingRef.current = false
+            setScrubPos(null)
+          }
+        }}
+      />
+      <span className="qqm-now-time">{formatTime(duration)}</span>
+    </div>
+  )
+}
+
+function QqmusicLyricsPane({
+  open,
+  lyrics,
+}: {
+  open: boolean
+  lyrics: NonNullable<ReturnType<typeof useQqmusic.getState>['lyrics']>
+}) {
+  const playback = useQqmusic((s) => s.playback)
+  const now = usePlaybackClock(Boolean(open && playback && playback.status === 'playing'))
+  const duration = playback?.duration || 240
+  const pos = playback ? Math.min(duration, Math.max(0, positionOf(playback, Math.max(now, playback.at)))) : 0
+  return <LyricsLines className="qqm-lyrics" lyrics={lyrics} position={pos} onSeek={seek} />
+}
+
 /**
  * Fullscreen CarPlay Now Playing overlay for QQ Music with Vinyl / Synced Lyrics / Inline Queue stage.
  */
@@ -163,13 +234,10 @@ export function NowPlaying() {
   const albumArt = useCabin((s) => s.albumArt)
 
   const [stage, setStage] = useState<StageMode>('vinyl')
-  const [scrubPos, setScrubPos] = useState<number | null>(null)
-  const scrubbingRef = useRef(false)
   const beforeMuteRef = useRef(volume > 0 ? volume : 0.6)
 
   const cover = albumArt ? (playback?.artwork ?? null) : null
   const ink = useWordsOver(cover, useLook().appearance, NOW_PLAYING_BACKDROPS)
-  const now = usePlaybackClock(Boolean(open && playback && playback.status === 'playing' && scrubPos === null))
 
   const activeTrack = playback
     ? queue.find((t) =>
@@ -195,9 +263,6 @@ export function NowPlaying() {
 
   if (!playback) return null
 
-  const duration = playback.duration || 240
-  const displayPos = scrubPos ?? Math.min(duration, Math.max(0, positionOf(playback, Math.max(now, playback.at))))
-  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (displayPos / duration) * 100)) : 0
   const volumePercent = Math.round(Math.min(1, Math.max(0, volume)) * 100)
 
   const isVipTrack = activeTrack?.payPlay === 1
@@ -351,9 +416,9 @@ export function NowPlaying() {
                           <span className="qqm-now-queue-idx">
                             {isCurrent ? (
                               <span className="qqm-sound-bars" aria-hidden="true">
-                                <i className={`b1${playing ? ' anim' : ''}`} />
-                                <i className={`b2${playing ? ' anim' : ''}`} />
-                                <i className={`b3${playing ? ' anim' : ''}`} />
+                                <i className={`b1${open && playing ? ' anim' : ''}`} />
+                                <i className={`b2${open && playing ? ' anim' : ''}`} />
+                                <i className={`b3${open && playing ? ' anim' : ''}`} />
                               </span>
                             ) : (
                               idx + 1
@@ -389,11 +454,11 @@ export function NowPlaying() {
                 <p className="qqm-lyrics-none">暂无歌词</p>
               </div>
             ) : (
-              <LyricsLines className="qqm-lyrics" lyrics={lyrics} position={displayPos} onSeek={seek} />
+              <QqmusicLyricsPane open={open} lyrics={lyrics} />
             )
           ) : (
             <div className="qqm-vinyl-stage" aria-hidden="true">
-              <div className={`qqm-vinyl-assembly ${playing ? 'playing' : 'paused'}`}>
+              <div className={`qqm-vinyl-assembly ${open && playing ? 'playing' : 'paused'}`}>
                 <div className="qqm-vinyl-platter">
                   <div className="qqm-vinyl-disc">
                     <div className="qqm-vinyl-grooves" />
@@ -450,51 +515,8 @@ export function NowPlaying() {
             </div>
           )}
 
-          {/* Progress Range Slider */}
-          <div className="qqm-now-progress">
-            <span className="qqm-now-time">{formatTime(displayPos)}</span>
-            <input
-              type="range"
-              className="qqm-range qqm-seek-range"
-              min={0}
-              max={duration}
-              step={0.5}
-              value={displayPos}
-              aria-label="播放进度"
-              aria-valuetext={`${formatTime(displayPos)} / ${formatTime(duration)}`}
-              tabIndex={open ? 0 : -1}
-              style={{ '--slider-progress': `${progressPercent}%` } as CSSProperties}
-              onPointerDown={() => {
-                scrubbingRef.current = true
-              }}
-              onChange={(e) => {
-                const next = Number(e.target.value)
-                if (scrubbingRef.current) {
-                  setScrubPos(next)
-                } else {
-                  seek(next)
-                }
-              }}
-              onPointerUp={(e) => {
-                if (!scrubbingRef.current) return
-                scrubbingRef.current = false
-                const target = Number(e.currentTarget.value)
-                setScrubPos(null)
-                seek(target)
-              }}
-              onPointerCancel={() => {
-                scrubbingRef.current = false
-                setScrubPos(null)
-              }}
-              onBlur={() => {
-                if (scrubbingRef.current) {
-                  scrubbingRef.current = false
-                  setScrubPos(null)
-                }
-              }}
-            />
-            <span className="qqm-now-time">{formatTime(duration)}</span>
-          </div>
+          {/* Progress Range Slider (isolated clock) */}
+          <QqmusicNowProgress open={open} />
 
           {/* Extras: Play Mode, Like, Volume Slider */}
           <div className="qqm-now-extras">

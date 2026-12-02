@@ -3,6 +3,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::rc::Rc;
+
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
+use windows::core::HSTRING;
 
 use crate::signin::{self, Progress, SignInWindow};
 use crate::speakers::{self, CabCache, Equalizer, Head, Speaker};
@@ -267,22 +271,34 @@ pub struct Ximalaya {
     pending: RefCell<Vec<Report>>,
     ready: Cell<bool>,
     commands: RefCell<Vec<String>>,
+    hls_loaded: Rc<Cell<bool>>,
+    hls_loading: Rc<Cell<bool>>,
+    hls_needed: Cell<bool>,
+    hls_queue: Rc<RefCell<Vec<String>>>,
     told: RefCell<CabCache>,
 }
 
 impl Ximalaya {
+    #[allow(dead_code)]
     pub fn start(stage: &Stage, width: u32, height: u32, user_data: &Path) -> Result<Self, webview::Error> {
-        let view = OffscreenWebView::new(stage, width, height, user_data)?;
+        Self::from_view(stage, OffscreenWebView::new(stage, width, height, user_data)?)
+    }
+
+    pub fn start_in_environment(
+        stage: &Stage,
+        width: u32,
+        height: u32,
+        environment: ICoreWebView2Environment,
+    ) -> Result<Self, webview::Error> {
+        Self::from_view(stage, OffscreenWebView::in_environment(stage, width, height, environment)?)
+    }
+
+    fn from_view(stage: &Stage, view: OffscreenWebView) -> Result<Self, webview::Error> {
         view.log_as("ximalaya")?;
         view.show(false)?;
         stage.add(&view, false)?;
-        view.add_startup_script(concat!(
-            include_str!("cab_sound.js"),
-            "\n",
-            include_str!("ximalaya_hls.js"),
-            "\n",
-            include_str!("ximalaya.js")
-        ))?;
+        // Inject `ximalaya_hls.js` (~380 KB) on-demand only when playing a live radio stream.
+        view.add_startup_script(concat!(include_str!("cab_sound.js"), "\n", include_str!("ximalaya.js")))?;
         view.serve_blank_document(HOME)?;
         view.navigate(HOME)?;
         Ok(Self {
@@ -291,6 +307,10 @@ impl Ximalaya {
             pending: RefCell::new(Vec::new()),
             ready: Cell::new(false),
             commands: RefCell::new(Vec::new()),
+            hls_loaded: Rc::new(Cell::new(false)),
+            hls_loading: Rc::new(Cell::new(false)),
+            hls_needed: Cell::new(false),
+            hls_queue: Rc::new(RefCell::new(Vec::new())),
             told: RefCell::default(),
         })
     }
@@ -307,6 +327,38 @@ impl Ximalaya {
         let _ = stage.remove(&self.view);
     }
 
+    fn reset_hls(&self) {
+        self.hls_loaded.set(false);
+        self.hls_loading.set(false);
+        self.hls_needed.set(false);
+        self.hls_queue.borrow_mut().clear();
+    }
+
+    fn ensure_hls_loaded(&self) {
+        if self.hls_loaded.get() || self.hls_loading.get() {
+            return;
+        }
+        self.hls_loading.set(true);
+        let loaded = Rc::clone(&self.hls_loaded);
+        let loading = Rc::clone(&self.hls_loading);
+        let queue = Rc::clone(&self.hls_queue);
+        let webview = self.view.webview().clone();
+        if self
+            .view
+            .run_script(include_str!("ximalaya_hls.js"), move |_| {
+                loaded.set(true);
+                loading.set(false);
+                for command in queue.borrow_mut().drain(..) {
+                    // SAFETY: `webview` is a COM ref-counted `ICoreWebView2`; `HSTRING` lives through the call.
+                    let _ = unsafe { webview.PostWebMessageAsJson(&HSTRING::from(&command)) };
+                }
+            })
+            .is_err()
+        {
+            self.hls_loading.set(false);
+        }
+    }
+
     pub fn command(&self, command: &Command) {
         if matches!(command, Command::SignIn) {
             self.sign_in();
@@ -315,18 +367,28 @@ impl Ximalaya {
         if matches!(command, Command::SignOut) {
             let _ = self.view.delete_cookies();
             self.ready.set(false);
+            self.reset_hls();
             self.told.borrow_mut().reset();
             let _ = self.view.navigate(HOME);
             return;
         }
         if let Ok(json) = serde_json::to_string(command) {
+            let needs_hls = matches!(command, Command::Play { track: Some(t), .. } if t.radio);
+            if needs_hls && !self.hls_loaded.get() {
+                self.hls_needed.set(true);
+                self.hls_queue.borrow_mut().push(json);
+                if self.ready.get() {
+                    self.ensure_hls_loaded();
+                }
+                return;
+            }
             self.send_or_queue(json);
         }
     }
 
     fn send_or_queue(&self, json: String) {
         if self.ready.get() {
-            let _ = self.view.post_json(&json);
+            let _ = self.view.post_raw(&json);
         } else {
             self.commands.borrow_mut().push(json);
         }
@@ -359,6 +421,7 @@ impl Ximalaya {
             reports.push(Report::SignInWindow(false));
             if progress == Progress::SignedIn {
                 self.ready.set(false);
+                self.reset_hls();
                 self.told.borrow_mut().reset();
                 let _ = self.view.navigate(HOME);
             }
@@ -375,7 +438,10 @@ impl Ximalaya {
                     "ready" => {
                         self.ready.set(true);
                         for command in self.commands.borrow_mut().drain(..) {
-                            let _ = self.view.post_json(&command);
+                            let _ = self.view.post_raw(&command);
+                        }
+                        if self.hls_needed.get() && !self.hls_loaded.get() {
+                            self.ensure_hls_loaded();
                         }
                     }
                     "spectrum" => {

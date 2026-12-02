@@ -4535,6 +4535,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-updater",
  "tauri-utils",
+ "tokio",
  "westplay-host",
  "westplay-mapdata",
  "westplay-setup",

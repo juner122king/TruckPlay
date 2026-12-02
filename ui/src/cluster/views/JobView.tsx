@@ -21,8 +21,7 @@ export function JobView({ state }: Props) {
 
   const totalM = (job?.plannedDistanceKm ?? 0) * 1000
   const remM = t.navigationDistance
-  const progress =
-    totalM > 0 ? Math.max(0, Math.min(100, Math.round(((totalM - remM) / totalM) * 100))) : 0
+  const progress = totalM > 0 ? Math.max(0, Math.min(100, Math.round(((totalM - remM) / totalM) * 100))) : 0
   const dueMinutes = job?.active ? job.deliveryTime - t.gameTime : 0
   const late = dueMinutes < 0
   const cargoDamagePct = Math.round((t.cargoDamage ?? 0) * 100)
@@ -33,9 +32,7 @@ export function JobView({ state }: Props) {
       <header className="cl-page-head">
         <div className="cl-page-head-titles">
           <div className="cl-section-kicker">{zh ? '货运任务详情' : 'ACTIVE DELIVERY'}</div>
-          <div className="cl-section-title">
-            {job?.active ? job.cargo : zh ? '自由驾驶模式' : 'Free Roam'}
-          </div>
+          <div className="cl-section-title">{job?.active ? job.cargo : zh ? '自由驾驶模式' : 'Free Roam'}</div>
         </div>
         <div className="cl-compact-speed">
           <strong>{spd}</strong>
@@ -70,7 +67,10 @@ export function JobView({ state }: Props) {
               <div className="cl-job-progress-track">
                 <div
                   className="cl-job-progress-fill"
-                  style={{ width: `${progress}%`, background: settings.accentColor }}
+                  style={{
+                    transform: `scaleX(${(progress / 100).toFixed(4)})`,
+                    background: settings.accentColor,
+                  }}
                 />
                 <span
                   className="cl-job-progress-node"

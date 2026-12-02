@@ -279,6 +279,8 @@ pub struct Config {
     /// WestPlay's map builder (`westplay-maps.exe`), each map built in a process of its own; `None`: built in
     /// WestPlay's (a development build that hasn't built it).
     pub map_builder: Option<PathBuf>,
+    /// Whether the companion desktop window is currently visible/unminimized (used to reduce idle work when hidden to tray).
+    pub companion_visible: Arc<AtomicBool>,
 }
 
 struct Pipeline {
@@ -390,10 +392,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     // frame they're from, and when that was last sent.
     let mut nearby_sent: Option<u64> = None;
     let mut last_nearby_post = Instant::now();
+    let mut last_nearby_msg: Option<String> = None;
     let mut semaphores_sent: Option<u64> = None;
     let mut last_semaphores_post = Instant::now();
+    let mut last_semaphores_msg: Option<String> = None;
     let mut traffic_sent: Option<u64> = None;
     let mut last_traffic_post = Instant::now();
+    let mut last_traffic_msg: Option<String> = None;
+    let mut last_cluster_feed_mode: Option<(settings::ClusterDesign, settings::ClusterCenter)> = None;
     let mut cluster_media_message: Option<String> = None;
     let mut cluster_nav_message: Option<String> = None;
     let mut last_cluster_status_msg: Option<String> = None;
@@ -462,9 +468,15 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     // Whether the game runs as administrator (`is_elevated`), looked at once for each game (its pid).
     let (mut elevated_pid, mut game_elevated) = (0, false);
     // Whether the game runs under TruckersMP (its client's module loaded in it), as last told the page, and
-    // when that was last looked for (every few seconds while the game runs and it isn't found).
+    // when that was last looked for (off-STA probe every few seconds for up to 60 s per game PID).
     let mut truckersmp = false;
+    let mut truckersmp_pid = 0u32;
+    let mut truckersmp_since = Instant::now();
     let mut truckersmp_checked = Instant::now() - TRUCKERSMP_CHECK_EVERY;
+    let mut truckersmp_probe: Option<std::sync::mpsc::Receiver<(u32, bool)>> = None;
+    let mut shown_cache = ShownCache::default();
+    let mut running_cache = RunningCache::default();
+    let mut last_hidden_status_emit = Instant::now() - Duration::from_secs(10);
     // The game it runs in, as last told the page with it (its servers are that game's).
     let mut truckersmp_game: Option<westplay_setup::game::Kind> = None;
     // The page's changes to the game's route, waiting for the plugin's answer.
@@ -580,37 +592,46 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     // Keep controller presence and sign-in protection consistent at every synchronization point.
     // Expand here rather than retaining borrows of controllers that the loop creates and releases.
     macro_rules! sync_media_resources {
-        () => {
-            webview.media_sync(&[
-                (resources::App::Youtube, youtube.is_some(), youtube_window_open || youtube_confirming),
-                (resources::App::AppleMusic, apple_music.is_some(), apple_music_window_open || apple_music_confirming),
-                (resources::App::Bilibili, bilibili.is_some(), bilibili_window_open || bilibili_confirming),
-                (resources::App::Ximalaya, ximalaya.is_some(), ximalaya_window_open || ximalaya_confirming),
-                (resources::App::Douyin, douyin.is_some(), douyin_window_open || douyin_confirming),
-                (resources::App::Hongguo, hongguo.is_some(), hongguo_window_open || hongguo_confirming),
-                (resources::App::Netease, netease.is_some(), netease_window_open || netease_confirming),
-                (resources::App::Qqmusic, qqmusic.is_some(), qqmusic_window_open || qqmusic_confirming),
-                (resources::App::Player, music_player.is_some(), false),
-            ]);
+        ($now:expr) => {
+            webview.media_sync(
+                &[
+                    (resources::App::Youtube, youtube.is_some(), youtube_window_open || youtube_confirming),
+                    (
+                        resources::App::AppleMusic,
+                        apple_music.is_some(),
+                        apple_music_window_open || apple_music_confirming,
+                    ),
+                    (resources::App::Bilibili, bilibili.is_some(), bilibili_window_open || bilibili_confirming),
+                    (resources::App::Ximalaya, ximalaya.is_some(), ximalaya_window_open || ximalaya_confirming),
+                    (resources::App::Douyin, douyin.is_some(), douyin_window_open || douyin_confirming),
+                    (resources::App::Hongguo, hongguo.is_some(), hongguo_window_open || hongguo_confirming),
+                    (resources::App::Netease, netease.is_some(), netease_window_open || netease_confirming),
+                    (resources::App::Qqmusic, qqmusic.is_some(), qqmusic_window_open || qqmusic_confirming),
+                    (resources::App::Player, music_player.is_some(), false),
+                ],
+                $now,
+            );
         };
     }
     while !stop.load(Ordering::Relaxed) {
         pump_messages();
+        let now = Instant::now();
         host.heartbeat.fetch_add(1, Ordering::Release);
         // Set for this turn when the game has just closed: every web player closes, as its WebView failing
         // closes it (below), the page told so.
         let mut players_closing = false;
         // A captured frame that came before its turn goes out now that it's due.
         // The cursor drawn over it where the mouse is now, the page squeezed into the frame as it's laid out.
+        let cursor_look = cursor.look(now);
         if let Some(pipeline) = &pipeline {
             let placement = cursor::Placement {
                 left: page_place.left as f32,
                 top: page_place.top as f32,
                 squeeze: page_place.rows as f32 / page_place.height.max(1) as f32,
             };
-            pipeline.capture.flush(cursor.look(Instant::now()), placement);
+            pipeline.capture.flush(cursor_look, placement, now);
             if let Some(tap) = &tap {
-                pipeline.capture.mirror(tap);
+                pipeline.capture.mirror(tap, now);
             }
             // Dark over something light, light over something dark: as the frame shows what's under it, whatever
             // draws it (owner 2026-11-09: "it shouldn't care what lies under it, app or not").
@@ -618,19 +639,20 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 && cursor_light != Some(light)
             {
                 cursor_light = Some(light);
-                cursor.set_light(light, Instant::now());
+                cursor.set_light(light, now);
             }
         }
-        cluster_host.flush(&bridge);
+        cluster_host.flush(&bridge, now);
         let cluster_events = cluster_host.take_events();
         if cluster_events.ready {
+            let cur_settings = config.settings.get_arc();
             cluster_host.post_json(
                 &serde_json::json!({ "type": "clusterDev", "enabled": cluster_host.dev_window_wanted() }).to_string(),
             );
             cluster_host.post_json(&game_message(game_running));
             cluster_host.post_json(&truckersmp_message(truckersmp, truckersmp_game));
             cluster_host.post_json(&maps::map_message(map_shown.0.as_deref(), map_shown.1));
-            cluster_host.post_json(&settings_message(&config.settings.get(), effective_lite));
+            cluster_host.post_json(&settings_message(&cur_settings, effective_lite));
             if let Some(msg) = cluster_host.profile_message().map(str::to_owned) {
                 cluster_host.post_json(&msg);
             }
@@ -638,13 +660,13 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 cluster_host.post_json(msg);
             }
             if let Some(t) = &last_telemetry {
-                cluster_host.post_json(&serde_json::json!({ "type": "telemetry", "data": t }).to_string());
+                cluster_host.post_json(&typed_data_message("telemetry", t));
             }
             if let Some(truck) = &last_truck {
-                cluster_host.post_json(&serde_json::json!({ "type": "truck", "data": truck }).to_string());
+                cluster_host.post_json(&typed_data_message("truck", truck));
             }
             if let Some(job) = &last_job {
-                cluster_host.post_json(&serde_json::json!({ "type": "job", "data": job }).to_string());
+                cluster_host.post_json(&typed_data_message("job", job));
             }
             for msg in player_messages
                 .iter()
@@ -657,6 +679,20 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             {
                 cluster_host.post_json(msg);
             }
+            if cluster_needs_map_entities(&cur_settings.cluster) {
+                if let Some(msg) = &last_nearby_msg {
+                    cluster_host.post_json(msg);
+                }
+                if let Some(msg) = &last_semaphores_msg {
+                    cluster_host.post_json(msg);
+                }
+            }
+            if cluster_needs_traffic(&cur_settings.cluster)
+                && let Some(msg) = &last_traffic_msg
+            {
+                cluster_host.post_json(msg);
+            }
+            last_cluster_feed_mode = Some((cur_settings.cluster.active_design, cur_settings.cluster.center_content));
         }
         if cluster_events.cycle || cluster_events.cycle_prev {
             let mut settings = config.settings.get();
@@ -670,7 +706,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         let drawn = pipeline.as_ref().is_some_and(|pipeline| pipeline.capture.draws_cursor());
         if cursor_told != Some(drawn) {
             cursor_told = Some(drawn);
-            let _ = webview.post_json(&cursor_message(drawn));
+            let _ = webview.post_raw(&cursor_message(drawn));
         }
         // The page's process failed (a crash, or hung): load it again, and it gets the current state again
         // as it announces itself. The browser's: this WebView is gone, so start over (`BrowserGone`).
@@ -696,12 +732,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         // what shows there).
         host.screen_enabled.store(1, Ordering::Release);
         if let Some(open) = config.open_request.take() {
-            let _ = webview.post_json(&westplay_message(open));
+            let _ = webview.post_raw(&westplay_message(open));
         }
         // The companion's YouTube, Apple Music, Bilibili, Ximalaya, NetEase sign-ins or sign-outs.
+        let mut account_started = false;
         if let Some(action) = config.accounts.youtube.take()
-            && let Some(player) = start_youtube(&mut youtube, &stage, &config)
+            && let Some(player) = start_youtube(&mut youtube, &stage, &config, &webview)
         {
+            account_started = true;
             match action {
                 AccountAction::SignIn => drop(player.command(&youtube::Command::SignIn)),
                 AccountAction::SignOut => {
@@ -713,6 +751,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         if let Some(action) = config.accounts.apple_music.take()
             && let Some(player) = start_apple_music(&mut apple_music, &stage, &config)
         {
+            account_started = true;
             let _ = player.command(&match action {
                 AccountAction::SignIn => apple_music::Command::SignIn,
                 AccountAction::SignOut => apple_music::Command::SignOut,
@@ -720,8 +759,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             });
         }
         if let Some(action) = config.accounts.bilibili.take()
-            && let Some(player) = start_bilibili(&mut bilibili, &stage, &config)
+            && let Some(player) = start_bilibili(&mut bilibili, &stage, &config, &webview)
         {
+            account_started = true;
             let _ = player.command(&match action {
                 AccountAction::SignIn => bilibili::Command::SignIn,
                 AccountAction::SignOut => bilibili::Command::SignOut,
@@ -729,8 +769,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             });
         }
         if let Some(action) = config.accounts.ximalaya.take()
-            && let Some(player) = start_ximalaya(&mut ximalaya, &stage, &config)
+            && let Some(player) = start_ximalaya(&mut ximalaya, &stage, &config, &webview)
         {
+            account_started = true;
             player.command(&match action {
                 AccountAction::SignIn => ximalaya::Command::SignIn,
                 AccountAction::SignOut => ximalaya::Command::SignOut,
@@ -738,8 +779,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             });
         }
         if let Some(action) = config.accounts.douyin.take()
-            && let Some(player) = start_douyin(&mut douyin, &stage, &config)
+            && let Some(player) = start_douyin(&mut douyin, &stage, &config, &webview)
         {
+            account_started = true;
             let _ = player.command(&match action {
                 AccountAction::SignIn => douyin::Command::SignIn,
                 AccountAction::SignOut => douyin::Command::SignOut,
@@ -747,8 +789,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             });
         }
         if let Some(action) = config.accounts.hongguo.take()
-            && let Some(player) = start_hongguo(&mut hongguo, &stage, &config)
+            && let Some(player) = start_hongguo(&mut hongguo, &stage, &config, &webview)
         {
+            account_started = true;
             let _ = player.command(&match action {
                 AccountAction::SignIn => hongguo::Command::SignIn,
                 AccountAction::SignOut => hongguo::Command::SignOut,
@@ -756,8 +799,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             });
         }
         if let Some(action) = config.accounts.netease.take()
-            && let Some(player) = start_netease(&mut netease, &stage, &config)
+            && let Some(player) = start_netease(&mut netease, &stage, &config, &webview)
         {
+            account_started = true;
             player.command(&match action {
                 AccountAction::SignIn => netease::Command::SignIn,
                 AccountAction::SignOut => netease::Command::SignOut,
@@ -765,26 +809,31 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             });
         }
         if let Some(action) = config.accounts.qqmusic.take()
-            && let Some(player) = start_qqmusic(&mut qqmusic, &stage, &config)
+            && let Some(player) = start_qqmusic(&mut qqmusic, &stage, &config, &webview)
         {
+            account_started = true;
             player.command(&match action {
                 AccountAction::SignIn => qqmusic::Command::SignIn,
                 AccountAction::SignOut => qqmusic::Command::SignOut,
                 AccountAction::Check => qqmusic::Command::Start,
             });
         }
+        if account_started {
+            sync_media_resources!(now);
+        }
 
         // Checked often so the game is picked up right away when it starts or switches GPU.
-        if last_check.elapsed() >= Duration::from_millis(200) {
-            last_check = Instant::now();
+        if now.saturating_duration_since(last_check) >= Duration::from_millis(200) {
+            last_check = now;
+            let pid = bridge.bridge().plugin.pid.load(Ordering::Relaxed);
             // The game's window showing or not (minimised, on another desktop): the page pauses its music
             // meanwhile. Without a game, nothing is away.
-            let shown = is_shown(bridge.bridge().plugin.pid.load(Ordering::Relaxed));
+            let shown = shown_cache.is_shown(pid);
             if shown != game_shown {
                 game_shown = shown;
-                let _ = webview.post_json(&game_shown_message(shown));
+                let _ = webview.post_raw(&game_shown_message(shown));
             }
-            let running = is_running(bridge.bridge().plugin.pid.load(Ordering::Relaxed));
+            let running = running_cache.is_running(pid);
             if running != game_running {
                 game_running = running;
                 if !running {
@@ -792,10 +841,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     log!("the game closed: its web players are closed");
                 }
                 let msg = game_message(running);
-                let _ = webview.post_json(&msg);
+                let _ = webview.post_raw(&msg);
                 cluster_host.post_json(&msg);
             }
-            let pid = bridge.bridge().plugin.pid.load(Ordering::Relaxed);
             if pid != elevated_pid {
                 elevated_pid = pid;
                 game_elevated = is_elevated(pid);
@@ -803,14 +851,40 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     log!("the game runs as administrator: WestPlay can't read its route, guidance or weather");
                 }
             }
-            let under_truckersmp = if !running {
-                false
-            } else if truckersmp || truckersmp_checked.elapsed() < TRUCKERSMP_CHECK_EVERY {
-                truckersmp
-            } else {
-                truckersmp_checked = Instant::now();
-                has_module(pid, TRUCKERSMP_MODULES)
-            };
+            if pid != truckersmp_pid {
+                truckersmp_pid = pid;
+                truckersmp_since = now;
+                truckersmp_checked = now - TRUCKERSMP_CHECK_EVERY;
+                truckersmp_probe = None;
+            }
+            let mut under_truckersmp = if !running { false } else { truckersmp };
+            if let Some(rx) = &truckersmp_probe {
+                match rx.try_recv() {
+                    Ok((probed_pid, found)) => {
+                        truckersmp_probe = None;
+                        if running && probed_pid == pid && found {
+                            under_truckersmp = true;
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        truckersmp_probe = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            if running
+                && !under_truckersmp
+                && truckersmp_probe.is_none()
+                && now.saturating_duration_since(truckersmp_since) < TRUCKERSMP_PROBE_WINDOW
+                && now.saturating_duration_since(truckersmp_checked) >= TRUCKERSMP_CHECK_EVERY
+            {
+                truckersmp_checked = now;
+                let (tx, rx) = std::sync::mpsc::channel();
+                truckersmp_probe = Some(rx);
+                let _ = std::thread::Builder::new().name("westplay-tmp-probe".into()).spawn(move || {
+                    let _ = tx.send((pid, has_module(pid, TRUCKERSMP_MODULES)));
+                });
+            }
             let game_kind = westplay_setup::game::Kind::of_bridge(bridge.bridge().plugin.game.load(Ordering::Relaxed));
             if under_truckersmp != truckersmp || (truckersmp && game_kind != truckersmp_game) {
                 if under_truckersmp != truckersmp {
@@ -819,7 +893,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 truckersmp = under_truckersmp;
                 truckersmp_game = game_kind;
                 let msg = truckersmp_message(truckersmp, truckersmp_game);
-                let _ = webview.post_json(&msg);
+                let _ = webview.post_raw(&msg);
                 cluster_host.post_json(&msg);
             }
             let wanted = game_adapter(&bridge);
@@ -827,45 +901,61 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             // The cab on another GPU than it's drawn on (the game's, or the player's choice): WebView2 is
             // started again on it.
             let cab_wanted = graphics::choose(chosen_gpu.as_deref(), wanted, cab_gpu, &adapters);
-            if let (Some(now), Some(next)) = (cab_gpu, cab_wanted)
-                && !graphics::same(now, next)
+            if let (Some(now_gpu), Some(next)) = (cab_gpu, cab_wanted)
+                && !graphics::same(now_gpu, next)
             {
                 let name = graphics::name_of(next, &adapters).unwrap_or_default();
                 log!("the cab moves to {name}");
                 gpu_changed = true;
                 break;
             }
-            let needs_rebuild = match &pipeline {
-                None => true,
-                Some(p) => p.capture.broken() || wanted.is_some_and(|luid| !same_luid(luid, p.gpu.luid)),
-            };
-            if needs_rebuild {
-                host.frame_generation.store(0, Ordering::Release);
-                tap = None;
-                pipeline = None;
-                generation_counter = generation_counter.wrapping_add(1);
-                let generation = ((std::process::id() & 0x00ff_ffff) << 8) | (generation_counter & 0xff);
-                match build_pipeline(&config, &stage, &bridge, wanted, generation) {
-                    Ok(built) => {
-                        startup::mark(if wanted.is_some() {
-                            "host: capturing for the game's GPU"
-                        } else {
-                            "host: capturing (game not seen yet)"
-                        });
-                        host.frame_width.store(config.width, Ordering::Relaxed);
-                        host.frame_height.store(config.height, Ordering::Relaxed);
-                        host.frame_generation.store(generation, Ordering::Release);
-                        status.adapter = Some(built.gpu.adapter_name.clone());
-                        status.error = None;
-                        built.capture.set_light(screen_light);
-                        built.capture.set_max_fps(if effective_lite { capture::LITE_FPS } else { capture::MAX_FPS });
-                        pipeline = Some(built);
+            // Pause WGC capture completely when no game, desktop dev window, or LAN viewer is active.
+            let want_capture = game_running || _dev_window.is_some() || lan.as_ref().is_some_and(lan::Lan::has_viewers);
+            if !want_capture {
+                if pipeline.is_some() {
+                    host.frame_generation.store(0, Ordering::Release);
+                    tap = None;
+                    pipeline = None;
+                    log!("capture pipeline paused (idle: no game, dev window, or LAN)");
+                }
+            } else {
+                let needs_rebuild = match &pipeline {
+                    None => true,
+                    Some(p) => p.capture.broken() || wanted.is_some_and(|luid| !same_luid(luid, p.gpu.luid)),
+                };
+                if needs_rebuild {
+                    host.frame_generation.store(0, Ordering::Release);
+                    tap = None;
+                    pipeline = None;
+                    generation_counter = generation_counter.wrapping_add(1);
+                    let generation = ((std::process::id() & 0x00ff_ffff) << 8) | (generation_counter & 0xff);
+                    match build_pipeline(&config, &stage, &bridge, wanted, generation) {
+                        Ok(built) => {
+                            startup::mark(if wanted.is_some() {
+                                "host: capturing for the game's GPU"
+                            } else {
+                                "host: capturing (game not seen yet)"
+                            });
+                            host.frame_width.store(config.width, Ordering::Relaxed);
+                            host.frame_height.store(config.height, Ordering::Relaxed);
+                            host.frame_generation.store(generation, Ordering::Release);
+                            status.adapter = Some(built.gpu.adapter_name.clone());
+                            status.error = None;
+                            built.capture.set_light(screen_light);
+                            built.capture.set_max_fps(if effective_lite {
+                                capture::LITE_FPS
+                            } else {
+                                capture::MAX_FPS
+                            });
+                            pipeline = Some(built);
+                        }
+                        Err(e) => status.error = Some(format!("capture pipeline failed: {e}")),
                     }
-                    Err(e) => status.error = Some(format!("capture pipeline failed: {e}")),
                 }
             }
-            if last_stats.elapsed() >= Duration::from_secs(1) {
-                last_stats = Instant::now();
+            let cur_settings = config.settings.get_arc();
+            if now.saturating_duration_since(last_stats) >= Duration::from_secs(1) {
+                last_stats = now;
                 let plugin = &bridge.bridge().plugin;
                 let frames = pipeline.as_ref().map_or(0, |p| p.capture.frames.load(Ordering::Relaxed));
                 // WestPlay's screen drawn, or the cab's mark in a tablet truck (the tablet itself isn't said there,
@@ -879,7 +969,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 status.dropped_total = pipeline.as_ref().map_or(0, |p| p.capture.dropped.load(Ordering::Relaxed));
                 // A game that crashed leaves its pid and counters behind, frozen: alive is its heartbeat
                 // moving.
-                let alive = game_liveness.update(plugin.heartbeat.load(Ordering::Relaxed), Instant::now());
+                let alive = game_liveness.update(plugin.heartbeat.load(Ordering::Relaxed), now);
                 status.game_connected = plugin.pid.load(Ordering::Relaxed) != 0 && alive && bridge.matches();
                 // A plugin of another version (the game still running from before an update): not used.
                 if !bridge.matches() && plugin.pid.load(Ordering::Relaxed) != 0 {
@@ -904,14 +994,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     westplay_shared::cluster::CLUSTER_UNSUPPORTED => Some(false),
                     _ => None,
                 };
-                status.cluster_active_design = config.settings.get().cluster.active_design;
+                status.cluster_active_design = cur_settings.cluster.active_design;
                 status.cluster_vehicle = last_truck.as_ref().and_then(|t| {
                     let label = format!("{} {}", t.brand.as_str(), t.name.as_str()).trim().to_owned();
                     (!label.is_empty()).then_some(label)
                 });
                 let cstatus = cluster_status_message(&status);
                 if last_cluster_status_msg.as_deref() != Some(cstatus.as_str()) {
-                    let _ = webview.post_json(&cstatus);
+                    let _ = webview.post_raw(&cstatus);
                     last_cluster_status_msg = Some(cstatus);
                 }
                 status.truck_supported = match plugin.truck_supported.load(Ordering::Relaxed) {
@@ -948,13 +1038,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     profiles.push((performance::Profile::AppleMusic, apple_music.view().environment()));
                 }
                 let sample = Some(performance::Sample {
+                    game_connected: status.game_connected,
                     game_frames: plugin.heartbeat.load(Ordering::Relaxed),
                     in_view: status.screen_drawing,
                     sent: frames,
                     captured: pipeline.as_ref().map_or(0, |p| p.capture.arrived.load(Ordering::Relaxed)),
                     waited: status.dropped_total,
                 });
-                meter.second(Instant::now(), sample, &webview, &profiles);
+                meter.second(now, sample, &webview, &profiles);
                 if let Some(snap) = meter.take_latest_snapshot() {
                     if snap.game_fps > 1.0
                         && snap.game_fps < 40.0
@@ -965,7 +1056,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         low_fps_windows = 0;
                     }
                 }
-                let perf_mode = config.settings.get().graphics.performance;
+                let perf_mode = cur_settings.graphics.performance;
                 let desired_lite = match perf_mode {
                     settings::PerformanceMode::Lite => true,
                     settings::PerformanceMode::Quality => false,
@@ -982,18 +1073,25 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         pipeline.capture.set_max_fps(if effective_lite { capture::LITE_FPS } else { capture::MAX_FPS });
                     }
                     cluster_host.set_max_fps(effective_lite);
-                    let settings_msg = settings_message(&config.settings.get(), effective_lite);
-                    let _ = webview.post_json(&settings_msg);
+                    let settings_msg = settings_message(&cur_settings, effective_lite);
+                    let _ = webview.post_raw(&settings_msg);
                     cluster_host.post_json(&settings_msg);
                 }
-                (config.on_status)(&status);
+                let companion_visible = config.companion_visible.load(Ordering::Relaxed);
+                if companion_visible
+                    || status.game_connected
+                    || now.saturating_duration_since(last_hidden_status_emit) >= Duration::from_secs(5)
+                {
+                    last_hidden_status_emit = now;
+                    (config.on_status)(&status);
+                }
                 last_frames = frames;
             }
             // Manage the Digital Instrument Cluster lazy lifecycle (spawns only when enabled and on a full-LCD vehicle
             // or in dev cluster preview mode; hibernates cleanly otherwise).
-            let cluster_enabled = config.settings.get().cluster.enabled;
+            let cluster_enabled = cur_settings.cluster.enabled;
             host.cluster_enabled.store(u32::from(cluster_enabled), Ordering::Release);
-            cluster_host.ensure_layouts(status.game);
+            cluster_host.ensure_layouts(status.game, now);
             let cluster_supported_now = bridge.bridge().plugin.cluster_supported.load(Ordering::Acquire)
                 == westplay_shared::cluster::CLUSTER_SUPPORTED;
             let want_cluster =
@@ -1021,14 +1119,15 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             });
         }
         while let Ok(message) = customize_listed.try_recv() {
-            let _ = webview.post_json(&message);
+            let _ = webview.post_raw(&message);
             cluster_host.post_json(&message);
             customize_message = Some(message);
         }
 
         if applied_settings != Some(config.settings.generation()) {
             applied_settings = Some(config.settings.generation());
-            let enabled = config.settings.get().mobile_web_ui;
+            let current_settings = config.settings.get_arc();
+            let enabled = current_settings.mobile_web_ui;
             if mobile_enabled != enabled {
                 mobile_enabled = enabled;
                 status.mobile_web_ui = if enabled {
@@ -1048,7 +1147,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 (config.on_status)(&status);
             }
             // The player may have chosen another GPU: the list again too (an external GPU plugged in).
-            let graphics = config.settings.get().graphics;
+            let graphics = current_settings.graphics.clone();
             if graphics.gpu != chosen_gpu {
                 chosen_gpu = graphics.gpu;
                 adapters = graphics::adapters();
@@ -1063,7 +1162,6 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 pipeline.capture.set_max_fps(if effective_lite { capture::LITE_FPS } else { capture::MAX_FPS });
             }
             cluster_host.set_max_fps(effective_lite);
-            let current_settings = config.settings.get();
             host.cluster_enabled.store(u32::from(current_settings.cluster.enabled), Ordering::Release);
             let interaction = current_settings.interaction;
             pointer.set_sensitivity(interaction.sensitivity.get());
@@ -1075,8 +1173,25 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
             player_watch.set_ui_language(current_settings.language.as_ref().map(|code| code.as_str().to_owned()));
             let msg = settings_message(&current_settings, effective_lite);
-            let _ = webview.post_json(&msg);
+            let _ = webview.post_raw(&msg);
             cluster_host.post_json(&msg);
+            let feed_mode = (current_settings.cluster.active_design, current_settings.cluster.center_content);
+            if cluster_host.is_running() && last_cluster_feed_mode != Some(feed_mode) {
+                last_cluster_feed_mode = Some(feed_mode);
+                if cluster_needs_map_entities(&current_settings.cluster) {
+                    if let Some(m) = &last_nearby_msg {
+                        cluster_host.post_json(m);
+                    }
+                    if let Some(m) = &last_semaphores_msg {
+                        cluster_host.post_json(m);
+                    }
+                }
+                if cluster_needs_traffic(&current_settings.cluster)
+                    && let Some(m) = &last_traffic_msg
+                {
+                    cluster_host.post_json(m);
+                }
+            }
         }
         if let Some(server) = &lan {
             let error = if !server.running() {
@@ -1119,14 +1234,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             plugin.parking_frame.load(Ordering::Acquire),
             plugin.heartbeat.load(Ordering::Acquire),
         );
-        let mouse = pointer.update(&plugin.pointer, &webview, web, covered);
-        cursor.follow(mouse, Instant::now());
+        let mouse = pointer.update(&plugin.pointer, &webview, web, covered, now);
+        cursor.follow(mouse, now);
         // Use the same STA and WebView route as the in-game pointer, with a separate gesture state.
         if let Some(server) = &lan {
             let pointer = remote_pointer.get_or_insert_with(|| Pointer::new(page_place.width, page_place.height));
             let session = server.session();
             if session != remote_session || remote_place != page_place {
-                pointer.remote_touch(lan::Phase::Cancel, 0.0, 0.0, remote_place, &webview, web);
+                pointer.remote_touch(lan::Phase::Cancel, 0.0, 0.0, remote_place, &webview, web, now);
                 pointer.set_size(page_place.width, page_place.height);
                 remote_session = session;
                 remote_place = page_place;
@@ -1134,11 +1249,11 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             for _ in 0..lan::Lan::max_touch_batch() {
                 let Some(touch) = server.next_touch() else { break };
                 if touch.session == session && server.session() == session {
-                    pointer.remote_touch(touch.phase, touch.x, touch.y, remote_place, &webview, web);
+                    pointer.remote_touch(touch.phase, touch.x, touch.y, remote_place, &webview, web, now);
                 }
             }
         } else if let Some(mut pointer) = remote_pointer.take() {
-            pointer.remote_touch(lan::Phase::Cancel, 0.0, 0.0, remote_place, &webview, web);
+            pointer.remote_touch(lan::Phase::Cancel, 0.0, 0.0, remote_place, &webview, web, now);
         }
         // The player's keybinds pressed in the game: the page acts on each.
         let plugin = &bridge.bridge().plugin;
@@ -1149,7 +1264,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             // More at once than a player presses in a moment: another plugin's count (the game restarted).
             if new <= MOST_KEYBIND_PRESSES {
                 for _ in 0..new {
-                    let _ = webview.post_json(&keybind_message(keybind));
+                    let _ = webview.post_raw(&keybind_message(keybind));
                 }
             }
         }
@@ -1199,7 +1314,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     (route_message, route_paths_message, route_next_message) = (Some(message.clone()), None, None);
                 }
             }
-            let _ = webview.post_json(&message);
+            let _ = webview.post_raw(&message);
             cluster_host.post_json(&message);
             // The player's stops along it, after the route itself (the page finds them in it).
             if route_message.as_deref() == Some(message.as_str()) {
@@ -1212,14 +1327,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     route_on_job,
                     &[hidden, &held_vias].concat(),
                 );
-                let _ = webview.post_json(&stops);
+                let _ = webview.post_raw(&stops);
                 route_stops_message = Some(stops);
             }
         }
 
         while let Ok(weather) = weather_watch.updates.try_recv() {
             let message = weather_message_for(weather);
-            let _ = webview.post_json(&message);
+            let _ = webview.post_raw(&message);
             cluster_host.post_json(&message);
             weather_message = Some(message);
         }
@@ -1228,13 +1343,13 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             if map_shown != (update.folder.clone(), update.built) {
                 map_shown = (update.folder.clone(), update.built);
                 let map_msg = maps::map_message(map_shown.0.as_deref(), map_shown.1);
-                let _ = webview.post_json(&map_msg);
+                let _ = webview.post_raw(&map_msg);
                 cluster_host.post_json(&map_msg);
                 (status.map_folder, status.map_built) = map_shown.clone();
                 (config.on_status)(&status);
             }
             if status.map != update.status || status.profile_maps != update.profiles {
-                let _ = webview.post_json(&maps::preparation_message(&update.status, update.folder.is_some()));
+                let _ = webview.post_raw(&maps::preparation_message(&update.status, update.folder.is_some()));
                 status.map = update.status;
                 status.profile_maps = update.profiles;
                 (config.on_status)(&status);
@@ -1246,7 +1361,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             host.display_key_vk.store(player.display_key_vk, Ordering::Release);
             player_messages = player_messages_for(&player);
             for message in &player_messages {
-                let _ = webview.post_json(message);
+                let _ = webview.post_raw(message);
                 cluster_host.post_json(message);
             }
         }
@@ -1254,8 +1369,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             part_speakers = Some(found);
         }
         while let Ok(market) = player_watch.job_markets.try_recv() {
-            let msg = serde_json::json!({ "type": "jobMarket", "data": market }).to_string();
-            let _ = webview.post_json(&msg);
+            let msg = typed_data_message("jobMarket", &market);
+            let _ = webview.post_raw(&msg);
             job_market_message = Some(msg);
         }
         if let Some((folders, listing)) = music_watch.take() {
@@ -1265,15 +1380,18 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 }
                 music_folders = folders;
             }
-            let _ = webview.post_json(&listing);
+            let _ = webview.post_raw(&listing);
             music_listing = Some(listing);
         }
 
         for message in webview.take_page_messages() {
-            if !webview.media_command(&message) {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) else {
+                continue;
+            };
+            if !webview.media_command_value(&value, now) {
                 continue;
             }
-            match parse_page_message(&message) {
+            match serde_json::from_value::<PageMessage>(value).ok() {
                 // The page announces itself when it (re)loads; it missed everything sent before, so send the
                 // current state again (some of it is otherwise only sent when it changes).
                 Some(PageMessage::Ready) => {
@@ -1293,96 +1411,94 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         .chain(&route_stops_message)
                         .chain(&route_paths_message)
                         .chain(&route_next_message);
-                    let _ = webview.post_json(&game_shown_message(game_shown));
-                    let _ = webview.post_json(&game_message(game_running));
-                    let _ = webview.post_json(&truckersmp_message(truckersmp, truckersmp_game));
-                    let _ = webview.post_json(&maps::map_message(map_shown.0.as_deref(), map_shown.1));
-                    let _ = webview.post_json(&maps::preparation_message(&status.map, map_shown.0.is_some()));
+                    let _ = webview.post_raw(&game_shown_message(game_shown));
+                    let _ = webview.post_raw(&game_message(game_running));
+                    let _ = webview.post_raw(&truckersmp_message(truckersmp, truckersmp_game));
+                    let _ = webview.post_raw(&maps::map_message(map_shown.0.as_deref(), map_shown.1));
+                    let _ = webview.post_raw(&maps::preparation_message(&status.map, map_shown.0.is_some()));
                     if apple_music.is_some() {
                         let signing_in = apple_music_window_open || apple_music_confirming;
                         let message = apple_music::state_message(apple_music_state.as_ref(), signing_in);
-                        let _ = webview.post_json(&message);
+                        let _ = webview.post_media_json(&message, now);
                         if let Some(playback) = &apple_music_playback {
-                            let _ = webview.post_json(playback);
+                            let _ = webview.post_media_json(playback, now);
                         }
                     }
                     if bilibili.is_some() {
                         let signing_in = bilibili_window_open || bilibili_confirming;
                         let message = bilibili::state_message(bilibili_state.as_ref(), signing_in);
-                        let _ = webview.post_json(&message);
+                        let _ = webview.post_media_json(&message, now);
                         if let Some(playback) = &bilibili_playback {
-                            let _ = webview.post_json(playback);
+                            let _ = webview.post_media_json(playback, now);
                         }
                     }
                     if ximalaya.is_some() {
                         let signing_in = ximalaya_window_open || ximalaya_confirming;
                         let message = ximalaya::state_message(ximalaya_state.as_ref(), signing_in);
-                        let _ = webview.post_json(&message);
+                        let _ = webview.post_media_json(&message, now);
                         if let Some(playback) = &ximalaya_playback {
-                            let _ = webview.post_json(playback);
+                            let _ = webview.post_media_json(playback, now);
                         }
                     }
                     if douyin.is_some() {
                         let signing_in = douyin_window_open || douyin_confirming;
                         let message = douyin::state_message(douyin_state.as_ref(), signing_in);
-                        let _ = webview.post_json(&message);
+                        let _ = webview.post_media_json(&message, now);
                         if let Some(playback) = &douyin_playback {
-                            let _ = webview.post_json(playback);
+                            let _ = webview.post_media_json(playback, now);
                         }
                     }
                     if hongguo.is_some() {
                         let signing_in = hongguo_window_open || hongguo_confirming;
                         let message = hongguo::state_message(hongguo_state.as_ref(), signing_in);
-                        let _ = webview.post_json(&message);
+                        let _ = webview.post_media_json(&message, now);
                         if let Some(playback) = &hongguo_playback {
-                            let _ = webview.post_json(playback);
+                            let _ = webview.post_media_json(playback, now);
                         }
                     }
                     if netease.is_some() {
                         let signing_in = netease_window_open || netease_confirming;
                         let message = netease::state_message(netease_state.as_ref(), signing_in);
-                        let _ = webview.post_json(&message);
+                        let _ = webview.post_media_json(&message, now);
                         if let Some(playback) = &netease_playback {
-                            let _ = webview.post_json(playback);
+                            let _ = webview.post_media_json(playback, now);
                         }
                     }
                     if qqmusic.is_some() {
                         let signing_in = qqmusic_window_open || qqmusic_confirming;
                         let message = qqmusic::state_message(qqmusic_state.as_ref(), signing_in);
-                        let _ = webview.post_json(&message);
+                        let _ = webview.post_media_json(&message, now);
                         if let Some(playback) = &qqmusic_playback {
-                            let _ = webview.post_json(playback);
+                            let _ = webview.post_media_json(playback, now);
                         }
                     }
                     if let Some(listing) = &music_listing {
-                        let _ = webview.post_json(listing);
+                        let _ = webview.post_raw(listing);
                     }
                     if music_player.is_some()
                         && let Some(playback) = &music_player_playback
                     {
-                        let _ = webview.post_json(playback);
+                        let _ = webview.post_media_json(playback, now);
                     }
                     if safari.is_some() {
                         for message in safari_tabs.values() {
-                            let _ = webview.post_json(message);
+                            let _ = webview.post_raw(message);
                         }
                         let message = safari::Report::Playing(safari_playing).message();
-                        let _ = webview.post_json(&message);
+                        let _ = webview.post_raw(&message);
                     }
-                    let _ = webview.post_json(&settings_message(&config.settings.get(), effective_lite));
-                    let _ = webview.post_json(&cluster_status_message(&status));
+                    let _ = webview.post_raw(&settings_message(&config.settings.get_arc(), effective_lite));
+                    let _ = webview.post_raw(&cluster_status_message(&status));
                     if let Some(message) = &customize_message {
-                        let _ = webview.post_json(message);
+                        let _ = webview.post_raw(message);
                     }
-                    let youtube = youtube_message.iter().chain(&youtube_account_message);
-                    let all = player_messages
-                        .iter()
-                        .chain(&job_market_message)
-                        .chain(route)
-                        .chain(&weather_message)
-                        .chain(youtube);
-                    for message in all {
-                        let _ = webview.post_json(message);
+                    for message in
+                        player_messages.iter().chain(&job_market_message).chain(route).chain(&weather_message)
+                    {
+                        let _ = webview.post_raw(message);
+                    }
+                    for message in youtube_message.iter().chain(&youtube_account_message) {
+                        let _ = webview.post_media_json(message, now);
                     }
                 }
                 Some(PageMessage::Westplay { open }) => {
@@ -1423,7 +1539,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 // The page's own guess, only where the frame isn't read (the page drawing its own cursor).
                 Some(PageMessage::CursorLight { light }) => {
                     if !pipeline.as_ref().is_some_and(|pipeline| pipeline.capture.light_under().is_some()) {
-                        cursor.set_light(light, Instant::now());
+                        cursor.set_light(light, now);
                     }
                 }
                 Some(PageMessage::CursorArea { area }) => cursor.set_area(Some(area)),
@@ -1452,10 +1568,10 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             closing.close(&stage);
                         }
                         youtube_message = None;
-                        let _ = webview.post_json(&youtube::state_message(None));
+                        let _ = webview.post_media_json(&youtube::state_message(None), now);
                     } else if youtube.is_none() && matches!(command, youtube::Command::Hide) {
                         // Nothing to hide: YouTube isn't running (a page reloading says it anyway).
-                    } else if let Some(player) = start_youtube(&mut youtube, &stage, &config) {
+                    } else if let Some(player) = start_youtube(&mut youtube, &stage, &config, &webview) {
                         let _ = player.command(&command);
                     }
                 }
@@ -1474,14 +1590,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         )
                     {
                         // Nothing to pause, hide or stop.
-                    } else if let Some(player) = start_bilibili(&mut bilibili, &stage, &config) {
+                    } else if let Some(player) = start_bilibili(&mut bilibili, &stage, &config, &webview) {
                         let _ = player.command(&command);
                     }
                 }
                 Some(PageMessage::Ximalaya { command }) => {
                     if ximalaya.is_none() && matches!(command, ximalaya::Command::Pause { .. }) {
                         // Nothing to pause.
-                    } else if let Some(player) = start_ximalaya(&mut ximalaya, &stage, &config) {
+                    } else if let Some(player) = start_ximalaya(&mut ximalaya, &stage, &config, &webview) {
                         player.command(&command);
                     }
                 }
@@ -1493,7 +1609,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         )
                     {
                         // Nothing to pause, hide or crop.
-                    } else if let Some(player) = start_douyin(&mut douyin, &stage, &config) {
+                    } else if let Some(player) = start_douyin(&mut douyin, &stage, &config, &webview) {
                         let _ = player.command(&command);
                     }
                 }
@@ -1502,21 +1618,21 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         && matches!(command, hongguo::Command::Pause | hongguo::Command::Hide | hongguo::Command::Stop)
                     {
                         // Nothing to pause, hide or stop.
-                    } else if let Some(player) = start_hongguo(&mut hongguo, &stage, &config) {
+                    } else if let Some(player) = start_hongguo(&mut hongguo, &stage, &config, &webview) {
                         let _ = player.command(&command);
                     }
                 }
                 Some(PageMessage::Netease { command }) => {
                     if netease.is_none() && matches!(command, netease::Command::Pause) {
                         // Nothing to pause.
-                    } else if let Some(player) = start_netease(&mut netease, &stage, &config) {
+                    } else if let Some(player) = start_netease(&mut netease, &stage, &config, &webview) {
                         player.command(&command);
                     }
                 }
                 Some(PageMessage::Qqmusic { command }) => {
                     if qqmusic.is_none() && matches!(command, qqmusic::Command::Pause) {
                         // Nothing to pause.
-                    } else if let Some(player) = start_qqmusic(&mut qqmusic, &stage, &config) {
+                    } else if let Some(player) = start_qqmusic(&mut qqmusic, &stage, &config, &webview) {
                         player.command(&command);
                     }
                 }
@@ -1528,7 +1644,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         )
                     {
                         // Nothing to pause, hide or stop: Player's player isn't running.
-                    } else if let Some(player) = start_music_player(&mut music_player, &stage, &config, &music_folders)
+                    } else if let Some(player) =
+                        start_music_player(&mut music_player, &stage, &config, &webview, &music_folders)
                     {
                         let _ = player.command(&command);
                     }
@@ -1560,9 +1677,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             planner.ask(id, &maps_dir, folder, (t.x as f32, t.z as f32, t.heading), to, also)
                         }
                         _ => {
-                            let _ = webview.post_json(
-                                &serde_json::json!({ "type": "routes", "id": id, "routes": [] }).to_string(),
-                            );
+                            let _ = webview
+                                .post_raw(&serde_json::json!({ "type": "routes", "id": id, "routes": [] }).to_string());
                         }
                     }
                 }
@@ -1586,14 +1702,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 }
                             }
                             if valid {
-                                route_changes.ask(
-                                    block,
-                                    id,
-                                    westplay_shared::RouteAction::SetStops,
-                                    0,
-                                    &vias,
-                                    Instant::now(),
-                                )
+                                route_changes.ask(block, id, westplay_shared::RouteAction::SetStops, 0, &vias, now)
                             } else {
                                 Some(
                                     serde_json::json!({ "type": "routeAnswer", "id": id, "answer": "noSuchNode" })
@@ -1606,10 +1715,10 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             held_vias.clear();
                         }
                         let node = node.as_deref().and_then(|node| u64::from_str_radix(node, 16).ok()).unwrap_or(0);
-                        route_changes.ask(block, id, action.into(), node, &[], Instant::now())
+                        route_changes.ask(block, id, action.into(), node, &[], now)
                     };
                     if let Some(reply) = reply {
-                        let _ = webview.post_json(&reply);
+                        let _ = webview.post_raw(&reply);
                     }
                 }
                 Some(PageMessage::Detours { id, nodes }) => {
@@ -1636,7 +1745,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         _ => false,
                     };
                     if !queued {
-                        let _ = webview.post_json(
+                        let _ = webview.post_raw(
                             &serde_json::json!({ "type": "routePreview", "id": id, "line": [], "length": 0.0, "seconds": 0.0 })
                                 .to_string(),
                         );
@@ -1660,7 +1769,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 westplay_shared::RouteAction::Follow,
                                 end,
                                 &[],
-                                Instant::now(),
+                                now,
                             );
                             let handover = handover::Handover::new(picked, roads, &positions);
                             // The last hand-over's waypoints go as this one sets the game's (without them).
@@ -1668,21 +1777,16 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             following = Some(Following { id, handover, positions, answered: None });
                         }
                         _ => {
-                            let _ = webview.post_json(&followed_message(id, false, "unexpected"));
+                            let _ = webview.post_raw(&followed_message(id, false, "unexpected"));
                         }
                     }
                 }
                 Some(PageMessage::GameAction { id, action, auto_confirm }) => {
                     let block = &bridge.bridge().game_action;
-                    if let Some(overtaken) = game_actions.ask(
-                        block,
-                        id,
-                        action.into(),
-                        auto_confirm.unwrap_or(false),
-                        &player_keybinds,
-                        Instant::now(),
-                    ) {
-                        let _ = webview.post_json(&overtaken);
+                    if let Some(overtaken) =
+                        game_actions.ask(block, id, action.into(), auto_confirm.unwrap_or(false), &player_keybinds, now)
+                    {
+                        let _ = webview.post_raw(&overtaken);
                     }
                 }
                 Some(PageMessage::RefreshJobMarket { id, trigger_quick_save }) => {
@@ -1695,16 +1799,16 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             westplay_shared::GameAction::QuickSave,
                             false,
                             &player_keybinds,
-                            Instant::now(),
+                            now,
                         ) {
-                            let _ = webview.post_json(&overtaken);
+                            let _ = webview.post_raw(&overtaken);
                         }
                         player_watch.request_refresh(Duration::from_secs(6));
                     } else {
                         player_watch.request_refresh(Duration::from_secs(1));
                         let answer =
                             if want_quick_save { GameActionAnswer::KeyUnbound } else { GameActionAnswer::Done };
-                        let _ = webview.post_json(&game_action::immediate_answer_message(id, answer));
+                        let _ = webview.post_raw(&game_action::immediate_answer_message(id, answer));
                     }
                 }
                 Some(PageMessage::ClusterSettings { settings: cluster_cfg }) => {
@@ -1725,45 +1829,45 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     (config.on_settings)(&settings);
                 }
                 Some(PageMessage::ClusterMedia { data }) => {
-                    let msg = serde_json::json!({ "type": "clusterMedia", "data": data }).to_string();
+                    let msg = typed_data_message("clusterMedia", &data);
                     cluster_host.post_json(&msg);
                     cluster_media_message = Some(msg);
                 }
                 Some(PageMessage::ClusterNav { data }) => {
-                    let msg = serde_json::json!({ "type": "clusterNav", "data": data }).to_string();
+                    let msg = typed_data_message("clusterNav", &data);
                     cluster_host.post_json(&msg);
                     cluster_nav_message = Some(msg);
                 }
                 None => {}
             }
-            sync_media_resources!();
+            sync_media_resources!(now);
         }
-        if let Some(answer) = game_actions.answer(&bridge.bridge().game_action, Instant::now()) {
-            let _ = webview.post_json(&answer);
+        if let Some(answer) = game_actions.answer(&bridge.bridge().game_action, now) {
+            let _ = webview.post_raw(&answer);
         }
         if let Some(routes) = planner.answer() {
-            let _ = webview.post_json(&routes);
+            let _ = webview.post_raw(&routes);
             if let Some(last) = &planner.last {
                 route_watch.offer(last.id, &last.routes, &last.positions);
             }
         }
         if let Some(detours) = planner.detours() {
-            let _ = webview.post_json(&detours);
+            let _ = webview.post_raw(&detours);
         }
         if let Some(preview) = planner.preview() {
-            let _ = webview.post_json(&preview);
+            let _ = webview.post_raw(&preview);
         }
-        if let Some(answer) = route_changes.answer(&bridge.bridge().route, Instant::now()) {
+        if let Some(answer) = route_changes.answer(&bridge.bridge().route, now) {
             let reply: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
             let id = reply["id"].as_u64().unwrap_or(0) as u32;
             if id & FOLLOWING == 0 {
-                let _ = webview.post_json(&answer);
+                let _ = webview.post_raw(&answer);
             } else if let Some(follow) = following.as_mut().filter(|follow| follow.id == id & !FOLLOWING) {
                 // Handing a route over: once the game has it, its new route is compared (below).
                 match reply["answer"].as_str() {
-                    Some("done") => follow.answered = Some((Instant::now(), route_number)),
+                    Some("done") => follow.answered = Some((now, route_number)),
                     other => {
-                        let _ = webview.post_json(&followed_message(follow.id, false, other.unwrap_or("noAnswer")));
+                        let _ = webview.post_raw(&followed_message(follow.id, false, other.unwrap_or("noAnswer")));
                         following = None;
                     }
                 }
@@ -1784,7 +1888,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 match step {
                     handover::Step::Follows => {
                         log!("route handed over: the game follows it ({} waypoints)", follow.handover.handed().len());
-                        let _ = webview.post_json(&followed_message(follow.id, true, "done"));
+                        let _ = webview.post_raw(&followed_message(follow.id, true, "done"));
                         // Its waypoints stay in the game's route: never the player's stops.
                         held_vias = follow.handover.handed().to_vec();
                         let stops = stops_message(
@@ -1795,7 +1899,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             route_on_job,
                             &held_vias,
                         );
-                        let _ = webview.post_json(&stops);
+                        let _ = webview.post_raw(&stops);
                         route_stops_message = Some(stops);
                         following = None;
                     }
@@ -1811,10 +1915,10 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 westplay_shared::RouteAction::Follow,
                                 end,
                                 &[],
-                                Instant::now(),
+                                now,
                             );
                         }
-                        let _ = webview.post_json(&followed_message(follow.id, false, "ownWay"));
+                        let _ = webview.post_raw(&followed_message(follow.id, false, "ownWay"));
                         following = None;
                     }
                     step => {
@@ -1854,20 +1958,18 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             westplay_shared::RouteAction::Follow,
                             end,
                             vias,
-                            Instant::now(),
+                            now,
                         );
                         follow.answered = None;
                     }
                 }
-            } else if since.elapsed() >= Duration::from_secs(6) {
+            } else if now.saturating_duration_since(since) >= Duration::from_secs(6) {
                 // The game took it, but its route can't be read in a game run as administrator: said so.
                 let answer = if game_elevated { "elevated" } else { "noAnswer" };
-                let _ = webview.post_json(&followed_message(follow.id, false, answer));
+                let _ = webview.post_raw(&followed_message(follow.id, false, answer));
                 following = None;
             }
         }
-
-        sync_media_resources!();
 
         // How YouTube's player plays, for the page; its WebView failing closes it (the page opens it again).
         if let Some(player) = &youtube {
@@ -2565,19 +2667,19 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         let typing_block = &bridge.bridge().typing;
         let typed: Vec<u32> = std::iter::from_fn(|| typing_block.keys.pop()).collect();
         if let Some(message) = typing::typed_message(&typed, typing::clipboard_text) {
-            let _ = webview.post_json(&message);
+            let _ = webview.post_raw(&message);
         }
         let state = westplay_shared::TypingState::from_code(typing_block.state.load(Ordering::Acquire));
         if typing_state != Some(state) {
             typing_state = Some(state);
-            let _ = webview.post_json(&typing::state_message(state));
+            let _ = webview.post_raw(&typing::state_message(state));
         }
 
         // Recheck actual playback and login state before making an idle page non-resident.
-        if last_resource_check.elapsed() >= Duration::from_secs(1) {
-            last_resource_check = Instant::now();
-            sync_media_resources!();
-            for app in webview.media_due(last_resource_check) {
+        if now.saturating_duration_since(last_resource_check) >= Duration::from_secs(1) {
+            last_resource_check = now;
+            sync_media_resources!(now);
+            for app in webview.media_due(now) {
                 log!("[resources] {} idle for 30 s: releasing its page", app.name());
                 match app {
                     resources::App::Youtube => {
@@ -2654,7 +2756,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         let _ = music_player_log.heard(None);
                     }
                 }
-                webview.media_sync(&[(app, false, false)]);
+                webview.media_sync(&[(app, false, false)], now);
             }
         }
 
@@ -2684,19 +2786,22 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 if gone {
                     log!("the game's menu has gone, the game about to run again");
                 }
-                let _ = webview.post_json(&serde_json::json!({ "type": "menuGone", "gone": gone }).to_string());
+                let _ = webview.post_raw(&serde_json::json!({ "type": "menuGone", "gone": gone }).to_string());
             }
             // Camera cuts apply immediately; continuous head/speaker updates run at the 20 Hz telemetry cadence
             // instead of every 1 ms host loop iteration.
-            if outside_changed || menu_changed || last_cab_update.elapsed() >= Duration::from_millis(50) {
-                last_cab_update = Instant::now();
+            if outside_changed
+                || menu_changed
+                || now.saturating_duration_since(last_cab_update) >= Duration::from_millis(50)
+            {
+                last_cab_update = now;
                 let distance = camera::Camera::distance(telemetry, outside).unwrap_or(0.0) as f32;
                 let turn = game_settings.camera().steering_turn(telemetry.steering);
                 let head = speakers::Head::of(telemetry).turned(turn);
                 // The truck's speakers: a coach's driver's or its passengers' as the companion's setting chooses; its
                 // parts' for a truck whose speakers come with them (none until they're found), else its own.
                 let truck_speakers = match (&coach_sets, &part_speakers) {
-                    (Some((driver, passengers)), _) => Some(match config.settings.get().sound.coach {
+                    (Some((driver, passengers)), _) => Some(match config.settings.get_arc().sound.coach {
                         settings::CoachSpeakers::Driver => driver.as_slice(),
                         settings::CoachSpeakers::Passengers => passengers.as_slice(),
                     }),
@@ -2737,47 +2842,60 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
 
+        let cur_settings = config.settings.get_arc();
+        let cluster_map_entities = cluster_host.is_running() && cluster_needs_map_entities(&cur_settings.cluster);
+        let cluster_traffic = cluster_host.is_running() && cluster_needs_traffic(&cur_settings.cluster);
+
         // TruckersMP's players around the player, as the plugin last wrote them: to the page as they change (each
         // game frame's), at most 30 times a second; none when the game isn't under TruckersMP.
-        if last_nearby_post.elapsed() >= NEARBY_POST_EVERY {
-            last_nearby_post = Instant::now();
+        if now.saturating_duration_since(last_nearby_post) >= NEARBY_POST_EVERY {
+            last_nearby_post = now;
             let nearby = if truckersmp { bridge.bridge().plugin.nearby.read() } else { None };
             let frame = nearby.as_ref().map(|nearby| nearby.frame).filter(|&frame| frame != 0);
             if frame != nearby_sent {
                 nearby_sent = frame;
                 let msg = nearby_message(nearby.as_ref().filter(|_| frame.is_some()));
-                let _ = webview.post_json(&msg);
-                cluster_host.post_json(&msg);
+                let _ = webview.post_raw(&msg);
+                if cluster_map_entities {
+                    cluster_host.post_json(&msg);
+                }
+                last_nearby_msg = Some(msg);
             }
         }
 
         // Traffic light semaphores around the player: to the page as they change (each
         // game frame's), at most 20 times a second; none when the game isn't running.
-        if last_semaphores_post.elapsed() >= SEMAPHORES_POST_EVERY {
-            last_semaphores_post = Instant::now();
+        if now.saturating_duration_since(last_semaphores_post) >= SEMAPHORES_POST_EVERY {
+            last_semaphores_post = now;
             let semaphores = if game_running { bridge.bridge().plugin.semaphores.read() } else { None };
             let frame = semaphores.as_ref().map(|s| s.frame).filter(|&frame| frame != 0);
             if frame != semaphores_sent {
                 semaphores_sent = frame;
                 let msg = semaphores_message(semaphores.as_ref().filter(|_| frame.is_some()));
-                let _ = webview.post_json(&msg);
-                cluster_host.post_json(&msg);
+                let _ = webview.post_raw(&msg);
+                if cluster_map_entities {
+                    cluster_host.post_json(&msg);
+                }
+                last_semaphores_msg = Some(msg);
             }
         }
 
         // Single-player AI vehicles around the player (for the cluster's 3D Driver Assist), up to 30 Hz.
-        if cluster_host.is_running() && last_traffic_post.elapsed() >= NEARBY_POST_EVERY {
-            last_traffic_post = Instant::now();
+        // Only polled and forwarded while the active cluster view is `Assist`.
+        if cluster_traffic && now.saturating_duration_since(last_traffic_post) >= NEARBY_POST_EVERY {
+            last_traffic_post = now;
             let traffic = if game_running { bridge.bridge().plugin.traffic.read() } else { None };
             let frame = traffic.as_ref().map(|t| t.frame).filter(|&f| f != 0);
             if frame != traffic_sent {
                 traffic_sent = frame;
-                cluster_host.post_json(&traffic_message(traffic.as_ref().filter(|_| frame.is_some())));
+                let msg = traffic_message(traffic.as_ref().filter(|_| frame.is_some()));
+                cluster_host.post_json(&msg);
+                last_traffic_msg = Some(msg);
             }
         }
 
-        if last_telemetry_post.elapsed() >= Duration::from_millis(50) {
-            last_telemetry_post = Instant::now();
+        if now.saturating_duration_since(last_telemetry_post) >= Duration::from_millis(50) {
+            last_telemetry_post = now;
             let plugin = &bridge.bridge().plugin;
             // A write the game never finished (it crashed in the middle) reads as nothing: nothing to send. A
             // game that closed leaves its last telemetry behind: not sent (a page reloading would power on).
@@ -2786,11 +2904,11 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 && last_telemetry != Some(telemetry)
             {
                 last_telemetry = Some(telemetry);
-                let msg = serde_json::json!({ "type": "telemetry", "data": telemetry }).to_string();
-                let _ = webview.post_json(&msg);
+                let msg = typed_data_message("telemetry", &telemetry);
+                let _ = webview.post_raw(&msg);
                 cluster_host.post_json(&msg);
                 cluster_host.set_night_dimming(
-                    config.settings.get().cluster.night_dimming,
+                    cur_settings.cluster.night_dimming,
                     telemetry.dashboard_backlight,
                     telemetry.low_beam,
                 );
@@ -2824,16 +2942,16 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     log!("speakers: {id} ({plate}): no coach body on {} axles", truck.axles);
                 }
                 player_watch.truck(truck);
-                let msg = serde_json::json!({ "type": "truck", "data": truck }).to_string();
-                let _ = webview.post_json(&msg);
+                let msg = typed_data_message("truck", &truck);
+                let _ = webview.post_raw(&msg);
                 cluster_host.post_json(&msg);
             }
             if let Some(job) = plugin.job.read()
                 && last_job != Some(job)
             {
                 last_job = Some(job);
-                let msg = serde_json::json!({ "type": "job", "data": job }).to_string();
-                let _ = webview.post_json(&msg);
+                let msg = typed_data_message("job", &job);
+                let _ = webview.post_raw(&msg);
                 cluster_host.post_json(&msg);
             }
             if game_running {
@@ -2841,8 +2959,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     if matches!(event.kind, GAMEPLAY_EVENT_JOB_DELIVERED | GAMEPLAY_EVENT_JOB_CANCELLED) {
                         player_watch.request_refresh(Duration::from_secs(5));
                     }
-                    let msg = serde_json::json!({ "type": "gameplayEvent", "data": event }).to_string();
-                    let _ = webview.post_json(&msg);
+                    let msg = typed_data_message("gameplayEvent", &event);
+                    let _ = webview.post_raw(&msg);
                     cluster_host.post_json(&msg);
                 }
             }
@@ -2856,13 +2974,41 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 // The page in the shape the game shows it in on this screen (none drawn yet: as it was), before
                 // the page hears of the screen and lays itself out for it.
                 place_page(layout, last_truck.as_ref(), &mut page_place, &stage, &webview, &mut pointer);
-                let _ = webview.post_json(&screen_message(layout));
+                let _ = webview.post_raw(&screen_message(layout));
             }
         }
 
-        let idle_sleep =
-            if !game_running && !status.screen_drawing { Duration::from_millis(10) } else { Duration::from_millis(1) };
-        std::thread::sleep(idle_sleep);
+        // Event-driven STA wait: wakes immediately on any Win32/WebView2 COM message while sleeping cleanly
+        // until the earliest pending capture/telemetry/check deadline.
+        let lan_active = lan.as_ref().is_some_and(lan::Lan::has_viewers);
+        let wait_ms = if !game_running && !status.screen_drawing && _dev_window.is_none() && !lan_active {
+            let any_media = youtube.is_some()
+                || apple_music.is_some()
+                || bilibili.is_some()
+                || ximalaya.is_some()
+                || douyin.is_some()
+                || hongguo.is_some()
+                || netease.is_some()
+                || qqmusic.is_some()
+                || music_player.is_some()
+                || safari.is_some();
+            if any_media { 20 } else { 50 }
+        } else {
+            let mut deadline = now + Duration::from_millis(16);
+            if let Some(p) = &pipeline
+                && let Some(due) = p.capture.next_deadline(cursor_look)
+            {
+                deadline = deadline.min(due);
+            }
+            if let Some(due) = cluster_host.next_deadline() {
+                deadline = deadline.min(due);
+            }
+            deadline = deadline.min(last_telemetry_post + Duration::from_millis(50));
+            deadline = deadline.min(last_check + Duration::from_millis(200));
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            (remaining.as_millis() as u32).clamp(1, 16)
+        };
+        wait_for_messages(wait_ms);
     }
 
     cluster_host.hibernate(&bridge);
@@ -3059,11 +3205,57 @@ pub fn in_front(window: isize) -> bool {
     unsafe { GetForegroundWindow() }.0 as isize == window
 }
 
-/// Whether the process `game` (its pid; 0: no game) has a window showing: shown, not minimised, not cloaked
-/// (on another virtual desktop). In front or not: Lossless Scaling's window is in front of a game it scales,
-/// and a window over the game leaves it showing (owner 2026-10-28). Without a game, it counts as showing
-/// (nothing to be away from).
-fn is_shown(game: u32) -> bool {
+/// Cached top-level window handle for the running game PID so `is_shown` avoids `EnumWindows` every 200 ms.
+#[derive(Default)]
+struct ShownCache {
+    pid: u32,
+    hwnd: Option<windows::Win32::Foundation::HWND>,
+}
+
+impl ShownCache {
+    fn is_shown(&mut self, game: u32) -> bool {
+        use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible};
+        if game == 0 {
+            self.pid = 0;
+            self.hwnd = None;
+            return true;
+        }
+        if self.pid != game {
+            self.pid = game;
+            self.hwnd = None;
+        }
+        if let Some(window) = self.hwnd {
+            // SAFETY: querying basic Win32 window state on a cached HWND; `IsWindow` validates liveness first.
+            unsafe {
+                if IsWindow(Some(window)).as_bool() {
+                    let mut owner = 0;
+                    GetWindowThreadProcessId(window, Some(&mut owner));
+                    if owner == game {
+                        if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() {
+                            return false;
+                        }
+                        let mut cloaked = 0u32;
+                        let read = DwmGetWindowAttribute(
+                            window,
+                            DWMWA_CLOAKED,
+                            (&raw mut cloaked).cast(),
+                            size_of::<u32>() as u32,
+                        );
+                        return read.is_err() || cloaked == 0;
+                    }
+                }
+            }
+            self.hwnd = None;
+        }
+        let found = find_shown_window(game);
+        self.hwnd = found;
+        found.is_some()
+    }
+}
+
+/// Finds a visible, non-minimized, non-cloaked top-level window owned by `game`.
+fn find_shown_window(game: u32) -> Option<windows::Win32::Foundation::HWND> {
     use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible};
@@ -3071,7 +3263,7 @@ fn is_shown(game: u32) -> bool {
 
     struct Looking {
         game: u32,
-        shown: bool,
+        found: Option<HWND>,
     }
     unsafe extern "system" fn each(window: HWND, looking: LPARAM) -> BOOL {
         // SAFETY: `looking` is the `Looking` below, alive through `EnumWindows`; the window is only asked about.
@@ -3084,20 +3276,30 @@ fn is_shown(game: u32) -> bool {
             }
             let mut cloaked = 0u32;
             let read = DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of::<u32>() as u32);
-            looking.shown = read.is_err() || cloaked == 0;
-            // Found one showing: done.
-            BOOL(i32::from(!looking.shown))
+            if read.is_err() || cloaked == 0 {
+                looking.found = Some(window);
+                return BOOL(0);
+            }
+            BOOL(1)
         }
     }
 
     if game == 0 {
-        return true;
+        return None;
     }
-    let mut looking = Looking { game, shown: false };
-    // SAFETY: `each` only reads the windows and writes `looking`, which outlives the call. Stopping early makes
-    // it return an error: what was found stands.
+    let mut looking = Looking { game, found: None };
+    // SAFETY: `each` only reads the windows and writes `looking`, which outlives the call.
     let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut looking as isize)) };
-    looking.shown
+    looking.found
+}
+
+/// Whether the process `game` (its pid; 0: no game) has a window showing: shown, not minimised, not cloaked
+/// (on another virtual desktop). In front or not: Lossless Scaling's window is in front of a game it scales,
+/// and a window over the game leaves it showing (owner 2026-10-28). Without a game, it counts as showing
+/// (nothing to be away from).
+#[cfg(test)]
+fn is_shown(game: u32) -> bool {
+    if game == 0 { true } else { find_shown_window(game).is_some() }
 }
 
 /// Whether the process `game` (its pid) runs as administrator (elevated), as Task Manager's "Elevated" says: then
@@ -3135,8 +3337,61 @@ fn is_elevated(game: u32) -> bool {
     }
 }
 
+/// Caches an open `PROCESS_SYNCHRONIZE` handle for the current game PID to avoid `OpenProcess` + `CloseHandle`
+/// every 200 ms on the STA thread.
+#[derive(Default)]
+struct RunningCache {
+    pid: u32,
+    handle: Option<windows::Win32::Foundation::HANDLE>,
+}
+
+impl RunningCache {
+    fn clear(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            // SAFETY: handle was opened by `RunningCache` and is closed once here.
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(handle);
+            }
+        }
+        self.pid = 0;
+    }
+
+    fn is_running(&mut self, game: u32) -> bool {
+        use windows::Win32::Foundation::WAIT_TIMEOUT;
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        if game == 0 {
+            self.clear();
+            return false;
+        }
+        if self.pid != game {
+            self.clear();
+            // SAFETY: opening a read-only synchronization handle for the process ID.
+            if let Ok(handle) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, game) } {
+                self.pid = game;
+                self.handle = Some(handle);
+            } else {
+                return false;
+            }
+        }
+        let Some(handle) = self.handle else { return false };
+        // SAFETY: `handle` is owned by `self` and remains valid until closed in `clear`/`Drop`.
+        let running = unsafe { WaitForSingleObject(handle, 0) == WAIT_TIMEOUT };
+        if !running {
+            self.clear();
+        }
+        running
+    }
+}
+
+impl Drop for RunningCache {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 /// Whether the process `game` (its pid; 0: no game) is running: the plugin clears its pid as the game closes,
 /// and a game that crashed leaves it behind, its process gone.
+#[cfg(test)]
 fn is_running(game: u32) -> bool {
     use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
@@ -3156,6 +3411,8 @@ fn is_running(game: u32) -> bool {
 const TRUCKERSMP_MODULES: &[&str] = &["core_ets2mp.dll", "core_atsmp.dll"];
 /// How often a running game is looked at for TruckersMP until it's found.
 const TRUCKERSMP_CHECK_EVERY: Duration = Duration::from_secs(5);
+/// Stop probing for TruckersMP modules once a game process has been running this long without loading them.
+const TRUCKERSMP_PROBE_WINDOW: Duration = Duration::from_secs(60);
 
 /// Whether the process `pid` has one of the modules `names` loaded (names compared ignoring case). Only the
 /// game's list of modules is looked at, nothing in them.
@@ -3190,55 +3447,121 @@ const NEARBY_POST_EVERY: Duration = Duration::from_millis(33);
 /// How often the traffic light semaphores around the player may go to the page.
 const SEMAPHORES_POST_EVERY: Duration = Duration::from_millis(50);
 
+/// Zero-AST JSON serializer for high-frequency `{"type":"...","data":...}` envelopes.
+#[derive(serde::Serialize)]
+struct TypedData<'a, T: serde::Serialize + ?Sized> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    data: &'a T,
+}
+
+fn typed_data_message<T: serde::Serialize + ?Sized>(kind: &'static str, data: &T) -> String {
+    serde_json::to_string(&TypedData { kind, data }).unwrap_or_default()
+}
+
+fn cluster_needs_traffic(cfg: &settings::ClusterSettings) -> bool {
+    cfg.active_design == settings::ClusterDesign::Assist
+}
+
+fn cluster_needs_map_entities(cfg: &settings::ClusterSettings) -> bool {
+    matches!(
+        cfg.active_design,
+        settings::ClusterDesign::Assist | settings::ClusterDesign::Map | settings::ClusterDesign::MapDials
+    ) || (cfg.active_design == settings::ClusterDesign::Dials && cfg.center_content == settings::ClusterCenter::Map)
+}
+
+#[derive(serde::Serialize)]
+struct SemaphoreEntry {
+    countdown: f32,
+    duration: f32,
+    heading: f32,
+    kind: u8,
+    state: u8,
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[derive(serde::Serialize)]
+struct SemaphoresPayload<'a> {
+    data: &'a [SemaphoreEntry],
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
 /// `{"type":"semaphores","data":[{"x":…, "y":…, "z":…, "heading":…, "state":…, "kind":…, "countdown":…, "duration":…}, …]}`
 fn semaphores_message(semaphores: Option<&westplay_shared::SemaphoresBlock>) -> String {
     match semaphores {
-        None => serde_json::json!({ "type": "semaphores", "data": [] }).to_string(),
+        None => r#"{"data":[],"type":"semaphores"}"#.to_owned(),
         Some(block) => {
-            let data = block
+            let entries: Vec<SemaphoreEntry> = block
                 .semaphores()
                 .iter()
-                .map(|s| {
-                    serde_json::json!({
-                        "x": s.x,
-                        "y": s.y,
-                        "z": s.z,
-                        "heading": s.heading,
-                        "state": s.state,
-                        "kind": s.kind,
-                        "countdown": s.countdown,
-                        "duration": s.duration,
-                    })
+                .map(|s| SemaphoreEntry {
+                    countdown: s.countdown,
+                    duration: s.duration,
+                    heading: s.heading,
+                    kind: s.kind,
+                    state: s.state,
+                    x: s.x,
+                    y: s.y,
+                    z: s.z,
                 })
-                .collect::<Vec<_>>();
-            serde_json::json!({ "type": "semaphores", "data": data }).to_string()
+                .collect();
+            serde_json::to_string(&SemaphoresPayload { data: &entries, kind: "semaphores" }).unwrap_or_default()
         }
     }
+}
+
+#[derive(serde::Serialize)]
+struct TrafficPayload<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    vehicles: &'a [westplay_shared::cluster::TrafficVehicle],
 }
 
 /// `{"type":"traffic","vehicles":[…]}`: single-player AI vehicles around the player for 3D Driver Assist.
 fn traffic_message(traffic: Option<&westplay_shared::cluster::TrafficBlock>) -> String {
     match traffic {
-        None => serde_json::json!({ "type": "traffic", "vehicles": [] }).to_string(),
-        Some(block) => serde_json::json!({
-            "type": "traffic",
-            "vehicles": block.vehicles(),
-        })
-        .to_string(),
+        None => r#"{"type":"traffic","vehicles":[]}"#.to_owned(),
+        Some(block) => {
+            serde_json::to_string(&TrafficPayload { kind: "traffic", vehicles: block.vehicles() }).unwrap_or_default()
+        }
     }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClusterStatusPayload<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    drawing: bool,
+    fps: u64,
+    supported: Option<bool>,
+    active_design: settings::ClusterDesign,
+    vehicle: Option<&'a str>,
 }
 
 /// `{"type":"clusterStatus", ...}`: live cluster diagnostics sent to the in-cabin Cluster app.
 fn cluster_status_message(status: &Status) -> String {
-    serde_json::json!({
-        "type": "clusterStatus",
-        "drawing": status.cluster_drawing,
-        "fps": status.cluster_fps,
-        "supported": status.cluster_supported,
-        "activeDesign": status.cluster_active_design,
-        "vehicle": status.cluster_vehicle,
+    serde_json::to_string(&ClusterStatusPayload {
+        kind: "clusterStatus",
+        drawing: status.cluster_drawing,
+        fps: status.cluster_fps,
+        supported: status.cluster_supported,
+        active_design: status.cluster_active_design,
+        vehicle: status.cluster_vehicle.as_deref(),
     })
-    .to_string()
+    .unwrap_or_default()
+}
+
+#[derive(serde::Serialize)]
+struct NearbyPayload<'a> {
+    local: Option<i32>,
+    players: &'a [(i32, f64, f64, f32)],
+    server: Option<u64>,
+    #[serde(rename = "type")]
+    kind: &'static str,
 }
 
 /// `{"type":"nearby","server":…,"local":…,"players":[[id, x, z, heading], …]}`: TruckersMP's players around
@@ -3246,18 +3569,18 @@ fn cluster_status_message(status: &Status) -> String {
 /// TruckersMP, or its SDK not answering).
 fn nearby_message(nearby: Option<&westplay_shared::Nearby>) -> String {
     match nearby {
-        None => serde_json::json!({ "type": "nearby", "server": null, "local": null, "players": [] }).to_string(),
-        Some(nearby) => serde_json::json!({
-            "type": "nearby",
-            "server": nearby.server,
-            "local": nearby.local,
-            "players": nearby
-                .players()
-                .iter()
-                .map(|player| serde_json::json!([player.id, player.x, player.z, player.heading]))
-                .collect::<Vec<_>>(),
-        })
-        .to_string(),
+        None => r#"{"local":null,"players":[],"server":null,"type":"nearby"}"#.to_owned(),
+        Some(nearby) => {
+            let players: Vec<(i32, f64, f64, f32)> =
+                nearby.players().iter().map(|p| (p.id, p.x, p.z, p.heading)).collect();
+            serde_json::to_string(&NearbyPayload {
+                local: Some(nearby.local),
+                players: &players,
+                server: Some(nearby.server),
+                kind: "nearby",
+            })
+            .unwrap_or_default()
+        }
     }
 }
 
@@ -3383,16 +3706,15 @@ fn youtube_heard(state: &youtube::State) -> play_log::Heard<'_> {
     play_log::Heard { doing, track: state.video.as_deref(), position: state.time }
 }
 
-/// YouTube, started as it's first needed (on the profile the cabin page's WebView uses), or `None` if it
-/// couldn't start.
+/// YouTube, started as it's first needed (reusing the cabin WebView2 environment), or `None` if it couldn't start.
 fn start_youtube<'a>(
     youtube: &'a mut Option<youtube::YouTube>,
     stage: &Stage,
     config: &Config,
+    cab: &OffscreenWebView,
 ) -> Option<&'a youtube::YouTube> {
     if youtube.is_none() {
-        let user_data = config.data_dir.join("webview2");
-        match youtube::YouTube::start(stage, config.width, config.height, &user_data) {
+        match youtube::YouTube::start_in_environment(stage, config.width, config.height, cab.environment().clone()) {
             Ok(started) => {
                 log!("[youtube] opened");
                 *youtube = Some(started)
@@ -3423,17 +3745,23 @@ fn start_apple_music<'a>(
     apple_music.as_ref()
 }
 
-/// Player's own player, started as the page first plays (on the cabin page's profile, as YouTube Music's), the
+/// Player's own player, started as the page first plays (reusing the cabin WebView2 environment), the
 /// songs and videos of `folders` streamed to it; or `None` if it couldn't start.
 fn start_music_player<'a>(
     music_player: &'a mut Option<music_folder::Player>,
     stage: &Stage,
     config: &Config,
+    cab: &OffscreenWebView,
     folders: &music_folder::Folders,
 ) -> Option<&'a music_folder::Player> {
     if music_player.is_none() {
-        let user_data = config.data_dir.join("webview2");
-        match music_folder::Player::start(stage, config.width, config.height, &user_data, folders) {
+        match music_folder::Player::start_in_environment(
+            stage,
+            config.width,
+            config.height,
+            cab.environment().clone(),
+            folders,
+        ) {
             Ok(started) => {
                 log!("[player] opened");
                 *music_player = Some(started)
@@ -3471,10 +3799,10 @@ fn start_bilibili<'a>(
     bilibili: &'a mut Option<bilibili::Bilibili>,
     stage: &Stage,
     config: &Config,
+    cab: &OffscreenWebView,
 ) -> Option<&'a bilibili::Bilibili> {
     if bilibili.is_none() {
-        let user_data = config.data_dir.join("webview2");
-        match bilibili::Bilibili::start(stage, config.width, config.height, &user_data) {
+        match bilibili::Bilibili::start_in_environment(stage, config.width, config.height, cab.environment().clone()) {
             Ok(started) => {
                 log!("[bilibili] opened");
                 *bilibili = Some(started)
@@ -3489,10 +3817,10 @@ fn start_ximalaya<'a>(
     ximalaya: &'a mut Option<ximalaya::Ximalaya>,
     stage: &Stage,
     config: &Config,
+    cab: &OffscreenWebView,
 ) -> Option<&'a ximalaya::Ximalaya> {
     if ximalaya.is_none() {
-        let user_data = config.data_dir.join("webview2");
-        match ximalaya::Ximalaya::start(stage, config.width, config.height, &user_data) {
+        match ximalaya::Ximalaya::start_in_environment(stage, config.width, config.height, cab.environment().clone()) {
             Ok(started) => {
                 log!("[ximalaya] opened");
                 *ximalaya = Some(started)
@@ -3507,10 +3835,10 @@ fn start_douyin<'a>(
     douyin: &'a mut Option<douyin::Douyin>,
     stage: &Stage,
     config: &Config,
+    cab: &OffscreenWebView,
 ) -> Option<&'a douyin::Douyin> {
     if douyin.is_none() {
-        let user_data = config.data_dir.join("webview2");
-        match douyin::Douyin::start(stage, config.width, config.height, &user_data) {
+        match douyin::Douyin::start_in_environment(stage, config.width, config.height, cab.environment().clone()) {
             Ok(started) => {
                 log!("[douyin] opened");
                 *douyin = Some(started)
@@ -3525,10 +3853,10 @@ fn start_hongguo<'a>(
     hongguo: &'a mut Option<hongguo::Hongguo>,
     stage: &Stage,
     config: &Config,
+    cab: &OffscreenWebView,
 ) -> Option<&'a hongguo::Hongguo> {
     if hongguo.is_none() {
-        let user_data = config.data_dir.join("webview2");
-        match hongguo::Hongguo::start(stage, config.width, config.height, &user_data) {
+        match hongguo::Hongguo::start_in_environment(stage, config.width, config.height, cab.environment().clone()) {
             Ok(started) => {
                 log!("[hongguo] opened");
                 *hongguo = Some(started)
@@ -3543,10 +3871,10 @@ fn start_netease<'a>(
     netease: &'a mut Option<netease::Netease>,
     stage: &Stage,
     config: &Config,
+    cab: &OffscreenWebView,
 ) -> Option<&'a netease::Netease> {
     if netease.is_none() {
-        let user_data = config.data_dir.join("webview2");
-        match netease::Netease::start(stage, config.width, config.height, &user_data) {
+        match netease::Netease::start_in_environment(stage, config.width, config.height, cab.environment().clone()) {
             Ok(started) => {
                 log!("[netease] opened");
                 *netease = Some(started)
@@ -3561,10 +3889,10 @@ fn start_qqmusic<'a>(
     qqmusic: &'a mut Option<qqmusic::Qqmusic>,
     stage: &Stage,
     config: &Config,
+    cab: &OffscreenWebView,
 ) -> Option<&'a qqmusic::Qqmusic> {
     if qqmusic.is_none() {
-        let user_data = config.data_dir.join("webview2");
-        match qqmusic::Qqmusic::start(stage, config.width, config.height, &user_data) {
+        match qqmusic::Qqmusic::start_in_environment(stage, config.width, config.height, cab.environment().clone()) {
             Ok(started) => {
                 log!("[qqmusic] opened");
                 *qqmusic = Some(started)
@@ -3958,6 +4286,7 @@ fn westplay_message(open: bool) -> String {
     serde_json::json!({ "type": "westplay", "open": open }).to_string()
 }
 
+#[cfg(test)]
 fn parse_page_message(message: &str) -> Option<PageMessage> {
     serde_json::from_str(message).ok()
 }
@@ -4068,6 +4397,15 @@ fn pump_messages() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+/// Sleeps up to `timeout_ms` while waking immediately on any Win32/WebView2 STA message.
+fn wait_for_messages(timeout_ms: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::{MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT};
+    // SAFETY: waits only on this thread's message queue with no handle array.
+    unsafe {
+        let _ = MsgWaitForMultipleObjectsEx(None, timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
 }
 

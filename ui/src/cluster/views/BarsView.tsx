@@ -50,7 +50,7 @@ export function BarsView({ state }: Props) {
             <div
               className="cl-linear-fill"
               style={{
-                width: `${spdPct}%`,
+                transform: `scaleX(${(spdPct / 100).toFixed(4)})`,
                 background: `linear-gradient(90deg, color-mix(in oklab, ${settings.accentColor} 35%, transparent), ${settings.accentColor})`,
               }}
             />
@@ -116,7 +116,9 @@ export function BarsView({ state }: Props) {
       {/* Right frameless linear RPM / EV Power instrument */}
       <div className="cl-bar-wing">
         <div className="cl-bar-wing-head">
-          <span className="cl-bar-kicker">{profile.electric ? (zh ? '电驱输出' : 'POWER') : zh ? '发动机转速' : 'RPM'}</span>
+          <span className="cl-bar-kicker">
+            {profile.electric ? (zh ? '电驱输出' : 'POWER') : zh ? '发动机转速' : 'RPM'}
+          </span>
           <div className="cl-bar-readout">
             <strong>{profile.electric ? Math.round((t.effectiveThrottle ?? 0) * 420) : Math.round(t.engineRpm)}</strong>
             <span>{profile.electric ? 'kW' : 'RPM'}</span>
@@ -130,7 +132,7 @@ export function BarsView({ state }: Props) {
             <div
               className="cl-linear-fill"
               style={{
-                width: `${rightPct}%`,
+                transform: `scaleX(${(rightPct / 100).toFixed(4)})`,
                 background: isRed
                   ? 'linear-gradient(90deg, rgba(255,159,10,0.6), #FF453A)'
                   : profile.electric
@@ -149,9 +151,9 @@ export function BarsView({ state }: Props) {
           </div>
           <div className="cl-linear-labels">
             <span>0</span>
-            <span>{profile.electric ? '110' : (rpmLimit * 0.25 / 1000).toFixed(1)}</span>
-            <span>{profile.electric ? '225' : (rpmLimit * 0.5 / 1000).toFixed(1)}</span>
-            <span>{profile.electric ? '340' : (rpmLimit * 0.75 / 1000).toFixed(1)}</span>
+            <span>{profile.electric ? '110' : ((rpmLimit * 0.25) / 1000).toFixed(1)}</span>
+            <span>{profile.electric ? '225' : ((rpmLimit * 0.5) / 1000).toFixed(1)}</span>
+            <span>{profile.electric ? '340' : ((rpmLimit * 0.75) / 1000).toFixed(1)}</span>
             <span className={!profile.electric ? 'cl-label-red' : undefined}>
               {profile.electric ? '450' : `${(rpmLimit / 1000).toFixed(1)}k`}
             </span>

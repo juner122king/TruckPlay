@@ -407,6 +407,8 @@ struct Tab {
     /// How far its page is scaled in its window (1: not; a phone's page laid out wider than it, as the page says):
     /// the mouse's place on the page is the frame's pixels over the zoom and this.
     scale: f64,
+    /// Whether this hidden non-playing tab has been suspended via WebView2 `TrySuspend`.
+    suspended: bool,
 }
 
 /// What the cab was last told of the cab's sound, for each page (and a page loaded anew).
@@ -549,9 +551,13 @@ impl Safari {
                 self.zoom = zoom.clamp(0.25, 5.0);
                 self.size = (width, height);
                 if let Some(before) = self.shown.as_ref().filter(|shown| shown.tab != *tab).map(|shown| shown.tab)
-                    && let Some(old) = self.tab(before)
+                    && let Some(old) = self.tab_mut(before)
                 {
                     let _ = old.view.show(false);
+                    if !old.playing && !old.suspended {
+                        old.view.try_suspend();
+                        old.suspended = true;
+                    }
                 }
                 if self.tab(*tab).is_none() {
                     self.make(stage, *tab)?;
@@ -561,6 +567,10 @@ impl Safari {
                 self.used += 1;
                 let used = self.used;
                 if let Some(shown) = self.tab_mut(*tab) {
+                    if shown.suspended {
+                        shown.view.resume();
+                        shown.suspended = false;
+                    }
                     shown.used = used;
                     shown.view.place(*x, *y, width, height)?;
                     shown.view.round_bottom_corners(width as f32, height as f32, radius.max(0.0))?;
@@ -575,15 +585,24 @@ impl Safari {
             Command::Hide { tab } => {
                 if tab.is_none_or(|tab| self.shown.as_ref().is_some_and(|shown| shown.tab == tab))
                     && let Some(shown) = self.shown.take()
-                    && let Some(tab) = self.tab(shown.tab)
+                    && let Some(tab) = self.tab_mut(shown.tab)
                 {
                     tab.view.show(false)?;
+                    if !tab.playing && !tab.suspended {
+                        tab.view.try_suspend();
+                        tab.suspended = true;
+                    }
                 }
             }
             Command::Open { tab, url } => {
                 if self.tab(*tab).is_none() {
                     self.make(stage, *tab)?;
                     self.let_go_of_the_oldest(stage);
+                } else if let Some(existing) = self.tab_mut(*tab)
+                    && existing.suspended
+                {
+                    existing.view.resume();
+                    existing.suspended = false;
                 }
                 self.load(*tab, url);
             }
@@ -629,7 +648,7 @@ impl Safari {
                     self.told.level = Some(level);
                     let message = serde_json::to_string(&Cab::Level { level }).unwrap_or_default();
                     self.told.messages[5] = Some(message.clone());
-                    self.post_all(&message);
+                    self.post_playing(&message);
                 }
             }
             Command::Answer { tab, accept, text } => {
@@ -657,7 +676,7 @@ impl Safari {
                     tab.events.borrow_mut().changed = true;
                     if let Some(index) = index {
                         let message = serde_json::json!({ "action": "pick", "list": list, "index": index });
-                        let _ = tab.view.post_json(&message.to_string());
+                        let _ = tab.view.post_raw(&message.to_string());
                     }
                 }
             }
@@ -707,7 +726,8 @@ impl Safari {
         Ok(())
     }
 
-    /// The truck's speakers, the driver's head, the camera and the tone, told every page as they change.
+    /// The truck's speakers, the driver's head, the camera and the tone, told only to pages currently playing audio
+    /// (and replayed in full when a tab starts playing or reloads).
     pub fn cab(
         &mut self,
         speakers: Option<&[Speaker]>,
@@ -753,7 +773,7 @@ impl Safari {
             messages.push(message);
         }
         for message in messages {
-            self.post_all(&message);
+            self.post_playing(&message);
         }
     }
 
@@ -796,6 +816,7 @@ impl Safari {
             let gone = self.tabs.remove(at);
             let _ = stage.remove(&gone.view);
         }
+        let shown_id = self.shown.as_ref().map(|s| s.tab);
         let mut playing_changed = false;
         for at in 0..self.tabs.len() {
             if self.tabs[at].id == FORGETTING {
@@ -812,10 +833,12 @@ impl Safari {
                 }
                 let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) else { continue };
                 if value.get("ready").and_then(serde_json::Value::as_bool) == Some(true) {
-                    // A page loaded anew: the cab as it is, and nothing pressed in it yet; laid out at the width its
-                    // site's pages needed (none: Safari's).
-                    for told in self.told.messages.iter().flatten() {
-                        let _ = tab.view.post_json(told);
+                    // A page loaded anew: replay cab sound only if it plays (or once it starts playing),
+                    // and clear per-document UI state.
+                    if tab.playing {
+                        for told in self.told.messages.iter().flatten() {
+                            let _ = tab.view.post_raw(told);
+                        }
                     }
                     tab.field = None;
                     tab.list = None;
@@ -902,6 +925,14 @@ impl Safari {
                 {
                     tab.playing = playing;
                     playing_changed = true;
+                    if playing {
+                        for told in self.told.messages.iter().flatten() {
+                            let _ = tab.view.post_raw(told);
+                        }
+                    } else if shown_id != Some(tab.id) && !tab.suspended {
+                        tab.view.try_suspend();
+                        tab.suspended = true;
+                    }
                 }
             }
             // A page's process gone: the page loaded again; the browser's, every page gone with it.
@@ -1058,7 +1089,17 @@ impl Safari {
 
     fn post_all(&self, message: &str) {
         for tab in &self.tabs {
-            let _ = tab.view.post_json(message);
+            if !tab.suspended {
+                let _ = tab.view.post_raw(message);
+            }
+        }
+    }
+
+    fn post_playing(&self, message: &str) {
+        for tab in &self.tabs {
+            if tab.playing && !tab.suspended {
+                let _ = tab.view.post_raw(message);
+            }
         }
     }
 
@@ -1175,6 +1216,7 @@ impl Safari {
             scheme_reloads: 0,
             list: None,
             scale: 1.0,
+            suspended: false,
         });
         self.set_mobile(id, true);
         let (width, height, zoom) = (self.size.0, self.size.1, self.zoom);
@@ -1508,7 +1550,8 @@ fn failure(
 
 /// The browser's own identity as a page sees it: its user agent, and what `navigator.userAgentData` says of it in
 /// full (its brands, the full versions of each: Chromium's own build among them, which nothing on disk says).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Identity {
     user_agent: String,
     /// `getHighEntropyValues`' answer: `brands`, `fullVersionList`, `platform`, `platformVersion`, `architecture`,
@@ -1516,9 +1559,46 @@ struct Identity {
     data: serde_json::Value,
 }
 
-/// The browser's own identity, read from a page of WestPlay's own (an https one: a browser tells its brands' versions
-/// only to a secure page), in a WebView of Safari's browser made for it and let go; `None` if it can't be read.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct CachedIdentity {
+    version: String,
+    identity: Identity,
+}
+
+fn environment_version(environment: &ICoreWebView2Environment) -> Option<String> {
+    let mut version = PWSTR::null();
+    // SAFETY: `environment` is alive for this call; WebView2 writes a CoTaskMem string freed by `CoTaskMemPWSTR`.
+    unsafe { environment.BrowserVersionString(&mut version) }.ok()?;
+    let text = webview2_com::CoTaskMemPWSTR::from(version).to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The browser's own identity, cached in memory and on disk keyed by WebView2 runtime version so subsequent runs
+/// avoid creating a temporary probe WebView2 and polling DevTools on the STA thread.
 fn own_identity(stage: &Stage, environment: &ICoreWebView2Environment, folder: &Path) -> Option<Identity> {
+    static MEMORY_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(String, Identity)>>> = std::sync::OnceLock::new();
+    let cache = MEMORY_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    let version = environment_version(environment);
+    if let Some(ref version) = version {
+        if let Ok(guard) = cache.lock()
+            && let Some((cached_ver, cached_id)) = guard.as_ref()
+            && cached_ver == version
+        {
+            return Some(cached_id.clone());
+        }
+        let cache_path = folder.join("identity-cache.json");
+        if let Ok(bytes) = std::fs::read(&cache_path)
+            && let Ok(cached) = serde_json::from_slice::<CachedIdentity>(&bytes)
+            && cached.version == *version
+            && !cached.identity.user_agent.is_empty()
+            && cached.identity.data["fullVersionList"].is_array()
+        {
+            if let Ok(mut guard) = cache.lock() {
+                *guard = Some((version.clone(), cached.identity.clone()));
+            }
+            return Some(cached.identity);
+        }
+    }
     let read = || -> Result<Identity, webview::Error> {
         std::fs::create_dir_all(folder)?;
         std::fs::write(folder.join("identity.html"), "<!doctype html><title>identity</title>")?;
@@ -1543,7 +1623,17 @@ fn own_identity(stage: &Stage, environment: &ICoreWebView2Environment, folder: &
         Err("the browser's identity not read".into())
     };
     match read() {
-        Ok(identity) => Some(identity),
+        Ok(identity) => {
+            if let Some(version) = version {
+                if let Ok(mut guard) = cache.lock() {
+                    *guard = Some((version.clone(), identity.clone()));
+                }
+                if let Ok(json) = serde_json::to_vec(&CachedIdentity { version, identity: identity.clone() }) {
+                    let _ = std::fs::write(folder.join("identity-cache.json"), json);
+                }
+            }
+            Some(identity)
+        }
         Err(e) => {
             log!("[safari] the browser's own identity not read ({e}): Chrome of its version as best known");
             None

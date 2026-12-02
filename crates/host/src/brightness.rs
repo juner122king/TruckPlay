@@ -100,15 +100,31 @@ impl Dimmer {
             let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None)?;
             let device = factory.CreateDevice(&gpu.device.cast::<IDXGIDevice>()?)?;
             let context = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
-            let source = context.CreateBitmapFromDxgiSurface(
-                &source.cast::<IDXGISurface>()?,
-                Some(&properties(D2D1_BITMAP_OPTIONS_NONE)),
-            )?;
             let target = context.CreateBitmapFromDxgiSurface(
                 &target.cast::<IDXGISurface>()?,
                 Some(&properties(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)),
             )?;
             context.SetTarget(&target);
+            Self::with_context(context, source, target)
+        }
+    }
+
+    /// Creates a `Dimmer` sharing an existing Direct2D device context and target bitmap (e.g. with [`crate::cursor::Painter`])
+    /// so dimming and cursor composition execute in a single `BeginDraw`/`EndDraw` pass.
+    pub fn with_context(context: ID2D1DeviceContext, source: &ID3D11Texture2D, target: ID2D1Bitmap1) -> Result<Self> {
+        let source_props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        // SAFETY: `context` and `source` are live on the host's device; `source_props` and effect properties are locals.
+        unsafe {
+            let source = context.CreateBitmapFromDxgiSurface(&source.cast::<IDXGISurface>()?, Some(&source_props))?;
             let effect = context.CreateEffect(&CLSID_D2D1TableTransfer)?;
             effect.SetInput(0, &source, true);
             // Alpha as it is; nothing past the table's ends.
@@ -119,8 +135,8 @@ impl Dimmer {
         }
     }
 
-    /// The source into the target, its light scaled by `light` (0 to 1).
-    pub fn draw(&self, light: f32) -> Result<()> {
+    /// Draws the dimmed source inside an already-open `BeginDraw`/`EndDraw` batch on the shared context.
+    pub fn draw_in_batch(&self, light: f32) -> Result<()> {
         if self.table_for.get() != Some(light) {
             let bytes: Vec<u8> = table(light).iter().flat_map(|value| value.to_le_bytes()).collect();
             for channel in [
@@ -133,10 +149,8 @@ impl Dimmer {
             }
             self.table_for.set(Some(light));
         }
-        // SAFETY: plain Direct2D calls on the live context, its target and the effect over the source. The whole
-        // target is written (copied, not blended over what it held: the frame's clear corners stay clear).
+        // SAFETY: plain Direct2D call on the live context inside an active `BeginDraw` batch.
         unsafe {
-            self.context.BeginDraw();
             self.context.DrawImage(
                 &self.effect.cast::<ID2D1Image>()?,
                 None,
@@ -144,7 +158,18 @@ impl Dimmer {
                 D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
                 D2D1_COMPOSITE_MODE_SOURCE_COPY,
             );
-            self.context.EndDraw(None, None)
+        }
+        Ok(())
+    }
+
+    /// The source into the target, its light scaled by `light` (0 to 1).
+    pub fn draw(&self, light: f32) -> Result<()> {
+        // SAFETY: plain Direct2D calls on the live context, its target and the effect over the source.
+        unsafe {
+            self.context.BeginDraw();
+            let drawn = self.draw_in_batch(light);
+            let ended = self.context.EndDraw(None, None);
+            drawn.and(ended)
         }
     }
 }

@@ -132,14 +132,48 @@ export type MapStatus =
   /** Another profile's map, to make after the maps before it. */
   | { state: 'queued' }
 
-/** Latest host status, or `null` until the first update arrives. */
+/** Buffers `host-status` updates while hidden so React stays idle in the background, while still advancing
+ * `followRound` on every message and flushing the latest status immediately on visibility return. */
+export function createHostStatusBuffer(
+  deliver: (status: HostStatus) => void,
+  isHidden: () => boolean = () => typeof document !== 'undefined' && document.visibilityState === 'hidden',
+): {
+  push(next: HostStatus): void
+  flush(): void
+} {
+  let pending: HostStatus | null = null
+  return {
+    push(next) {
+      followRound(next)
+      if (isHidden()) {
+        pending = next
+        return
+      }
+      pending = null
+      deliver(next)
+    },
+    flush() {
+      if (isHidden() || pending === null) return
+      const next = pending
+      pending = null
+      deliver(next)
+    },
+  }
+}
+
+/** Latest host status, or `null` until the first update arrives. Buffers 1Hz updates while hidden. */
 export function useHostStatus(): HostStatus | null {
   const [status, setStatus] = useState<HostStatus | null>(null)
   useEffect(() => {
-    return on<HostStatus>('host-status', (next) => {
-      followRound(next)
-      setStatus(next)
-    })
+    const buffer = createHostStatusBuffer(setStatus)
+    const stop = on<HostStatus>('host-status', buffer.push)
+    document.addEventListener('visibilitychange', buffer.flush)
+    window.addEventListener('focus', buffer.flush)
+    return () => {
+      stop()
+      document.removeEventListener('visibilitychange', buffer.flush)
+      window.removeEventListener('focus', buffer.flush)
+    }
   }, [])
   return status
 }

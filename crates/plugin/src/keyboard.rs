@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     MSG, PM_REMOVE, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
     WM_SYSKEYUP,
@@ -30,6 +31,24 @@ static ORIG_PEEK_MESSAGE_W: AtomicUsize = AtomicUsize::new(0);
 static ORIG_GET_MESSAGE_W: AtomicUsize = AtomicUsize::new(0);
 static ORIG_GET_ASYNC_KEY_STATE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_GET_KEY_STATE: AtomicUsize = AtomicUsize::new(0);
+
+/// Queries `user32!GetAsyncKeyState` directly through the saved MinHook trampoline when hooked (bypassing our
+/// own detour and avoiding TLS `guarded` re-entry on plugin polling calls), falling back to the Win32 import
+/// before hooks are installed.
+#[inline]
+pub fn raw_async_key_state(key: i32) -> i16 {
+    let orig = ORIG_GET_ASYNC_KEY_STATE.load(Ordering::Acquire);
+    if orig != 0 {
+        // SAFETY: `orig` is the MinHook trampoline for `user32!GetAsyncKeyState`, valid once `install()` succeeds.
+        unsafe {
+            let f: GetKeyStateFn = std::mem::transmute(orig);
+            f(key)
+        }
+    } else {
+        // SAFETY: `GetAsyncKeyState` is a plain Win32 query taking no pointers.
+        unsafe { GetAsyncKeyState(key) }
+    }
+}
 
 /// # Safety
 /// In the game's process, before the hooks are switched on ([`crate::hooks::enable_all`]).
@@ -59,9 +78,13 @@ unsafe extern "system" fn peek_message_w(msg: *mut MSG, window: HWND, min: u32, 
     unsafe {
         let original: PeekMessageWFn = std::mem::transmute(ORIG_PEEK_MESSAGE_W.load(Ordering::Acquire));
         let result = original(msg, window, min, max, remove);
-        // A message only peeked at stays in the queue; it is filtered when the game removes it.
+        // A message only peeked at stays in the queue; non-keyboard messages (`WM_MOUSEMOVE`, `WM_INPUT`,
+        // `WM_PAINT`, etc.) bypass `guarded` with zero overhead.
         if result.as_bool() && !msg.is_null() && remove & PM_REMOVE.0 != 0 {
-            guarded(|| filter(&mut *msg));
+            let kind = (*msg).message;
+            if (WM_KEYDOWN..=WM_SYSDEADCHAR).contains(&kind) {
+                guarded(|| filter(&mut *msg));
+            }
         }
         result
     }
@@ -76,7 +99,10 @@ unsafe extern "system" fn get_message_w(msg: *mut MSG, window: HWND, min: u32, m
         let result = original(msg, window, min, max);
         // 0 is WM_QUIT, -1 an error.
         if result.0 > 0 && !msg.is_null() {
-            guarded(|| filter(&mut *msg));
+            let kind = (*msg).message;
+            if (WM_KEYDOWN..=WM_SYSDEADCHAR).contains(&kind) {
+                guarded(|| filter(&mut *msg));
+            }
         }
         result
     }

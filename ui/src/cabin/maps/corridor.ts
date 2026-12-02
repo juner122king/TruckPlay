@@ -56,7 +56,10 @@ export interface UpcomingCorridor {
   along: number[]
 }
 
-export function hasActiveCorridorRoute(telemetry: Telemetry | null, route: CorridorRoute | null): route is CorridorRoute {
+export function hasActiveCorridorRoute(
+  telemetry: Telemetry | null,
+  route: CorridorRoute | null,
+): route is CorridorRoute {
   return (
     telemetry !== null &&
     route !== null &&
@@ -185,7 +188,11 @@ export function nearestAheadOnCorridor<T extends CorridorPoint>(
     for (const item of items) {
       if (!accept(item)) continue
       if (!Number.isFinite(item.x) || !Number.isFinite(item.z)) continue
-      if (Number.isFinite(telemetry.y) && Number.isFinite(item.y) && Math.abs(item.y - telemetry.y) > MAX_ELEVATION_DIFF) {
+      if (
+        Number.isFinite(telemetry.y) &&
+        Number.isFinite(item.y) &&
+        Math.abs(item.y - telemetry.y) > MAX_ELEVATION_DIFF
+      ) {
         continue
       }
 
@@ -239,7 +246,11 @@ export function nearestAheadOnCorridor<T extends CorridorPoint>(
   for (const item of items) {
     if (!accept(item)) continue
     if (!Number.isFinite(item.x) || !Number.isFinite(item.z)) continue
-    if (Number.isFinite(telemetry.y) && Number.isFinite(item.y) && Math.abs(item.y - telemetry.y) > MAX_ELEVATION_DIFF) {
+    if (
+      Number.isFinite(telemetry.y) &&
+      Number.isFinite(item.y) &&
+      Math.abs(item.y - telemetry.y) > MAX_ELEVATION_DIFF
+    ) {
       continue
     }
 
@@ -271,10 +282,27 @@ export function removeUnusedMarkers(markers: readonly maplibregl.Marker[], start
   }
 }
 
-export function isPointInsideViewport(map: maplibregl.Map, lngLat: [number, number], margin = 50): boolean {
+export interface ViewportSize {
+  width: number
+  height: number
+}
+
+export function isPointInsideViewport(
+  map: maplibregl.Map,
+  lngLat: [number, number],
+  margin = 50,
+  viewport?: ViewportSize,
+): boolean {
   const pos = map.project(lngLat)
-  const container = map.getContainer()
-  const width = container.clientWidth
-  const height = container.clientHeight
+  let width: number
+  let height: number
+  if (viewport && viewport.width > 0 && viewport.height > 0) {
+    width = viewport.width
+    height = viewport.height
+  } else {
+    const container = map.getContainer()
+    width = container.clientWidth
+    height = container.clientHeight
+  }
   return pos.x >= -margin && pos.x <= width + margin && pos.y >= -margin && pos.y <= height + margin
 }

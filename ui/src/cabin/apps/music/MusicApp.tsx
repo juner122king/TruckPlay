@@ -30,7 +30,7 @@ import {
   useWebPlayer,
 } from './appleMusic'
 import { dockLayout, type DockMode, type DockSizes } from './barLayout'
-import { useBackdropLight, wordsClass, wordsOverColor } from './contrast'
+import { useBackdropLight, useSidebarWords, wordsClass, wordsOverColor } from './contrast'
 import {
   BackGlyph,
   CloseGlyph,
@@ -172,6 +172,7 @@ export function MusicApp() {
   const coloredItem = topView && (topView.kind === 'collection' || topView.kind === 'artist') ? topView.item : null
   const backdropColor = coloredItem ? (viewColors[coloredItem.id] ?? coloredItem.color) : null
   const backdropLook = backdropColor ? wordsOverColor(backdropColor, appearance) : null
+  useSidebarWords('backdrop', backdropColor && backdropLook ? wordsClass(backdropLook) : null)
   const activeTab: Tab = tab === 'search' ? before : tab
 
   return (

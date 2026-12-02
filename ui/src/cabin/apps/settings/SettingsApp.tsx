@@ -106,9 +106,12 @@ function PageContent({ page }: { page: SettingsPage }) {
 /** The appearance the mode asks for now (before a wallpaper with one variant only overrules it). */
 function useWantedAppearance(): Appearance {
   const mode = useCabin((state) => state.appearanceMode)
-  const gameTime = useLive((state) => (state.telemetry ? cabClock(state.telemetry, state.clockShift) : null))
-  const lowBeam = useLive((state) => state.telemetry?.lowBeam ?? false)
-  return resolveAppearance(mode, { gameTime, lowBeam })
+  return useLive((state) =>
+    resolveAppearance(mode, {
+      gameTime: state.telemetry ? cabClock(state.telemetry, state.clockShift) : null,
+      lowBeam: state.telemetry?.lowBeam ?? false,
+    }),
+  )
 }
 
 function ListPage() {

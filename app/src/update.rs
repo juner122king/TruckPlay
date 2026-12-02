@@ -109,16 +109,13 @@ pub fn watch(app: &AppHandle) {
         return;
     }
     let app = app.clone();
-    let looking = std::thread::Builder::new().name("westplay-updates".into()).spawn(move || {
-        std::thread::sleep(FIRST_LOOK);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(FIRST_LOOK).await;
         loop {
-            let looked = tauri::async_runtime::block_on(look(&app));
-            std::thread::sleep(if looked.is_ok() { EVERY } else { RETRY });
+            let looked = look(&app).await;
+            tokio::time::sleep(if looked.is_ok() { EVERY } else { RETRY }).await;
         }
     });
-    if let Err(error) = looking {
-        log!("[update] couldn't start looking for updates: {error}");
-    }
 }
 
 /// Checks the configured endpoint for an update, stores it for [`install_update`], and notifies the companion.
@@ -169,7 +166,9 @@ pub async fn look_for_update(app: AppHandle) -> Result<Option<Offer>, String> {
 /// plugin the game loaded is the old WestPlay's.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
-    if westplay_setup::game::running() {
+    let running =
+        tauri::async_runtime::spawn_blocking(westplay_setup::game::running).await.map_err(|e| e.to_string())?;
+    if running {
         return Err("gameRunning".into());
     }
     let update = app.state::<Updates>().0.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -255,11 +254,8 @@ mod tests {
 
     #[test]
     fn offer_and_progress_serialize_in_camel_case() {
-        let offer = Offer {
-            version: "1.0.0".into(),
-            notes: "- Added auto-updater".into(),
-            date: Some("2026-11-23".into()),
-        };
+        let offer =
+            Offer { version: "1.0.0".into(), notes: "- Added auto-updater".into(), date: Some("2026-11-23".into()) };
         assert_eq!(
             serde_json::to_value(&offer).unwrap(),
             json!({

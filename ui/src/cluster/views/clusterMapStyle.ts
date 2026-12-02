@@ -6,7 +6,7 @@ import type {
   StyleSpecification,
 } from 'maplibre-gl'
 import { pixelsPerMetre, toLngLat } from '../../cabin/maps/projection'
-import { approachLine, headLine, progressOf, type Point, type Spans } from '../../cabin/maps/route'
+import { approachLine, headLine, type Point, type Progress, progressOf, type Spans } from '../../cabin/maps/route'
 import { loadSeaTiles, seaTilesUrl } from '../../cabin/maps/seaTiles'
 
 const MAPS_ORIGIN = 'https://westplay.maps'
@@ -21,8 +21,11 @@ export const CLUSTER_MAP_SOURCE = 'cluster-map'
 export const CLUSTER_SURFACE_SOURCE = 'cluster-surface'
 export const CLUSTER_BEYOND_SOURCE = 'cluster-beyond'
 export const CLUSTER_WORLD_SOURCE = 'cluster-world'
-export const CLUSTER_ROUTE_SOURCE = 'cluster-route'
+export const CLUSTER_ROUTE_REST_SOURCE = 'cluster-route'
+export const CLUSTER_ROUTE_SOURCE = CLUSTER_ROUTE_REST_SOURCE
+export const CLUSTER_ROUTE_HEAD_SOURCE = 'cluster-route-head'
 export const CLUSTER_ROUTE_FILL_LAYER = 'cluster-route-fill'
+export const CLUSTER_ROUTE_HEAD_FILL_LAYER = 'cluster-route-head-fill'
 
 export interface ClusterMapManifest {
   tiles: string
@@ -197,11 +200,7 @@ function roadWidth(roadClass: DrawnRoadClass, extra: number): DataDrivenProperty
   ]
   const stops = CLASS_WIDTHS[roadClass].flatMap(([zoom, pixels]) => [
     zoom,
-    [
-      '+',
-      ['max', ['*', pixels, lanes], ['*', widthExpr, pixelsPerMetre(zoom)]],
-      extra,
-    ] as ExpressionSpecification,
+    ['+', ['max', ['*', pixels, lanes], ['*', widthExpr, pixelsPerMetre(zoom)]], extra] as ExpressionSpecification,
   ])
   return ['interpolate', ['exponential', 2], ['zoom'], ...stops] as ExpressionSpecification
 }
@@ -439,10 +438,12 @@ export function buildClusterMapStyle(manifest: ClusterMapManifest, accentColor: 
         type: 'geojson',
         data: beyondArea(manifest.world?.bounds ?? manifest.bounds),
       },
-      ...(manifest.world
-        ? { [CLUSTER_WORLD_SOURCE]: { type: 'geojson' as const, data: manifest.world.url } }
-        : {}),
-      [CLUSTER_ROUTE_SOURCE]: {
+      ...(manifest.world ? { [CLUSTER_WORLD_SOURCE]: { type: 'geojson' as const, data: manifest.world.url } } : {}),
+      [CLUSTER_ROUTE_REST_SOURCE]: {
+        type: 'geojson',
+        data: EMPTY_ROUTE_GEOJSON,
+      },
+      [CLUSTER_ROUTE_HEAD_SOURCE]: {
         type: 'geojson',
         data: EMPTY_ROUTE_GEOJSON,
       },
@@ -497,7 +498,17 @@ export function buildClusterMapStyle(manifest: ClusterMapManifest, accentColor: 
       {
         id: 'cl-route-casing',
         type: 'line',
-        source: CLUSTER_ROUTE_SOURCE,
+        source: CLUSTER_ROUTE_REST_SOURCE,
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#04060a',
+          'line-width': ['interpolate', ['exponential', 2], ['zoom'], 11, 7, 15, 11.5, 17, 17, 19, 28],
+        },
+      },
+      {
+        id: 'cl-route-head-casing',
+        type: 'line',
+        source: CLUSTER_ROUTE_HEAD_SOURCE,
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
           'line-color': '#04060a',
@@ -507,7 +518,17 @@ export function buildClusterMapStyle(manifest: ClusterMapManifest, accentColor: 
       {
         id: CLUSTER_ROUTE_FILL_LAYER,
         type: 'line',
-        source: CLUSTER_ROUTE_SOURCE,
+        source: CLUSTER_ROUTE_REST_SOURCE,
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': routeColor,
+          'line-width': ['interpolate', ['exponential', 2], ['zoom'], 11, 4, 15, 7.2, 17, 11.5, 19, 20],
+        },
+      },
+      {
+        id: CLUSTER_ROUTE_HEAD_FILL_LAYER,
+        type: 'line',
+        source: CLUSTER_ROUTE_HEAD_SOURCE,
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
           'line-color': routeColor,
@@ -516,6 +537,63 @@ export function buildClusterMapStyle(manifest: ClusterMapManifest, accentColor: 
       },
     ],
   }
+}
+
+function pointsToLineGeoJson(worldPoints: readonly Point[]): GeoJSONSourceSpecification['data'] {
+  if (worldPoints.length < 2) return EMPTY_ROUTE_GEOJSON
+  const coordinates: [number, number][] = new Array(worldPoints.length)
+  for (let i = 0; i < worldPoints.length; i++) {
+    coordinates[i] = toLngLat(worldPoints[i][0], worldPoints[i][1])
+  }
+  return {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: {},
+        geometry: {
+          type: 'LineString',
+          coordinates,
+        },
+      },
+    ],
+  }
+}
+
+function appendUniquePoints(target: Point[], pts: readonly Point[]) {
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]
+    const prev = target[target.length - 1]
+    if (!prev || prev[0] !== p[0] || prev[1] !== p[1]) {
+      target.push(p)
+    }
+  }
+}
+
+/** Projects the static remainder of the GPS route (from `startSpan` onward) into a GeoJSON LineString. */
+export function buildClusterRouteRestGeoJson(spans: Spans, startSpan: number): GeoJSONSourceSpecification['data'] {
+  if (spans.length === 0 || startSpan >= spans.length) return EMPTY_ROUTE_GEOJSON
+  const first = Math.max(0, startSpan)
+  const worldPoints: Point[] = []
+  for (let i = first; i < spans.length; i++) {
+    appendUniquePoints(worldPoints, spans[i])
+  }
+  return pointsToLineGeoJson(worldPoints)
+}
+
+/** Projects only the active current route head segment (approach + current span remainder) into a small GeoJSON LineString. */
+export function buildClusterRouteHeadGeoJson(
+  spans: Spans,
+  progress: Progress | null,
+  truck: Point,
+  facing: Point,
+): GeoJSONSourceSpecification['data'] {
+  if (spans.length === 0 || !progress) return EMPTY_ROUTE_GEOJSON
+  const worldPoints: Point[] = []
+  const approach = approachLine(spans, progress, truck, facing)
+  if (approach) appendUniquePoints(worldPoints, approach)
+  appendUniquePoints(worldPoints, headLine(spans, progress))
+  return pointsToLineGeoJson(worldPoints)
 }
 
 /** Projects the remaining active GPS route ahead of the truck into a GeoJSON LineString for MapLibre. */
@@ -534,42 +612,19 @@ export function buildClusterRouteGeoJson(
   const progress = progressOf(spans, routeNext, truck, facing)
 
   const worldPoints: Point[] = []
-  const pushPoints = (pts: readonly Point[]) => {
-    for (const p of pts) {
-      const prev = worldPoints[worldPoints.length - 1]
-      if (!prev || prev[0] !== p[0] || prev[1] !== p[1]) {
-        worldPoints.push(p)
-      }
-    }
-  }
-
   if (progress) {
     const approach = approachLine(spans, progress, truck, facing)
-    if (approach) pushPoints(approach)
-    pushPoints(headLine(spans, progress))
+    if (approach) appendUniquePoints(worldPoints, approach)
+    appendUniquePoints(worldPoints, headLine(spans, progress))
     for (let i = progress.span + 1; i < spans.length; i++) {
-      pushPoints(spans[i])
+      appendUniquePoints(worldPoints, spans[i])
     }
   } else {
     const startSpan = Math.min(Math.max(routeNext - 1, 0), spans.length - 1)
     for (let i = startSpan; i < spans.length; i++) {
-      pushPoints(spans[i])
+      appendUniquePoints(worldPoints, spans[i])
     }
   }
 
-  if (worldPoints.length < 2) return EMPTY_ROUTE_GEOJSON
-
-  return {
-    type: 'FeatureCollection',
-    features: [
-      {
-        type: 'Feature',
-        properties: {},
-        geometry: {
-          type: 'LineString',
-          coordinates: worldPoints.map(([x, z]) => toLngLat(x, z)),
-        },
-      },
-    ],
-  }
+  return pointsToLineGeoJson(worldPoints)
 }

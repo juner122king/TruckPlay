@@ -66,12 +66,46 @@ export function goesLight(now: number, wasLight: boolean): boolean {
 }
 
 /** Pictures' pixels, small (an average of each part is all that's needed), by address; and their reading. */
+export const MAX_PIXEL_CACHE = 128
 const pixels = new Map<string, ImageData | 'unreadable'>()
 const reading = new Map<string, Promise<void>>()
 const SMALL = 24
 
+function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
+  if (!map.has(key)) return undefined
+  const value = map.get(key)!
+  map.delete(key)
+  map.set(key, value)
+  return value
+}
+
+function lruSet<K, V>(map: Map<K, V>, key: K, value: V, limit = MAX_PIXEL_CACHE): void {
+  if (map.has(key)) map.delete(key)
+  map.set(key, value)
+  while (map.size > limit) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+/** Test-only helpers to inspect/seed/clear the bounded pixel LRU cache. */
+export function _pixelCacheStats(): { pixels: number; reading: number } {
+  return { pixels: pixels.size, reading: reading.size }
+}
+
+export function _touchPixelCacheEntry(src: string, value: ImageData | 'unreadable' = 'unreadable'): void {
+  lruSet(pixels, src, value)
+  lruSet(reading, src, Promise.resolve())
+}
+
+export function _clearPixelCache(): void {
+  pixels.clear()
+  reading.clear()
+}
+
 function pixelsOf(src: string): ImageData | null {
-  const known = pixels.get(src)
+  const known = lruGet(pixels, src)
   if (known instanceof ImageData) return known
   if (!known) void pixelsRead(src)
   return null
@@ -79,7 +113,7 @@ function pixelsOf(src: string): ImageData | null {
 
 /** Once `src`'s pixels are read, or found unreadable. */
 function pixelsRead(src: string): Promise<void> {
-  let read = reading.get(src)
+  let read = lruGet(reading, src)
   if (!read) {
     read = new Promise((done) => {
       const image = new Image()
@@ -92,19 +126,19 @@ function pixelsRead(src: string): Promise<void> {
           canvas.height = SMALL
           const context = canvas.getContext('2d', { willReadFrequently: true })!
           context.drawImage(image, 0, 0, SMALL, SMALL)
-          pixels.set(src, context.getImageData(0, 0, SMALL, SMALL))
+          lruSet(pixels, src, context.getImageData(0, 0, SMALL, SMALL))
         } catch {
-          pixels.set(src, 'unreadable')
+          lruSet(pixels, src, 'unreadable')
         }
         done()
       }
       image.onerror = () => {
-        pixels.set(src, 'unreadable')
+        lruSet(pixels, src, 'unreadable')
         done()
       }
       image.src = src
     })
-    reading.set(src, read)
+    lruSet(reading, src, read)
   }
   return read
 }
@@ -242,14 +276,18 @@ function lightAt(bar: HTMLElement, x: number, y: number, page: number): number {
   return luminance(color) ?? page
 }
 
-/** How often the bar looks again while idle (ms). */
-const LOOK_EVERY = 250
-/** Minimum interval between scroll-triggered backdrop samples (ms): at most 10 times a second. */
+/** Minimum interval between event-triggered backdrop samples (ms): at most 10 times a second. */
 export const SCROLL_THROTTLE_MS = 100
 
-/** Whether what's under `bar` is light, looked at while `shown`: throttled to at most 10 times a second while
- * scrolling so Apple Music pages scroll lightly, and changed only when two looks in a row agree. */
-export function useBackdropLight(bar: RefObject<HTMLElement | null>, shown: boolean, initialLight = false): boolean {
+/** Whether what's under `bar` is light, looked at while `shown`: event-driven (passive scroll, ResizeObserver,
+ * image load, and visibility transitions — zero idle polling), throttled to at most 10 times a second, and
+ * changed only when two looks in a row agree (or immediately on initial settle). */
+export function useBackdropLight(
+  bar: RefObject<HTMLElement | null>,
+  shown: boolean,
+  initialLight = false,
+  refreshKey?: unknown,
+): boolean {
   const [light, setLight] = useState(initialLight)
   useEffect(() => {
     if (!shown) return
@@ -278,7 +316,7 @@ export function useBackdropLight(bar: RefObject<HTMLElement | null>, shown: bool
         setLight(wanted)
       }
     }
-    const onScroll = () => {
+    const scheduleLook = () => {
       const elapsed = performance.now() - lastLook
       if (elapsed >= SCROLL_THROTTLE_MS) {
         clearTimeout(trailing)
@@ -292,17 +330,51 @@ export function useBackdropLight(bar: RefObject<HTMLElement | null>, shown: bool
       }
     }
     look()
-    const timer = setInterval(look, LOOK_EVERY)
-    document.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    // Follow-up sample after first paint so two agreeing looks settle without needing a polling interval.
+    const settle = setTimeout(look, SCROLL_THROTTLE_MS)
+    document.addEventListener('scroll', scheduleLook, { capture: true, passive: true })
+    document.addEventListener('load', scheduleLook, { capture: true, passive: true })
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleLook) : null
+    if (ro && bar.current) ro.observe(bar.current)
     return () => {
-      clearInterval(timer)
+      clearTimeout(settle)
       clearTimeout(trailing)
-      document.removeEventListener('scroll', onScroll, { capture: true })
+      ro?.disconnect()
+      document.removeEventListener('scroll', scheduleLook, { capture: true })
+      document.removeEventListener('load', scheduleLook, { capture: true })
     }
-    // Started again only as it's shown or hidden; what shows carries on from `showing`.
+    // Started again only as it's shown, hidden, or refreshKey changes; what shows carries on from `showing`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bar, shown])
+  }, [bar, shown, refreshKey])
   return light
+}
+
+/** Imperative sidebar word-contrast bridge replacing expensive top-level `.shell:has(...)` CSS selectors. */
+const sidebarWordSources: { now: 'words-light' | 'words-dark' | null; backdrop: 'words-light' | 'words-dark' | null } =
+  {
+    now: null,
+    backdrop: null,
+  }
+
+function applySidebarWords(): void {
+  const shell = typeof document !== 'undefined' ? document.querySelector<HTMLElement>('.shell') : null
+  if (!shell) return
+  const effective = sidebarWordSources.now ?? sidebarWordSources.backdrop
+  shell.classList.toggle('sidebar-words-light', effective === 'words-light')
+  shell.classList.toggle('sidebar-words-dark', effective === 'words-dark')
+}
+
+export function useSidebarWords(slot: 'now' | 'backdrop', words: 'words-light' | 'words-dark' | null): void {
+  useEffect(() => {
+    sidebarWordSources[slot] = words
+    applySidebarWords()
+    return () => {
+      if (sidebarWordSources[slot] === words) {
+        sidebarWordSources[slot] = null
+        applySidebarWords()
+      }
+    }
+  }, [slot, words])
 }
 
 /** The words to show over a solid CSS colour (`#rgb`, `#rrggbb`, `rgb(…)`) with optional veil: picks whichever
@@ -319,6 +391,6 @@ export function wordsOverColor(color: string, appearance: Look): Look {
 
 /** The class for a look's words over a cover (shell.css): `words-dark` for the light look's, `words-light` for
  * the dark's. */
-export function wordsClass(look: Look): string {
+export function wordsClass(look: Look): 'words-dark' | 'words-light' {
   return look === 'light' ? 'words-dark' : 'words-light'
 }

@@ -1,11 +1,16 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { routeSpans } from '../../cabin/maps/route'
+import { progressOf, routeSpans } from '../../cabin/maps/route'
 import {
   buildClusterMapStyle,
   buildClusterRouteGeoJson,
+  buildClusterRouteHeadGeoJson,
+  buildClusterRouteRestGeoJson,
   clearClusterMapManifestCache,
   CLUSTER_MAP_SOURCE,
   CLUSTER_ROUTE_FILL_LAYER,
+  CLUSTER_ROUTE_HEAD_FILL_LAYER,
+  CLUSTER_ROUTE_HEAD_SOURCE,
+  CLUSTER_ROUTE_REST_SOURCE,
   CLUSTER_ROUTE_SOURCE,
   CLUSTER_SURFACE_SOURCE,
   loadClusterMapManifest,
@@ -98,5 +103,44 @@ describe('clusterMapStyle', () => {
     const line = geo.features[0].geometry
     expect(line.type).toBe('LineString')
     expect(line.coordinates.length).toBeGreaterThan(4)
+  })
+
+  it('splits route style and GeoJSON cleanly into static Rest and dynamic Head sources', () => {
+    const style = buildClusterMapStyle(
+      {
+        tiles: 'https://westplay.maps/ets2/tiles-1/{z}/{x}/{y}.pbf',
+        surfaces: null,
+        minzoom: 4,
+        maxzoom: 14,
+        bounds: [-12, -10, 14, 12],
+        world: null,
+        centre: [0, 0],
+      },
+      '#30D158',
+    )
+
+    expect(style.sources).toHaveProperty(CLUSTER_ROUTE_REST_SOURCE)
+    expect(style.sources).toHaveProperty(CLUSTER_ROUTE_HEAD_SOURCE)
+    const headFill = style.layers.find((l) => l.id === CLUSTER_ROUTE_HEAD_FILL_LAYER)
+    expect(headFill?.type === 'line' ? headFill.paint?.['line-color'] : null).toBe('#30D158')
+
+    const spans = routeSpans([
+      { position: [0, 0], forward: [0, -1] },
+      { position: [0, -100], forward: [0, -1] },
+      { position: [60, -200], forward: [1, 0] },
+    ])
+    const progress = progressOf(spans, 1, [0, -20], [0, -1])
+    expect(progress).not.toBeNull()
+
+    const head = buildClusterRouteHeadGeoJson(spans, progress, [0, -20], [0, -1]) as {
+      features: { geometry: { coordinates: [number, number][] } }[]
+    }
+    const rest = buildClusterRouteRestGeoJson(spans, progress!.span + 1) as {
+      features: { geometry: { coordinates: [number, number][] } }[]
+    }
+    expect(head.features).toHaveLength(1)
+    expect(rest.features).toHaveLength(1)
+    expect(head.features[0].geometry.coordinates.length).toBeGreaterThanOrEqual(2)
+    expect(rest.features[0].geometry.coordinates.length).toBeGreaterThanOrEqual(2)
   })
 })

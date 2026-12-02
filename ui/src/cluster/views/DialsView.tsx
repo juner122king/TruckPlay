@@ -17,6 +17,9 @@ interface Props {
   preview?: boolean
 }
 
+const RPM_ECO_BAND: [number, number] = [0.4, 0.62]
+const formatRpmTick = (v: number): string => (v / 1000).toFixed(1).replace(/\.0$/, '')
+
 export function DialsView({ state, preview = false }: Props) {
   const { telemetry: t, settings, profile, nav, media, job, trip, mph, isAts, language } = state
   const zh = isZhLang(language)
@@ -90,7 +93,11 @@ export function DialsView({ state, preview = false }: Props) {
             <ClusterMiniMap state={state} preview={preview} compact />
             {nav?.active && nav.distanceToTurn != null && (
               <div className="cl-center-map-badge">
-                <ClusterManeuverGlyph turn={nav.turn} roundaboutExit={nav.roundaboutExit} className="cl-inline-maneuver" />
+                <ClusterManeuverGlyph
+                  turn={nav.turn}
+                  roundaboutExit={nav.roundaboutExit}
+                  className="cl-inline-maneuver"
+                />
                 <span>{formatDistance(nav.distanceToTurn, mph)}</span>
               </div>
             )}
@@ -108,13 +115,16 @@ export function DialsView({ state, preview = false }: Props) {
           </div>
         )
       case 'trip': {
-        const avgCons = trip.distanceKm > 0.5 ? (trip.fuelUsedL / trip.distanceKm) * 100 : (t.fuelAvgConsumption ?? 0) * 100
+        const avgCons =
+          trip.distanceKm > 0.5 ? (trip.fuelUsedL / trip.distanceKm) * 100 : (t.fuelAvgConsumption ?? 0) * 100
         return (
           <div className="cl-center-focus cl-center-ledger">
             <div className="cl-center-kicker">{zh ? '本次行程' : 'TRIP'}</div>
             <div className="cl-center-kv">
               <span>{zh ? '里程' : 'Dist'}</span>
-              <strong>{mph ? `${(trip.distanceKm * 0.621371).toFixed(1)} mi` : `${trip.distanceKm.toFixed(1)} km`}</strong>
+              <strong>
+                {mph ? `${(trip.distanceKm * 0.621371).toFixed(1)} mi` : `${trip.distanceKm.toFixed(1)} km`}
+              </strong>
             </div>
             <div className="cl-center-kv">
               <span>{zh ? '油耗' : 'Avg'}</span>
@@ -223,17 +233,17 @@ export function DialsView({ state, preview = false }: Props) {
           />
         ) : (
           <DialGauge
-            value={t.engineRpm}
+            value={Math.round(t.engineRpm)}
             max={maxRpm}
             label="RPM"
             accent={settings.accentColor}
             style={settings.gaugeStyle}
-            ecoBand={[0.4, 0.62]}
+            ecoBand={RPM_ECO_BAND}
             redlineStart={0.8}
             badge={settings.showGear ? `${gear.mode}${gear.number}` : null}
             shiftHint={shiftHint}
             majorTicks={Math.max(5, Math.round(maxRpm / 500))}
-            tickFormatter={(v) => (v / 1000).toFixed(1).replace(/\.0$/, '')}
+            tickFormatter={formatRpmTick}
           />
         )}
       </div>

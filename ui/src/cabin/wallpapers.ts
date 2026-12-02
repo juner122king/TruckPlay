@@ -68,6 +68,9 @@ export function allWallpaperSources(wallpapers: Wallpaper[]): string[] {
  * stutter, because the GPU would scale or re-render the full source every frame.
  */
 export async function prepareWallpaper(src: string, width: number, height: number): Promise<string> {
+  // Solid-colour inline plain SVGs need no bitmap re-encoding.
+  if (src.startsWith('data:image/svg+xml,')) return src
+
   const image = new Image()
   image.src = src
   await image.decode()
@@ -92,6 +95,7 @@ export async function prepareWallpaper(src: string, width: number, height: numbe
   context.imageSmoothingQuality = 'high'
   context.drawImage(image, cropX, cropY, cropWidth, cropHeight, 0, 0, width, height)
 
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+  const webp = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.92))
+  const blob = webp ?? (await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png')))
   return blob ? URL.createObjectURL(blob) : src
 }

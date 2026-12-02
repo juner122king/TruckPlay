@@ -69,20 +69,18 @@ export function DouyinPlayer() {
   return open ? <OpenDouyinPlayer /> : null
 }
 
-function useDouyinPosition(): { time: number; duration: number } {
+function useDouyinPosition(visible: boolean, intervalMs: number): { time: number; duration: number } {
   const playback = useDouyin((s) => s.playback)
   const playing = useDouyin((s) => s.playing)
   const [now, setNow] = useState(() => performance.now())
   const active = Boolean(playing || playback?.status === 'playing')
 
   useEffect(() => {
-    if (!active) return
-    let frame = requestAnimationFrame(function tick() {
-      setNow(performance.now())
-      frame = requestAnimationFrame(tick)
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [active])
+    if (!visible || !active) return
+    setNow(performance.now())
+    const timer = setInterval(() => setNow(performance.now()), intervalMs)
+    return () => clearInterval(timer)
+  }, [visible, active, intervalMs])
 
   const time = positionOf(playback, active ? now : (playback?.at ?? now))
   return { time, duration: playback?.duration || 0 }
@@ -452,7 +450,7 @@ function OpenDouyinPlayer() {
       {/* Bottom Glass Controls */}
       {!showDrawer && (
         <div className="dy-player-bottom">
-          <PlayerProgressBar onTouch={touch} />
+          <PlayerProgressBar active={controls} onTouch={touch} />
 
           <div className="dy-player-controls">
             <button
@@ -470,7 +468,7 @@ function OpenDouyinPlayer() {
             <PlayerVolumeControl onTouch={touch} />
 
             <div className="dy-pglass dy-ppill dy-ptime">
-              <PlayerTimeDisplay />
+              <PlayerTimeDisplay active={controls} />
             </div>
 
             <span className="dy-pspacer" />
@@ -633,12 +631,13 @@ function OpenDouyinPlayer() {
   )
 }
 
-function PlayerProgressBar({ onTouch }: { onTouch: () => void }) {
-  const { time, duration } = useDouyinPosition()
+function PlayerProgressBar({ active, onTouch }: { active: boolean; onTouch: () => void }) {
+  const { time, duration } = useDouyinPosition(active, 100)
   const [dragging, setDragging] = useState<number | null>(null)
   const shown = dragging ?? time
   const safeDuration = duration || 1
-  const pct = Math.min(100, Math.max(0, (shown / safeDuration) * 100))
+  const ratio = Math.min(1, Math.max(0, shown / safeDuration))
+  const pct = ratio * 100
 
   const calc = (el: HTMLElement, clientX: number) => {
     const rect = el.getBoundingClientRect()
@@ -673,15 +672,18 @@ function PlayerProgressBar({ onTouch }: { onTouch: () => void }) {
       onPointerCancel={() => setDragging(null)}
     >
       <div className="dy-progress-track">
-        <div className="dy-progress-fill" style={{ width: `${pct}%` }} />
+        <div
+          className="dy-progress-fill"
+          style={{ width: '100%', transformOrigin: 'left center', transform: `scaleX(${ratio})` }}
+        />
         <div className="dy-progress-thumb" style={{ left: `${pct}%` }} />
       </div>
     </div>
   )
 }
 
-function PlayerTimeDisplay() {
-  const { time, duration } = useDouyinPosition()
+function PlayerTimeDisplay({ active }: { active: boolean }) {
+  const { time, duration } = useDouyinPosition(active, 1000)
   return (
     <span>
       {formatClock(time)} / {formatClock(duration)}

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import { createAsking } from '../asking'
 import { isFading, stopFade } from '../fade'
 import {
@@ -1009,29 +1010,44 @@ export function addToLibrary(id: string, words: { added: string }): void {
 /** What Apple Music plays, as the Dashboard's Now Playing takes music, and its cover; `null` while nothing
  * does. */
 export function useAppleMusicSource(): { source: MediaSource; artwork: string | null } | null {
-  const playback = useAppleMusic((state) => state.playback)
+  const display = useAppleMusic(
+    useShallow((state) => {
+      const playback = state.playback
+      const track = currentTrack(playback)
+      if (!playback || !track) return null
+      return {
+        title: track.name,
+        artist: track.artist,
+        album: track.album,
+        artwork: track.image,
+        playing: playback.playing,
+        duration: playback.duration,
+        shuffle: playback.shuffle,
+        repeat: playback.repeat,
+      }
+    }),
+  )
   return useMemo(() => {
-    const track = currentTrack(playback)
-    if (!playback || !track) return null
+    if (!display) return null
     return {
       source: {
         id: 'westplay-apple-music',
         service: 'appleMusic',
-        title: track.name,
-        artist: track.artist,
-        album: track.album,
+        title: display.title,
+        artist: display.artist,
+        album: display.album,
         artwork: null,
-        status: playback.playing ? 'playing' : 'paused',
-        positionMs: playback.position * 1000,
-        positionAt: Math.round(performance.timeOrigin + playback.at),
-        durationMs: playback.duration * 1000,
+        status: display.playing ? 'playing' : 'paused',
+        positionMs: 0,
+        positionAt: 0,
+        durationMs: display.duration * 1000,
         controls: { playPause: true, next: true, previous: true, shuffle: true, repeat: true },
-        shuffle: playback.shuffle,
-        repeat: playback.repeat === 'one' ? 'track' : playback.repeat === 'all' ? 'list' : 'off',
+        shuffle: display.shuffle,
+        repeat: display.repeat === 'one' ? 'track' : display.repeat === 'all' ? 'list' : 'off',
       },
-      artwork: track.image,
+      artwork: display.artwork,
     }
-  }, [playback])
+  }, [display])
 }
 
 /** Whether Apple Music plays now. */

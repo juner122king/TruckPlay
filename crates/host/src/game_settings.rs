@@ -5,7 +5,9 @@
 //! a change in the game's menu applies.
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 /// How far the game turns the interior camera at full lock, at a multiplier of 100% (degrees). The game
 /// doesn't say: as it looked in the game (45 each way).
@@ -64,33 +66,47 @@ impl CameraSettings {
     }
 }
 
-/// The settings, checked every [`EVERY`] and re-read only when `config_local.cfg` changed on disk.
+fn pack_camera(settings: CameraSettings) -> u64 {
+    ((settings.steering as u64) << 32) | u64::from(settings.steering_multiplier.to_bits())
+}
+
+fn unpack_camera(packed: u64) -> CameraSettings {
+    CameraSettings { steering: (packed >> 32) != 0, steering_multiplier: f32::from_bits(packed as u32) }
+}
+
+/// The settings, polled on a background thread every [`EVERY`] and re-read only when `config_local.cfg` changed on disk,
+/// so calling [`Self::camera`] on the STA host thread performs zero disk I/O and zero locks.
 pub struct GameSettings {
-    settings: CameraSettings,
-    read_at: Option<Instant>,
-    source: Option<(PathBuf, SystemTime)>,
+    packed: Arc<AtomicU64>,
+    _ending: crate::worker::Ending,
 }
 
 impl GameSettings {
     pub fn new() -> Self {
-        Self { settings: CameraSettings::default(), read_at: None, source: None }
+        let packed = Arc::new(AtomicU64::new(pack_camera(CameraSettings::default())));
+        let (ending, ended) = crate::worker::ending();
+        let writer = Arc::clone(&packed);
+        let _ = std::thread::Builder::new().name("westplay-game-settings".into()).spawn(move || {
+            let mut source: Option<(PathBuf, SystemTime)> = None;
+            while !ended.now() {
+                if let Some((modified, path)) = latest_profile_config() {
+                    let unchanged = source
+                        .as_ref()
+                        .is_some_and(|(prev_path, prev_mod)| *prev_path == path && *prev_mod == modified);
+                    if !unchanged && let Ok(text) = std::fs::read_to_string(&path) {
+                        let parsed = CameraSettings::read(&text);
+                        writer.store(pack_camera(parsed), Ordering::Release);
+                        source = Some((path, modified));
+                    }
+                }
+                ended.sleep(EVERY);
+            }
+        });
+        Self { packed, _ending: ending }
     }
 
     pub fn camera(&mut self) -> CameraSettings {
-        if self.read_at.is_none_or(|at| at.elapsed() >= EVERY) {
-            self.read_at = Some(Instant::now());
-            if let Some((modified, path)) = latest_profile_config() {
-                let unchanged = self
-                    .source
-                    .as_ref()
-                    .is_some_and(|(prev_path, prev_mod)| *prev_path == path && *prev_mod == modified);
-                if !unchanged && let Ok(text) = std::fs::read_to_string(&path) {
-                    self.settings = CameraSettings::read(&text);
-                    self.source = Some((path, modified));
-                }
-            }
-        }
-        self.settings
+        unpack_camera(self.packed.load(Ordering::Acquire))
     }
 }
 

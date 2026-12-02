@@ -36,22 +36,31 @@ export interface AssistAnalysis {
   aheadSemaphore: (SemaphoreInfo & EgoPoint) | null
 }
 
+export interface ProjectedPoint {
+  x: number
+  y: number
+  scale: number
+}
+
+const TWO_PI = Math.PI * 2
+const CAM_BACK = 14.5
+const CAM_HEIGHT = 6.8
+const CAM_PITCH = 0.24 // looking gently downward onto the road
+const COS_PITCH = Math.cos(CAM_PITCH)
+const SIN_PITCH = Math.sin(CAM_PITCH)
+
 /**
  * Converts SCS world coordinates `(wx, wz)` into the player's ego frame (`right`, `forward`).
  * SCS heading is in turns `[0, 1)`: 0 = north (`-z`), increasing counterclockwise (west = `0.25`, `-x`).
  */
-export function worldToEgo(
-  wx: number,
-  wz: number,
-  px: number,
-  pz: number,
-  headingTurns: number,
-): EgoPoint {
-  const rad = headingTurns * Math.PI * 2
-  const fx = -Math.sin(rad)
-  const fz = -Math.cos(rad)
-  const rx = Math.cos(rad)
-  const rz = -Math.sin(rad)
+export function worldToEgo(wx: number, wz: number, px: number, pz: number, headingTurns: number): EgoPoint {
+  const rad = headingTurns * TWO_PI
+  const sin = Math.sin(rad)
+  const cos = Math.cos(rad)
+  const fx = -sin
+  const fz = -cos
+  const rx = cos
+  const rz = -sin
   const dx = wx - px
   const dz = wz - pz
   return {
@@ -61,16 +70,37 @@ export function worldToEgo(
 }
 
 export function normalizeAngle(rad: number): number {
-  let a = rad % (Math.PI * 2)
-  if (a > Math.PI) a -= Math.PI * 2
-  if (a < -Math.PI) a += Math.PI * 2
+  let a = rad % TWO_PI
+  if (a > Math.PI) a -= TWO_PI
+  if (a < -Math.PI) a += TWO_PI
   return a
 }
 
-export interface ProjectedPoint {
-  x: number
-  y: number
-  scale: number
+/**
+ * Zero-allocation pinhole 3D projection writing into caller-provided `out`.
+ * Returns `false` when the point lies behind or too close to the camera plane.
+ */
+export function projectEgoInto(
+  right: number,
+  up: number,
+  forward: number,
+  width: number,
+  height: number,
+  out: ProjectedPoint,
+): boolean {
+  const depth = forward + CAM_BACK
+  if (depth <= 1.2) return false
+
+  const yRel = up - CAM_HEIGHT
+  const zCam = depth * COS_PITCH - yRel * SIN_PITCH
+  if (zCam <= 0.8) return false
+
+  const yCam = yRel * COS_PITCH + depth * SIN_PITCH
+  const scale = (width * 0.62) / zCam
+  out.x = width * 0.5 + right * scale
+  out.y = height * 0.34 - yCam * scale
+  out.scale = scale
+  return true
 }
 
 /**
@@ -83,33 +113,25 @@ export function projectEgo(
   width: number,
   height: number,
 ): ProjectedPoint | null {
-  const camBack = 14.5
-  const camHeight = 6.8
-  const pitch = 0.24 // looking gently downward onto the road
-  const depth = forward + camBack
-  if (depth <= 1.2) return null
-
-  const cosP = Math.cos(pitch)
-  const sinP = Math.sin(pitch)
-  const yRel = up - camHeight
-  const zCam = depth * cosP - yRel * sinP
-  const yCam = yRel * cosP + depth * sinP
-  if (zCam <= 0.8) return null
-
-  const focal = width * 0.62
-  const scale = focal / zCam
-  const cx = width * 0.5
-  const horizonY = height * 0.34
-  return {
-    x: cx + right * scale,
-    y: horizonY - yCam * scale,
-    scale,
-  }
+  const out: ProjectedPoint = { x: 0, y: 0, scale: 0 }
+  return projectEgoInto(right, up, forward, width, height, out) ? out : null
 }
+
+// Single-slot memoization cache keyed by input values & array references.
+let cachedScene: {
+  px: number
+  pz: number
+  headingTurns: number
+  traffic: TrafficVehicle[]
+  nearbyPlayers: NearbyPlayerPoint[]
+  semaphores: SemaphoreInfo[]
+  result: AssistAnalysis
+} | null = null
 
 /**
  * Merges single-player AI traffic + TruckersMP nearby players into ego-frame vehicles, identifies the ACC lead
  * vehicle, computes left/right blind-spot warnings, and locates the closest ahead traffic signal.
+ * Memoized by input coordinates & array references to avoid redundant work across 60fps canvas frames.
  */
 export function analyzeAssistScene(
   px: number,
@@ -119,16 +141,41 @@ export function analyzeAssistScene(
   nearbyPlayers: NearbyPlayerPoint[],
   semaphores: SemaphoreInfo[],
 ): AssistAnalysis {
+  if (
+    cachedScene &&
+    cachedScene.px === px &&
+    cachedScene.pz === pz &&
+    cachedScene.headingTurns === headingTurns &&
+    cachedScene.traffic === traffic &&
+    cachedScene.nearbyPlayers === nearbyPlayers &&
+    cachedScene.semaphores === semaphores
+  ) {
+    return cachedScene.result
+  }
+
+  // Precompute heading basis once for all vehicles, players, and semaphores.
+  const rad = headingTurns * TWO_PI
+  const sin = Math.sin(rad)
+  const cos = Math.cos(rad)
+  const fx = -sin
+  const fz = -cos
+  const rx = cos
+  const rz = -sin
+
   const vehicles: AssistVehicle[] = []
 
-  for (const v of traffic) {
-    const ego = worldToEgo(v.x, v.z, px, pz, headingTurns)
-    if (ego.forward < -22 || ego.forward > 155 || Math.abs(ego.right) > 30) continue
-    const relYaw = normalizeAngle((v.heading - headingTurns) * Math.PI * 2)
+  for (let i = 0; i < traffic.length; i++) {
+    const v = traffic[i]
+    const dx = v.x - px
+    const dz = v.z - pz
+    const right = dx * rx + dz * rz
+    const forward = dx * fx + dz * fz
+    if (forward < -22 || forward > 155 || Math.abs(right) > 30) continue
+    const relYaw = normalizeAngle((v.heading - headingTurns) * TWO_PI)
     vehicles.push({
       id: v.id,
-      right: ego.right,
-      forward: ego.forward,
+      right,
+      forward,
       relYaw,
       speed: v.speed,
       width: v.width || 2.0,
@@ -144,16 +191,20 @@ export function analyzeAssistScene(
     })
   }
 
-  for (const p of nearbyPlayers) {
-    const ego = worldToEgo(p.x, p.z, px, pz, headingTurns)
-    if (ego.forward < -22 || ego.forward > 155 || Math.abs(ego.right) > 30) continue
-    // Avoid duplicating a vehicle already close to an AI slot
-    if (Math.hypot(ego.right, ego.forward) < 1.5) continue
+  for (let i = 0; i < nearbyPlayers.length; i++) {
+    const p = nearbyPlayers[i]
+    const dx = p.x - px
+    const dz = p.z - pz
+    const right = dx * rx + dz * rz
+    const forward = dx * fx + dz * fz
+    if (forward < -22 || forward > 155 || Math.abs(right) > 30) continue
+    // Avoid duplicating a vehicle already close to an AI slot (squared distance avoids hypot).
+    if (right * right + forward * forward < 2.25) continue
     vehicles.push({
       id: 900_000 + p.id,
-      right: ego.right,
-      forward: ego.forward,
-      relYaw: normalizeAngle((p.heading - headingTurns) * Math.PI * 2),
+      right,
+      forward,
+      relYaw: normalizeAngle((p.heading - headingTurns) * TWO_PI),
       speed: 0,
       width: 2.55,
       height: 3.9,
@@ -175,7 +226,8 @@ export function analyzeAssistScene(
   let leftBlindSpot = false
   let rightBlindSpot = false
 
-  for (const v of vehicles) {
+  for (let i = 0; i < vehicles.length; i++) {
+    const v = vehicles[i]
     const sameDirection = Math.abs(v.relYaw) < Math.PI * 0.45
     if (sameDirection && v.forward > 4 && v.forward < 105 && Math.abs(v.right) < 2.2) {
       if (!leadVehicle || v.forward < leadVehicle.forward) {
@@ -189,16 +241,22 @@ export function analyzeAssistScene(
   }
 
   let aheadSemaphore: (SemaphoreInfo & EgoPoint) | null = null
-  for (const s of semaphores) {
+  for (let i = 0; i < semaphores.length; i++) {
+    const s = semaphores[i]
     if (s.state === 4) continue
-    const ego = worldToEgo(s.x, s.z, px, pz, headingTurns)
-    if (ego.forward < 3 || ego.forward > 95 || Math.abs(ego.right) > 16) continue
-    if (!aheadSemaphore || ego.forward < aheadSemaphore.forward) {
-      aheadSemaphore = { ...s, ...ego }
+    const dx = s.x - px
+    const dz = s.z - pz
+    const right = dx * rx + dz * rz
+    const forward = dx * fx + dz * fz
+    if (forward < 3 || forward > 95 || Math.abs(right) > 16) continue
+    if (!aheadSemaphore || forward < aheadSemaphore.forward) {
+      aheadSemaphore = { ...s, right, forward }
     }
   }
 
-  return { vehicles, leadVehicle, leftBlindSpot, rightBlindSpot, aheadSemaphore }
+  const result: AssistAnalysis = { vehicles, leadVehicle, leftBlindSpot, rightBlindSpot, aheadSemaphore }
+  cachedScene = { px, pz, headingTurns, traffic, nearbyPlayers, semaphores, result }
+  return result
 }
 
 /** Generates reverse-gear curved wheel trajectory polylines (left & right wheel tracks). */

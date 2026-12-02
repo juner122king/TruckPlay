@@ -118,10 +118,11 @@ function OpenVideoPlayer() {
   const draggingSeek = dragPosition !== null
 
   useEffect(() => {
-    if (!playing) return
+    if (!playing || !controls) return
+    setNow(performance.now())
     const timer = window.setInterval(() => setNow(performance.now()), 250)
     return () => window.clearInterval(timer)
-  }, [playing])
+  }, [playing, controls])
 
   useEffect(() => {
     if (!skipInd) return
@@ -141,7 +142,8 @@ function OpenVideoPlayer() {
   }
 
   useEffect(() => {
-    if (!controls || !playing || speedOpen || playlistOpen || ended || hasError || draggingSeek || draggingVolume) return
+    if (!controls || !playing || speedOpen || playlistOpen || ended || hasError || draggingSeek || draggingVolume)
+      return
     const timer = window.setTimeout(() => setControls(false), CONTROLS_MS)
     return () => window.clearTimeout(timer)
   }, [controls, playing, speedOpen, playlistOpen, ended, hasError, draggingSeek, draggingVolume])
@@ -465,7 +467,12 @@ function OpenVideoPlayer() {
             }
           }}
         >
-          <div className="pl-video-drawer pl-video-glass" role="dialog" aria-modal="true" aria-label={text.player.playlist}>
+          <div
+            className="pl-video-drawer pl-video-glass"
+            role="dialog"
+            aria-modal="true"
+            aria-label={text.player.playlist}
+          >
             <div className="pl-video-drawer-head">
               <h3>
                 {text.player.playlist} <span className="pl-video-drawer-count">{videos.length}</span>
@@ -697,7 +704,15 @@ function OpenVideoPlayer() {
 }
 
 const ShuffleIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={2.2}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
     <path d="M3 7h3.5c2 0 3.2 1 4.3 2.6l2.4 4.8c1.1 1.6 2.3 2.6 4.3 2.6H21" />
     <path d="M3 17h3.5c1.6 0 2.7-.6 3.6-1.7M13.9 8.7c.9-1.1 2-1.7 3.6-1.7H21" />
     <path d="m18 4 3 3-3 3M18 14l3 3-3 3" />
@@ -705,14 +720,30 @@ const ShuffleIcon = () => (
 )
 
 const RepeatIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={2.2}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
     <path d="M4 11V9a3 3 0 0 1 3-3h13M17 3l3 3-3 3" />
     <path d="M20 13v2a3 3 0 0 1-3 3H4M7 21l-3-3 3-3" />
   </svg>
 )
 
 const RepeatOneIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={2.2}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
     <path d="M4 11V9a3 3 0 0 1 3-3h13M17 3l3 3-3 3" />
     <path d="M20 13v2a3 3 0 0 1-3 3H4M7 21l-3-3 3-3" />
     <path d="M11 10.5 12.5 9.5v5" strokeWidth={1.8} />
@@ -720,7 +751,15 @@ const RepeatOneIcon = () => (
 )
 
 const FilmIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={2}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
     <rect x="3" y="5" width="18" height="14" rx="2.5" />
     <path d="M10 9.2 15.2 12 10 14.8Z" fill="currentColor" stroke="none" />
   </svg>

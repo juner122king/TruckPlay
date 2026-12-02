@@ -1818,11 +1818,18 @@
 
 .shell .xm-now-backdrop img {
   position: absolute;
-  inset: -15%;
-  width: 130%;
-  height: 130%;
+  left: 50%;
+  top: 50%;
+  width: 45%;
+  height: 45%;
   object-fit: cover;
-  filter: blur(80px) saturate(150%);
+  transform: translate(-50%, -50%) scale(2.9);
+  filter: blur(28px) saturate(150%);
+}
+
+.shell[data-lite] .xm-now-backdrop img {
+  filter: saturate(120%);
+  opacity: 0.35;
 }
 
 .shell .xm-now-backdrop::after {

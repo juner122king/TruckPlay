@@ -12,12 +12,12 @@ interface Layer {
 
 /**
  * The wallpaper behind everything. A change of image crossfades: the incoming layer fades in on top of
- * the outgoing one, which is removed once the fade is over. Every wallpaper is prepared as a screen-sized
- * bitmap up front so the fade never stutters.
+ * the outgoing one, which is removed once the fade is over. Only the active wallpaper is prepared immediately
+ * at startup; remaining variants warm up opportunistically when idle.
  */
 export function Wallpaper({ src }: { src: string }) {
   const [layers, setLayers] = useState<Layer[]>([{ src, key: 0 }])
-  const prepared = usePreparedWallpapers()
+  const prepared = usePreparedWallpapers(src)
 
   // A new image starts a crossfade. Adjusting state while rendering (instead of in an effect) is React's
   // pattern for state that follows a prop: the new layer is there in the very first render with it.
@@ -41,9 +41,8 @@ export function Wallpaper({ src }: { src: string }) {
   )
 }
 
-/** Screen-sized bitmaps of every wallpaper image, by source; filled in as they become ready (each once, the
- * player's own too, as they're added). */
-function usePreparedWallpapers(): Record<string, string> {
+/** Screen-sized bitmaps of wallpapers: prepares `activeSrc` right away and defers all other variants to idle time. */
+function usePreparedWallpapers(activeSrc: string): Record<string, string> {
   const wallpapers = useWallpapers()
   const [prepared, setPrepared] = useState<Record<string, string>>({})
   const started = useRef(new Set<string>())
@@ -52,20 +51,57 @@ function usePreparedWallpapers(): Record<string, string> {
   const sources = allWallpaperSources(wallpapers)
   const key = sources.join('\n')
 
+  const prepareOne = (source: string) => {
+    if (started.current.has(source)) return
+    started.current.add(source)
+    prepareWallpaper(source, window.innerWidth, window.innerHeight)
+      .then((url) => {
+        if (url !== source) urls.current.push(url)
+        if (alive.current) setPrepared((current) => ({ ...current, [source]: url }))
+      })
+      .catch((error: unknown) => console.warn(`cannot prepare wallpaper ${source}`, error))
+  }
+
+  // Always prepare the currently active wallpaper immediately.
   useEffect(() => {
-    for (const source of sources) {
-      if (started.current.has(source)) continue
-      started.current.add(source)
-      prepareWallpaper(source, window.innerWidth, window.innerHeight)
-        .then((url) => {
-          urls.current.push(url)
-          if (alive.current) setPrepared((current) => ({ ...current, [source]: url }))
-        })
-        .catch((error: unknown) => console.warn(`cannot prepare wallpaper ${source}`, error))
+    if (activeSrc) prepareOne(activeSrc)
+  }, [activeSrc])
+
+  // Warm remaining variants lazily on idle so boot never blocks encoding unseen wallpapers.
+  useEffect(() => {
+    const rest = sources.filter((source) => source !== activeSrc && !started.current.has(source))
+    if (rest.length === 0) return
+    let cancelled = false
+    let idleId: number | null = null
+    let timerId: ReturnType<typeof setTimeout> | null = null
+    let idx = 0
+
+    const next = () => {
+      if (cancelled || !alive.current || idx >= rest.length) return
+      prepareOne(rest[idx++])
+      if (idx < rest.length) schedule()
     }
-    // Keyed by the sources themselves: each is prepared once, whatever came before it.
+
+    const schedule = () => {
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(next, { timeout: 6000 })
+      } else {
+        timerId = setTimeout(next, 2000)
+      }
+    }
+
+    timerId = setTimeout(schedule, 2500)
+    return () => {
+      cancelled = true
+      if (timerId !== null) clearTimeout(timerId)
+      if (idleId !== null && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleId)
+      }
+    }
+    // Keyed by the sources list itself.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
+
   useEffect(() => {
     alive.current = true
     const made = urls.current

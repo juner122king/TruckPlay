@@ -1,11 +1,11 @@
-import { useEffect, useRef } from 'react'
-import { type ClusterState } from '../state/clusterStore'
+import { memo, useEffect, useRef } from 'react'
+import { assistLiveRef, type ClusterState } from '../state/clusterStore'
 import {
   type AssistVehicle,
+  type ProjectedPoint,
   analyzeAssistScene,
-  projectEgo,
+  projectEgoInto,
   reverseTrajectory,
-  worldToEgo,
 } from './assistLogic'
 
 interface Props {
@@ -20,16 +20,6 @@ interface SmoothedVeh {
   lastSeen: number
 }
 
-const CAM_BACK = 14.5
-
-function drawPolygon(ctx: CanvasRenderingContext2D, pts: [number, number][]) {
-  if (pts.length < 3) return
-  ctx.beginPath()
-  ctx.moveTo(pts[0][0], pts[0][1])
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1])
-  ctx.closePath()
-}
-
 interface PrismPalette {
   roof: string
   side: string
@@ -38,9 +28,260 @@ interface PrismPalette {
   edge?: string
 }
 
+interface VehicleDrawPal {
+  body: PrismPalette
+  bodyUpper: PrismPalette
+  cabin: PrismPalette
+}
+
+const CAM_BACK = 14.5
+const TWO_PI = Math.PI * 2
+const NORMAL_FRAME_MS = 15.5 // ~60fps cap (avoids 120-240Hz overdraw while keeping 60Hz vsync smooth)
+const LITE_FRAME_MS = 32.0 // ~30fps cap in Lite mode
+
+// Hoisted static palettes (zero per-frame object allocations)
+const BLIND_BODY_PAL: PrismPalette = {
+  roof: '#ff6961',
+  side: '#c8342d',
+  rear: '#9f231e',
+  front: '#b32d27',
+  edge: 'rgba(255,255,255,0.18)',
+}
+const BLIND_BODY_UPPER_PAL: PrismPalette = { ...BLIND_BODY_PAL, rear: BLIND_BODY_PAL.side }
+const BLIND_CABIN_PAL: PrismPalette = {
+  roof: '#ff857d',
+  side: '#1a202c',
+  rear: '#141923',
+  front: '#1e2533',
+  edge: 'rgba(255,255,255,0.08)',
+}
+
+const LEAD_BODY_PAL: PrismPalette = {
+  roof: '#dce8f8',
+  side: '#8398b3',
+  rear: '#5f728b',
+  front: '#6e839e',
+  edge: 'rgba(255,255,255,0.2)',
+}
+const LEAD_BODY_UPPER_PAL: PrismPalette = { ...LEAD_BODY_PAL, rear: LEAD_BODY_PAL.side }
+const LEAD_CABIN_PAL: PrismPalette = {
+  roof: '#eaf2fc',
+  side: '#1a202c',
+  rear: '#141923',
+  front: '#1e2533',
+  edge: 'rgba(255,255,255,0.08)',
+}
+
+const POLICE_BODY_PAL: PrismPalette = {
+  roof: '#8cbcff',
+  side: '#3d6ea8',
+  rear: '#2c5382',
+  front: '#356299',
+  edge: 'rgba(255,255,255,0.16)',
+}
+const POLICE_BODY_UPPER_PAL: PrismPalette = { ...POLICE_BODY_PAL, rear: POLICE_BODY_PAL.side }
+
+const NORMAL_BODY_PAL: PrismPalette = {
+  roof: '#98a2b3',
+  side: '#525b6b',
+  rear: '#3c4352',
+  front: '#474f60',
+  edge: 'rgba(255,255,255,0.12)',
+}
+const NORMAL_BODY_UPPER_PAL: PrismPalette = { ...NORMAL_BODY_PAL, rear: NORMAL_BODY_PAL.side }
+const NORMAL_CABIN_PAL: PrismPalette = {
+  roof: '#aeb7c6',
+  side: '#1a202c',
+  rear: '#141923',
+  front: '#1e2533',
+  edge: 'rgba(255,255,255,0.08)',
+}
+
+const EGO_BODY_PAL: PrismPalette = {
+  roof: '#f4f6fa',
+  side: '#a5aebd',
+  rear: '#7c8596',
+  front: '#8d97a8',
+  edge: 'rgba(255, 255, 255, 0.26)',
+}
+const EGO_BODY_UPPER_PAL: PrismPalette = { ...EGO_BODY_PAL, rear: EGO_BODY_PAL.side }
+const EGO_CABIN_PAL: PrismPalette = {
+  roof: '#ffffff',
+  side: '#171c26',
+  rear: '#121620',
+  front: '#1e2432',
+  edge: 'rgba(255, 255, 255, 0.14)',
+}
+const EGO_TRAILER_PAL: PrismPalette = {
+  roof: '#e4e8ef',
+  side: '#919aa9',
+  rear: '#677080',
+  front: '#7b8494',
+  edge: 'rgba(255, 255, 255, 0.2)',
+}
+
+const PAL_BLIND: VehicleDrawPal = { body: BLIND_BODY_PAL, bodyUpper: BLIND_BODY_UPPER_PAL, cabin: BLIND_CABIN_PAL }
+const PAL_LEAD: VehicleDrawPal = { body: LEAD_BODY_PAL, bodyUpper: LEAD_BODY_UPPER_PAL, cabin: LEAD_CABIN_PAL }
+const PAL_POLICE: VehicleDrawPal = { body: POLICE_BODY_PAL, bodyUpper: POLICE_BODY_UPPER_PAL, cabin: NORMAL_CABIN_PAL }
+const PAL_NORMAL: VehicleDrawPal = { body: NORMAL_BODY_PAL, bodyUpper: NORMAL_BODY_UPPER_PAL, cabin: NORMAL_CABIN_PAL }
+const PAL_EGO: VehicleDrawPal = { body: EGO_BODY_PAL, bodyUpper: EGO_BODY_UPPER_PAL, cabin: EGO_CABIN_PAL }
+const PAL_EGO_TRAILER: VehicleDrawPal = { body: EGO_TRAILER_PAL, bodyUpper: EGO_TRAILER_PAL, cabin: EGO_CABIN_PAL }
+
+// Preallocated module-level flat scratch buffers (zero GC per frame)
+const pTmp0: ProjectedPoint = { x: 0, y: 0, scale: 0 }
+const pTmp1: ProjectedPoint = { x: 0, y: 0, scale: 0 }
+const pTmp2: ProjectedPoint = { x: 0, y: 0, scale: 0 }
+const pTmp3: ProjectedPoint = { x: 0, y: 0, scale: 0 }
+
+const prismWX = new Float64Array(4)
+const prismWZ = new Float64Array(4)
+const prismBX = new Float64Array(4)
+const prismBY = new Float64Array(4)
+const prismTX = new Float64Array(4)
+const prismTY = new Float64Array(4)
+const prismSX = new Float64Array(4)
+const prismSY = new Float64Array(4)
+
+const FACE_I = [0, 1, 2, 3] as const
+const FACE_J = [1, 2, 3, 0] as const
+const FACE_NX = [0, 1, 0, -1] as const
+const FACE_NZ = [-1, 0, 1, 0] as const
+const visFaceIdx = new Int32Array(4)
+const visFaceDist = new Float64Array(4)
+
+// Preallocated ribbon strip buffers (max 32 points each side)
+const stripLX = new Float64Array(32)
+const stripLY = new Float64Array(32)
+const stripRX = new Float64Array(32)
+const stripRY = new Float64Array(32)
+
+// Reusable mutable palette for faded roadside buildings
+const bldgPal: PrismPalette = { roof: '', side: '', rear: '', front: '' }
+
+// Lane depth bands (3 width buckets for perspective taper with minimal draw calls)
+const BAND_BOUNDS = [
+  { minZ: 52, maxZ: 124, widthScale: 0.42 },
+  { minZ: 16, maxZ: 52, widthScale: 0.72 },
+  { minZ: -10, maxZ: 16, widthScale: 1.0 },
+] as const
+
+interface GradientCache {
+  ctx: CanvasRenderingContext2D
+  w: number
+  h: number
+  accent: string
+  bgDay: CanvasGradient
+  bgNight: CanvasGradient
+  asphalt: CanvasGradient
+  blindSpot: CanvasGradient
+  navRibbon: CanvasGradient
+  playerHeadlight: CanvasGradient | null
+  laneEdge: CanvasGradient
+  laneDashWhite: CanvasGradient
+  laneYellowPrimary: CanvasGradient
+  laneYellowSecondary: CanvasGradient
+}
+
+function makeVerticalFadeGradient(
+  ctx: CanvasRenderingContext2D,
+  h: number,
+  rgb: string,
+  maxAlpha: number,
+): CanvasGradient {
+  const g = ctx.createLinearGradient(0, h * 0.34, 0, h * 0.96)
+  g.addColorStop(0, `rgba(${rgb}, 0)`)
+  g.addColorStop(0.22, `rgba(${rgb}, ${(maxAlpha * 0.35).toFixed(3)})`)
+  g.addColorStop(0.62, `rgba(${rgb}, ${(maxAlpha * 0.85).toFixed(3)})`)
+  g.addColorStop(1, `rgba(${rgb}, ${maxAlpha.toFixed(3)})`)
+  return g
+}
+
+function buildGradientCache(ctx: CanvasRenderingContext2D, w: number, h: number, accent: string): GradientCache {
+  const bgDay = ctx.createLinearGradient(0, 0, 0, h)
+  bgDay.addColorStop(0, '#000000')
+  bgDay.addColorStop(0.32, '#06080d')
+  bgDay.addColorStop(0.5, '#0a0d13')
+  bgDay.addColorStop(1, '#020305')
+
+  const bgNight = ctx.createLinearGradient(0, 0, 0, h)
+  bgNight.addColorStop(0, '#000000')
+  bgNight.addColorStop(0.32, '#030407')
+  bgNight.addColorStop(0.5, '#06080c')
+  bgNight.addColorStop(1, '#020305')
+
+  const asphalt = ctx.createLinearGradient(0, h * 0.34, 0, h)
+  asphalt.addColorStop(0, 'rgba(18, 21, 28, 0.0)')
+  asphalt.addColorStop(0.28, 'rgba(20, 24, 31, 0.72)')
+  asphalt.addColorStop(0.75, 'rgba(16, 19, 25, 0.96)')
+  asphalt.addColorStop(1, 'rgba(11, 13, 18, 1)')
+
+  const blindSpot = ctx.createLinearGradient(0, h * 0.55, 0, h)
+  blindSpot.addColorStop(0, 'rgba(255, 69, 58, 0.04)')
+  blindSpot.addColorStop(0.5, 'rgba(255, 69, 58, 0.24)')
+  blindSpot.addColorStop(1, 'rgba(255, 69, 58, 0.14)')
+
+  const navRibbon = ctx.createLinearGradient(0, h * 0.36, 0, h * 0.88)
+  navRibbon.addColorStop(0, `${accent}00`)
+  navRibbon.addColorStop(0.38, `${accent}3d`)
+  navRibbon.addColorStop(1, `${accent}6b`)
+
+  let playerHeadlight: CanvasGradient | null = null
+  if (projectEgoInto(0, 0.65, 3.0, w, h, pTmp0) && projectEgoInto(-4.2, 0.06, 30, w, h, pTmp1)) {
+    playerHeadlight = ctx.createLinearGradient(0, pTmp1.y, 0, pTmp0.y)
+    playerHeadlight.addColorStop(0, 'rgba(255, 252, 235, 0.0)')
+    playerHeadlight.addColorStop(1, 'rgba(255, 252, 235, 0.14)')
+  }
+
+  return {
+    ctx,
+    w,
+    h,
+    accent,
+    bgDay,
+    bgNight,
+    asphalt,
+    blindSpot,
+    navRibbon,
+    playerHeadlight,
+    laneEdge: makeVerticalFadeGradient(ctx, h, '235, 235, 245', 0.28),
+    laneDashWhite: makeVerticalFadeGradient(ctx, h, '235, 235, 245', 0.48),
+    laneYellowPrimary: makeVerticalFadeGradient(ctx, h, '255, 204, 0', 0.62),
+    laneYellowSecondary: makeVerticalFadeGradient(ctx, h, '255, 204, 0', 0.55),
+  }
+}
+
+function drawQuad(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+) {
+  ctx.beginPath()
+  ctx.moveTo(x0, y0)
+  ctx.lineTo(x1, y1)
+  ctx.lineTo(x2, y2)
+  ctx.lineTo(x3, y3)
+  ctx.closePath()
+}
+
+function fillRibbonStrip(ctx: CanvasRenderingContext2D, count: number) {
+  if (count < 3) return
+  ctx.beginPath()
+  ctx.moveTo(stripLX[0], stripLY[0])
+  for (let i = 1; i < count; i++) ctx.lineTo(stripLX[i], stripLY[i])
+  for (let i = count - 1; i >= 0; i--) ctx.lineTo(stripRX[i], stripRY[i])
+  ctx.closePath()
+  ctx.fill()
+}
+
 /**
- * Back-face culled, depth-shaded 3D prism renderer.
- * Eliminates internal wireframe bleed-through by testing each vertical face normal against camera view.
+ * Zero-allocation back-face culled, depth-shaded 3D prism renderer.
+ * Uses preallocated flat typed buffers so zero temporary objects/arrays are created per call.
  */
 function drawSculptedPrism(
   ctx: CanvasRenderingContext2D,
@@ -58,104 +299,117 @@ function drawSculptedPrism(
 ) {
   const cos = Math.cos(yaw)
   const sin = Math.sin(yaw)
-  const local: [number, number][] = [
-    [-halfW, -halfL], // 0: rear-left
-    [halfW, -halfL],  // 1: rear-right
-    [halfW, halfL],   // 2: front-right
-    [-halfW, halfL],  // 3: front-left
-  ]
 
-  const worldCorners = local.map(([lx, lz]): [number, number] => [
-    cx + lx * cos - lz * sin,
-    cz + lx * sin + lz * cos,
-  ])
+  // Local corners: 0=(-hw,-hl), 1=(hw,-hl), 2=(hw,hl), 3=(-hw,hl)
+  const hwCos = halfW * cos
+  const hwSin = halfW * sin
+  const hlSin = halfL * sin
+  const hlCos = halfL * cos
 
-  const basePts = worldCorners.map(([wx, wz]) => projectEgo(wx, yBottom, wz, w, hh))
-  const topPts = worldCorners.map(([wx, wz]) => projectEgo(wx, yTop, wz, w, hh))
-  if (basePts.some((p) => !p) || topPts.some((p) => !p)) return
+  prismWX[0] = cx - hwCos + hlSin
+  prismWZ[0] = cz - hwSin - hlCos
+  prismWX[1] = cx + hwCos + hlSin
+  prismWZ[1] = cz + hwSin - hlCos
+  prismWX[2] = cx + hwCos - hlSin
+  prismWZ[2] = cz + hwSin + hlCos
+  prismWX[3] = cx - hwCos - hlSin
+  prismWZ[3] = cz - hwSin + hlCos
 
-  const b = basePts as { x: number; y: number; scale: number }[]
-  const t = topPts as { x: number; y: number; scale: number }[]
-
-  ctx.save()
+  for (let i = 0; i < 4; i++) {
+    const wx = prismWX[i]
+    const wz = prismWZ[i]
+    if (!projectEgoInto(wx, yBottom, wz, w, hh, pTmp0)) return
+    prismBX[i] = pTmp0.x
+    prismBY[i] = pTmp0.y
+    if (!projectEgoInto(wx, yTop, wz, w, hh, pTmp0)) return
+    prismTX[i] = pTmp0.x
+    prismTY[i] = pTmp0.y
+  }
 
   // Soft ground ambient-occlusion contact shadow
   if (castShadow) {
-    const shadowLocal: [number, number][] = [
-      [-halfW * 1.12, -halfL * 1.06],
-      [halfW * 1.12, -halfL * 1.06],
-      [halfW * 1.12, halfL * 1.06],
-      [-halfW * 1.12, halfL * 1.06],
-    ]
-    const sPts = shadowLocal.map(([lx, lz]) =>
-      projectEgo(cx + lx * cos - lz * sin, 0.02, cz + lx * sin + lz * cos, w, hh),
-    )
-    if (sPts.every(Boolean)) {
+    const shwCos = hwCos * 1.12
+    const shwSin = hwSin * 1.12
+    const shlSin = hlSin * 1.06
+    const shlCos = hlCos * 1.06
+    if (
+      projectEgoInto(cx - shwCos + shlSin, 0.02, cz - shwSin - shlCos, w, hh, pTmp0) &&
+      projectEgoInto(cx + shwCos + shlSin, 0.02, cz + shwSin - shlCos, w, hh, pTmp1) &&
+      projectEgoInto(cx + shwCos - shlSin, 0.02, cz + shwSin + shlCos, w, hh, pTmp2) &&
+      projectEgoInto(cx - shwCos - shlSin, 0.02, cz - shwSin + shlCos, w, hh, pTmp3)
+    ) {
+      prismSX[0] = pTmp0.x
+      prismSY[0] = pTmp0.y
+      prismSX[1] = pTmp1.x
+      prismSY[1] = pTmp1.y
+      prismSX[2] = pTmp2.x
+      prismSY[2] = pTmp2.y
+      prismSX[3] = pTmp3.x
+      prismSY[3] = pTmp3.y
       ctx.fillStyle = 'rgba(0, 0, 0, 0.62)'
-      drawPolygon(
-        ctx,
-        (sPts as { x: number; y: number }[]).map((p) => [p.x, p.y]),
-      )
+      drawQuad(ctx, prismSX[0], prismSY[0], prismSX[1], prismSY[1], prismSX[2], prismSY[2], prismSX[3], prismSY[3])
       ctx.fill()
     }
   }
 
-  // Test each vertical face normal against vector from face midpoint to camera (0, -CAM_BACK)
-  const faceDefs: { i: number; j: number; nx: number; nz: number; fill: string }[] = [
-    { i: 0, j: 1, nx: 0, nz: -1, fill: palette.rear },
-    { i: 1, j: 2, nx: 1, nz: 0, fill: palette.side },
-    { i: 2, j: 3, nx: 0, nz: 1, fill: palette.front },
-    { i: 3, j: 0, nx: -1, nz: 0, fill: palette.side },
-  ]
-
-  const visibleFaces = faceDefs
-    .map((f) => {
-      const mx = (worldCorners[f.i][0] + worldCorners[f.j][0]) * 0.5
-      const mz = (worldCorners[f.i][1] + worldCorners[f.j][1]) * 0.5
-      const rnx = f.nx * cos - f.nz * sin
-      const rnz = f.nx * sin + f.nz * cos
-      const toCamX = -mx
-      const toCamZ = -CAM_BACK - mz
-      const dot = rnx * toCamX + rnz * toCamZ
-      const distSq = toCamX * toCamX + toCamZ * toCamZ
-      return { ...f, dot, distSq }
-    })
-    .filter((f) => f.dot > 0)
-    .sort((a, bFace) => bFace.distSq - a.distSq)
-
-  for (const f of visibleFaces) {
-    ctx.fillStyle = f.fill
-    drawPolygon(ctx, [
-      [b[f.i].x, b[f.i].y],
-      [b[f.j].x, b[f.j].y],
-      [t[f.j].x, t[f.j].y],
-      [t[f.i].x, t[f.i].y],
-    ])
-    ctx.fill()
-    if (palette.edge) {
-      ctx.strokeStyle = palette.edge
-      ctx.lineWidth = 0.85
-      ctx.stroke()
+  // Cull back-facing vertical faces against camera (0, -CAM_BACK)
+  let visCount = 0
+  for (let f = 0; f < 4; f++) {
+    const i = FACE_I[f]
+    const j = FACE_J[f]
+    const mx = (prismWX[i] + prismWX[j]) * 0.5
+    const mz = (prismWZ[i] + prismWZ[j]) * 0.5
+    const nx = FACE_NX[f]
+    const nz = FACE_NZ[f]
+    const rnx = nx * cos - nz * sin
+    const rnz = nx * sin + nz * cos
+    const toCamX = -mx
+    const toCamZ = -CAM_BACK - mz
+    if (rnx * toCamX + rnz * toCamZ > 0) {
+      visFaceIdx[visCount] = f
+      visFaceDist[visCount] = toCamX * toCamX + toCamZ * toCamZ
+      visCount++
     }
+  }
+
+  // Insertion sort descending by distance (at most 2-4 faces)
+  for (let a = 1; a < visCount; a++) {
+    const keyIdx = visFaceIdx[a]
+    const keyDist = visFaceDist[a]
+    let b = a - 1
+    while (b >= 0 && visFaceDist[b] < keyDist) {
+      visFaceIdx[b + 1] = visFaceIdx[b]
+      visFaceDist[b + 1] = visFaceDist[b]
+      b--
+    }
+    visFaceIdx[b + 1] = keyIdx
+    visFaceDist[b + 1] = keyDist
+  }
+
+  const edge = palette.edge
+  if (edge) {
+    ctx.strokeStyle = edge
+    ctx.lineWidth = 0.85
+  }
+
+  for (let k = 0; k < visCount; k++) {
+    const f = visFaceIdx[k]
+    const i = FACE_I[f]
+    const j = FACE_J[f]
+    ctx.fillStyle = f === 0 ? palette.rear : f === 2 ? palette.front : palette.side
+    drawQuad(ctx, prismBX[i], prismBY[i], prismBX[j], prismBY[j], prismTX[j], prismTY[j], prismTX[i], prismTY[i])
+    ctx.fill()
+    if (edge) ctx.stroke()
   }
 
   // Sculpted roof (always visible from elevated chase camera)
   ctx.fillStyle = palette.roof
-  drawPolygon(
-    ctx,
-    t.map((p) => [p.x, p.y]),
-  )
+  drawQuad(ctx, prismTX[0], prismTY[0], prismTX[1], prismTY[1], prismTX[2], prismTY[2], prismTX[3], prismTY[3])
   ctx.fill()
-  if (palette.edge) {
-    ctx.strokeStyle = palette.edge
-    ctx.lineWidth = 0.85
-    ctx.stroke()
-  }
-
-  ctx.restore()
+  if (edge) ctx.stroke()
 }
 
-/** Draws a slim rear LED light bar across the tail of a vehicle. */
+/** Draws a slim rear LED light bar across the tail of a vehicle using a wide translucent halo stroke instead of shadowBlur. */
 function drawRearLightBar(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -167,34 +421,43 @@ function drawRearLightBar(
   w: number,
   hh: number,
   color: string,
-  glow: number,
+  braking: boolean,
 ) {
   const cos = Math.cos(yaw)
   const sin = Math.sin(yaw)
-  const pt = (lx: number) =>
-    projectEgo(cx + lx * cos - -halfL * sin, y, cz + lx * sin + -halfL * cos, w, hh)
+  const tailX = cx + halfL * sin
+  const tailZ = cz - halfL * cos
 
-  const l1 = pt(-halfW * 0.86)
-  const l2 = pt(-halfW * 0.44)
-  const r1 = pt(halfW * 0.44)
-  const r2 = pt(halfW * 0.86)
-  if (!l1 || !l2 || !r1 || !r2) return
+  const lx1 = -halfW * 0.86
+  const lx2 = -halfW * 0.44
+  const rx1 = halfW * 0.44
+  const rx2 = halfW * 0.86
 
-  ctx.save()
-  ctx.strokeStyle = color
-  ctx.lineWidth = Math.max(2, l1.scale * 0.14)
-  ctx.lineCap = 'round'
-  if (glow > 0) {
-    ctx.shadowColor = color
-    ctx.shadowBlur = glow
+  if (
+    !projectEgoInto(tailX + lx1 * cos, y, tailZ + lx1 * sin, w, hh, pTmp0) ||
+    !projectEgoInto(tailX + lx2 * cos, y, tailZ + lx2 * sin, w, hh, pTmp1) ||
+    !projectEgoInto(tailX + rx1 * cos, y, tailZ + rx1 * sin, w, hh, pTmp2) ||
+    !projectEgoInto(tailX + rx2 * cos, y, tailZ + rx2 * sin, w, hh, pTmp3)
+  ) {
+    return
   }
+
+  const baseW = Math.max(2, pTmp0.scale * 0.14)
+  ctx.lineCap = 'round'
   ctx.beginPath()
-  ctx.moveTo(l1.x, l1.y)
-  ctx.lineTo(l2.x, l2.y)
-  ctx.moveTo(r1.x, r1.y)
-  ctx.lineTo(r2.x, r2.y)
+  ctx.moveTo(pTmp0.x, pTmp0.y)
+  ctx.lineTo(pTmp1.x, pTmp1.y)
+  ctx.moveTo(pTmp2.x, pTmp2.y)
+  ctx.lineTo(pTmp3.x, pTmp3.y)
+
+  if (braking) {
+    ctx.strokeStyle = 'rgba(255, 69, 58, 0.28)'
+    ctx.lineWidth = baseW + 8
+    ctx.stroke()
+  }
+  ctx.strokeStyle = color
+  ctx.lineWidth = baseW
   ctx.stroke()
-  ctx.restore()
 }
 
 function drawVehicleModel(
@@ -208,14 +471,11 @@ function drawVehicleModel(
   kind: number,
   w: number,
   hh: number,
-  pal: {
-    body: PrismPalette
-    cabin: PrismPalette
-    braking: boolean
-    isLead: boolean
-    isPlayer: boolean
-    accent: string
-  },
+  pal: VehicleDrawPal,
+  braking: boolean,
+  isLead: boolean,
+  isPlayer: boolean,
+  accent: string,
 ) {
   const hw = width * 0.48
   const hl = length * 0.48
@@ -247,8 +507,8 @@ function drawVehicleModel(
       yaw,
       w,
       hh,
-      pal.braking ? '#FF453A' : 'rgba(255, 69, 58, 0.42)',
-      pal.braking ? 14 : 0,
+      braking ? '#FF453A' : 'rgba(255, 69, 58, 0.42)',
+      braking,
     )
   } else if (kind === 2 || kind === 5) {
     // Bus / Van: clean tall monolith + panoramic dark glass belt
@@ -265,11 +525,11 @@ function drawVehicleModel(
       yaw,
       w,
       hh,
-      pal.braking ? '#FF453A' : 'rgba(255, 69, 58, 0.38)',
-      pal.braking ? 14 : 0,
+      braking ? '#FF453A' : 'rgba(255, 69, 58, 0.38)',
+      braking,
     )
   } else {
-    // Semi Tractor / Trailer: solid sculpted rear cab wall (no full-width rear window slab) + subtle upper deflector
+    // Semi Tractor / Trailer: solid sculpted rear cab wall + subtle upper deflector
     if (kind === 1) {
       drawSculptedPrism(ctx, cx, cz, 0.28, height * 0.78, hw, hl, yaw, w, hh, pal.body, true)
       drawSculptedPrism(
@@ -283,7 +543,7 @@ function drawVehicleModel(
         yaw,
         w,
         hh,
-        { ...pal.body, rear: pal.body.side },
+        pal.bodyUpper,
         false,
       )
     } else {
@@ -299,36 +559,37 @@ function drawVehicleModel(
       yaw,
       w,
       hh,
-      pal.braking ? '#FF453A' : pal.isPlayer ? 'rgba(255, 69, 58, 0.65)' : 'rgba(255, 69, 58, 0.42)',
-      pal.braking ? 16 : 0,
+      braking ? '#FF453A' : isPlayer ? 'rgba(255, 69, 58, 0.65)' : 'rgba(255, 69, 58, 0.42)',
+      braking,
     )
   }
 
   // Subtle lead lock contour under lead vehicle
-  if (pal.isLead) {
-    const pL = projectEgo(cx - hw * 1.15, 0.04, cz - hl - 0.8, w, hh)
-    const pR = projectEgo(cx + hw * 1.15, 0.04, cz - hl - 0.8, w, hh)
-    if (pL && pR) {
-      ctx.save()
-      ctx.strokeStyle = pal.accent
+  if (isLead) {
+    if (
+      projectEgoInto(cx - hw * 1.15, 0.04, cz - hl - 0.8, w, hh, pTmp0) &&
+      projectEgoInto(cx + hw * 1.15, 0.04, cz - hl - 0.8, w, hh, pTmp1)
+    ) {
+      ctx.strokeStyle = accent
       ctx.lineWidth = 3
       ctx.lineCap = 'round'
       ctx.beginPath()
-      ctx.moveTo(pL.x, pL.y)
-      ctx.lineTo(pR.x, pR.y)
+      ctx.moveTo(pTmp0.x, pTmp0.y)
+      ctx.lineTo(pTmp1.x, pTmp1.y)
       ctx.stroke()
-      ctx.restore()
     }
   }
 }
 
-export function AssistCanvas({ state, preview = false }: Props) {
+export const AssistCanvas = memo(function AssistCanvas({ state, preview = false }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const stateRef = useRef(state)
   const smoothRef = useRef<Map<number, SmoothedVeh>>(new Map())
+  const kickRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     stateRef.current = state
+    kickRef.current?.()
   }, [state])
 
   useEffect(() => {
@@ -340,132 +601,172 @@ export function AssistCanvas({ state, preview = false }: Props) {
     let rafId = 0
     let dashOffset = 0
     let lastTs = performance.now()
+    let lastDrawTs = 0
+    let pausedDrawnKey = ''
+    let gradCache: GradientCache | null = null
+
+    const schedule = () => {
+      if (rafId !== 0 || document.hidden) return
+      rafId = requestAnimationFrame(render)
+    }
+
+    const cancel = () => {
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+    }
 
     const render = (ts: number) => {
-      const dt = Math.min(0.1, Math.max(0.001, (ts - lastTs) / 1000))
-      lastTs = ts
+      rafId = 0
+      if (document.hidden) return
 
       const s = stateRef.current
       const t = s.telemetry
+      const frameBudget = s.lite ? LITE_FRAME_MS : NORMAL_FRAME_MS
+
+      // Enforce 60fps (normal) / 30fps (Lite) cap when running live.
+      if (!preview && lastDrawTs > 0 && ts - lastDrawTs < frameBudget) {
+        schedule()
+        return
+      }
+
+      const dt = Math.min(0.1, Math.max(0.001, (ts - lastTs) / 1000))
+      lastTs = ts
+      lastDrawTs = ts
+
       const w = preview ? 720 : 1600
       const h = preview ? 270 : 600
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w
         canvas.height = h
+        gradCache = null
       }
 
-      dashOffset = (dashOffset + (t.speed || 0) * dt) % 12
+      if (!t.paused) {
+        dashOffset = (dashOffset + (t.speed || 0) * dt) % 12
+        pausedDrawnKey = ''
+      }
+
       const night = t.lowBeam || t.highBeam
       const accent = s.settings.accentColor || '#0A84FF'
+      if (
+        !gradCache ||
+        gradCache.ctx !== ctx ||
+        gradCache.w !== w ||
+        gradCache.h !== h ||
+        gradCache.accent !== accent
+      ) {
+        gradCache = buildGradientCache(ctx, w, h, accent)
+      }
 
       // 1. Pure optical black canvas with whisper-quiet horizon mist
-      const bg = ctx.createLinearGradient(0, 0, 0, h)
-      bg.addColorStop(0, '#000000')
-      bg.addColorStop(0.32, night ? '#030407' : '#06080d')
-      bg.addColorStop(0.5, night ? '#06080c' : '#0a0d13')
-      bg.addColorStop(1, '#020305')
-      ctx.fillStyle = bg
+      ctx.fillStyle = night ? gradCache.bgNight : gradCache.bgDay
       ctx.fillRect(0, 0, w, h)
 
+      // Precompute ego heading basis ONCE per frame for road curvature lookups.
+      const hRad = t.heading * TWO_PI
+      const hSin = Math.sin(hRad)
+      const hCos = Math.cos(hRad)
+      const fx = -hSin
+      const fz = -hCos
+      const rx = hCos
+      const rz = -hSin
+      const px = t.x
+      const pz = t.z
+      const routeNodes = s.routeNodes
+      const routeNext = s.routeNext
+      const steerFactor = -(t.steering ?? 0) * 0.0018
+
       const roadOffsetAt = (fwd: number): number => {
-        if (s.routeNodes && s.routeNodes.length > s.routeNext + 2) {
-          const idx = Math.min(s.routeNodes.length - 1, s.routeNext + Math.floor(fwd / 12))
-          const node = s.routeNodes[idx]
+        if (routeNodes && routeNodes.length > routeNext + 2) {
+          const idx = Math.min(routeNodes.length - 1, routeNext + Math.floor(fwd / 12))
+          const node = routeNodes[idx]
           if (node) {
-            const ego = worldToEgo(node[0], node[1], t.x, t.z, t.heading)
-            if (Math.abs(ego.right) < 35 && ego.forward > 0) {
-              return ego.right * 0.45
+            const dx = node[0] - px
+            const dz = node[1] - pz
+            const right = dx * rx + dz * rz
+            const forward = dx * fx + dz * fz
+            if (Math.abs(right) < 35 && forward > 0) {
+              return right * 0.45
             }
           }
         }
-        return -(t.steering ?? 0) * 0.0018 * fwd * fwd
+        return steerFactor * fwd * fwd
       }
 
-      const scene = analyzeAssistScene(t.x, t.z, t.heading, s.traffic, s.nearbyPlayers, s.semaphores)
+      // Live mode reads directly from assistLiveRef (zero React re-renders on 50-80Hz assist updates).
+      const useLiveRef = !preview && (assistLiveRef.version > 0 || s.traffic.length === 0)
+      const liveTraffic = useLiveRef ? assistLiveRef.traffic : s.traffic
+      const liveNearby = useLiveRef ? assistLiveRef.nearbyPlayers : s.nearbyPlayers
+      const liveSemaphores = useLiveRef ? assistLiveRef.semaphores : s.semaphores
+
+      const scene = analyzeAssistScene(px, pz, t.heading, liveTraffic, liveNearby, liveSemaphores)
       const laneW = 3.7
 
-      // 2. Whisper-quiet far-side urban silhouettes (kept low and fogged so road stays focal)
+      // 2. Whisper-quiet far-side urban silhouettes
       if (s.settings.showAssistBuildings) {
         const spacing = 32
-        const phase = (((t.z * 0.6) % spacing) + spacing) % spacing
+        const phase = (((pz * 0.6) % spacing) + spacing) % spacing
         for (let z = 112; z >= 26; z -= spacing) {
           const f = z - phase
           if (f < 22) continue
           const fade = Math.max(0, Math.min(1, (108 - f) / 68)) * 0.026
           const curve = roadOffsetAt(f)
-          for (const side of [-1, 1]) {
+          bldgPal.roof = `rgba(255,255,255,${(fade * 1.25).toFixed(3)})`
+          bldgPal.side = `rgba(255,255,255,${(fade * 0.85).toFixed(3)})`
+          bldgPal.rear = `rgba(255,255,255,${fade.toFixed(3)})`
+          bldgPal.front = `rgba(255,255,255,${(fade * 0.7).toFixed(3)})`
+          for (let side = -1; side <= 1; side += 2) {
             const bx = curve + side * 18.5
-            const bh = 3.2 + ((Math.abs(Math.floor(z * 1.7 + side * 5)) % 3) * 1.4)
-            drawSculptedPrism(
-              ctx,
-              bx,
-              f,
-              0,
-              bh,
-              1.9,
-              3.8,
-              0,
-              w,
-              h,
-              {
-                roof: `rgba(255,255,255,${(fade * 1.25).toFixed(3)})`,
-                side: `rgba(255,255,255,${(fade * 0.85).toFixed(3)})`,
-                rear: `rgba(255,255,255,${fade.toFixed(3)})`,
-                front: `rgba(255,255,255,${(fade * 0.7).toFixed(3)})`,
-              },
-              false,
-            )
+            const bh = 3.2 + (Math.abs(Math.floor(z * 1.7 + side * 5)) % 3) * 1.4
+            drawSculptedPrism(ctx, bx, f, 0, bh, 1.9, 3.8, 0, w, h, bldgPal, false)
           }
         }
       }
 
       // 3. Matte charcoal asphalt plane fading smoothly into pure black horizon
       const steps = 28
-      const roadLeft: [number, number][] = []
-      const roadRight: [number, number][] = []
+      let stripCount = 0
       for (let i = 0; i <= steps; i++) {
         const fwd = -10 + (i / steps) * 140
         const cx = roadOffsetAt(fwd)
-        const pl = projectEgo(cx - laneW * 1.65, 0, fwd, w, h)
-        const pr = projectEgo(cx + laneW * 1.65, 0, fwd, w, h)
-        if (pl && pr) {
-          roadLeft.push([pl.x, pl.y])
-          roadRight.unshift([pr.x, pr.y])
+        if (
+          projectEgoInto(cx - laneW * 1.65, 0, fwd, w, h, pTmp0) &&
+          projectEgoInto(cx + laneW * 1.65, 0, fwd, w, h, pTmp1)
+        ) {
+          stripLX[stripCount] = pTmp0.x
+          stripLY[stripCount] = pTmp0.y
+          stripRX[stripCount] = pTmp1.x
+          stripRY[stripCount] = pTmp1.y
+          stripCount++
         }
       }
-      if (roadLeft.length > 2) {
-        const asphalt = ctx.createLinearGradient(0, h * 0.34, 0, h)
-        asphalt.addColorStop(0, 'rgba(18, 21, 28, 0.0)')
-        asphalt.addColorStop(0.28, 'rgba(20, 24, 31, 0.72)')
-        asphalt.addColorStop(0.75, 'rgba(16, 19, 25, 0.96)')
-        asphalt.addColorStop(1, 'rgba(11, 13, 18, 1)')
-        ctx.fillStyle = asphalt
-        drawPolygon(ctx, [...roadLeft, ...roadRight])
-        ctx.fill()
+      if (stripCount > 2) {
+        ctx.fillStyle = gradCache.asphalt
+        fillRibbonStrip(ctx, stripCount)
       }
 
       // 4. Soft edge-hugging blind-spot red warning aura
       const drawBlindSpotGlow = (laneCenterX: number) => {
-        const lPts: [number, number][] = []
-        const rPts: [number, number][] = []
+        let count = 0
         for (let i = 0; i <= 12; i++) {
           const fwd = -10 + (i / 12) * 28
           const cx = roadOffsetAt(fwd) + laneCenterX
-          const pl = projectEgo(cx - laneW * 0.46, 0.02, fwd, w, h)
-          const pr = projectEgo(cx + laneW * 0.46, 0.02, fwd, w, h)
-          if (pl && pr) {
-            lPts.push([pl.x, pl.y])
-            rPts.unshift([pr.x, pr.y])
+          if (
+            projectEgoInto(cx - laneW * 0.46, 0.02, fwd, w, h, pTmp0) &&
+            projectEgoInto(cx + laneW * 0.46, 0.02, fwd, w, h, pTmp1)
+          ) {
+            stripLX[count] = pTmp0.x
+            stripLY[count] = pTmp0.y
+            stripRX[count] = pTmp1.x
+            stripRY[count] = pTmp1.y
+            count++
           }
         }
-        if (lPts.length > 2) {
-          const g = ctx.createLinearGradient(0, h * 0.55, 0, h)
-          g.addColorStop(0, 'rgba(255, 69, 58, 0.04)')
-          g.addColorStop(0.5, 'rgba(255, 69, 58, 0.24)')
-          g.addColorStop(1, 'rgba(255, 69, 58, 0.14)')
-          ctx.fillStyle = g
-          drawPolygon(ctx, [...lPts, ...rPts])
-          ctx.fill()
+        if (count > 2) {
+          ctx.fillStyle = gradCache!.blindSpot
+          fillRibbonStrip(ctx, count)
         }
       }
       if (scene.leftBlindSpot) drawBlindSpotGlow(-laneW)
@@ -473,102 +774,117 @@ export function AssistCanvas({ state, preview = false }: Props) {
 
       // 5. Restrained translucent navigation path ribbon in ego lane
       if (s.nav?.active || t.navigationDistance > 50) {
-        const lPts: [number, number][] = []
-        const rPts: [number, number][] = []
+        let count = 0
         const limitFwd = scene.leadVehicle ? Math.min(82, scene.leadVehicle.forward - 3.6) : 82
+        const spanFwd = Math.max(8, limitFwd)
         for (let i = 0; i <= 18; i++) {
-          const fwd = 3.2 + (i / 18) * Math.max(8, limitFwd)
+          const fwd = 3.2 + (i / 18) * spanFwd
           const cx = roadOffsetAt(fwd)
-          const pl = projectEgo(cx - 0.92, 0.03, fwd, w, h)
-          const pr = projectEgo(cx + 0.92, 0.03, fwd, w, h)
-          if (pl && pr) {
-            lPts.push([pl.x, pl.y])
-            rPts.unshift([pr.x, pr.y])
+          if (projectEgoInto(cx - 0.92, 0.03, fwd, w, h, pTmp0) && projectEgoInto(cx + 0.92, 0.03, fwd, w, h, pTmp1)) {
+            stripLX[count] = pTmp0.x
+            stripLY[count] = pTmp0.y
+            stripRX[count] = pTmp1.x
+            stripRY[count] = pTmp1.y
+            count++
           }
         }
-        if (lPts.length > 2) {
-          const navGrad = ctx.createLinearGradient(0, h * 0.36, 0, h * 0.88)
-          navGrad.addColorStop(0, `${accent}00`)
-          navGrad.addColorStop(0.38, `${accent}3d`)
-          navGrad.addColorStop(1, `${accent}6b`)
-          ctx.fillStyle = navGrad
-          drawPolygon(ctx, [...lPts, ...rPts])
-          ctx.fill()
+        if (count > 2) {
+          ctx.fillStyle = gradCache.navRibbon
+          fillRibbonStrip(ctx, count)
         }
       }
 
-      // 6. Perspective-tapered lane markings (width & opacity attenuate naturally into distance)
-      const drawLaneLine = (offsetX: number, rgb: string, dashed: boolean, baseWidth: number, maxAlpha: number) => {
-        ctx.save()
+      // 6. Batched perspective-tapered lane markings (3 depth bands + cached vertical gradients)
+      const strokeSolidBand = (offsets: readonly number[], grad: CanvasGradient, baseWidth: number) => {
         ctx.lineCap = 'round'
-        if (dashed) {
-          for (let fwd = -8; fwd < 124; fwd += 12) {
-            const z0 = fwd - dashOffset
-            const z1 = z0 + 4.8
-            if (z1 < -8) continue
-            const p0 = projectEgo(roadOffsetAt(z0) + offsetX, 0.02, Math.max(-8, z0), w, h)
-            const p1 = projectEgo(roadOffsetAt(z1) + offsetX, 0.02, z1, w, h)
-            if (!p0 || !p1) continue
-            const depthFade = Math.max(0, Math.min(1, (118 - z0) / 88))
-            ctx.strokeStyle = `rgba(${rgb}, ${(maxAlpha * depthFade).toFixed(3)})`
-            ctx.lineWidth = Math.max(0.8, Math.min(baseWidth, p0.scale * 0.055))
-            ctx.beginPath()
-            ctx.moveTo(p0.x, p0.y)
-            ctx.lineTo(p1.x, p1.y)
-            ctx.stroke()
-          }
-        } else {
-          for (let i = 0; i < steps; i++) {
-            const z0 = -10 + (i / steps) * 130
-            const z1 = -10 + ((i + 1) / steps) * 130
-            const p0 = projectEgo(roadOffsetAt(z0) + offsetX, 0.02, z0, w, h)
-            const p1 = projectEgo(roadOffsetAt(z1) + offsetX, 0.02, z1, w, h)
-            if (!p0 || !p1) continue
-            const depthFade = Math.max(0, Math.min(1, (118 - z0) / 88))
-            ctx.strokeStyle = `rgba(${rgb}, ${(maxAlpha * depthFade).toFixed(3)})`
-            ctx.lineWidth = Math.max(0.75, Math.min(baseWidth, p0.scale * 0.05))
-            ctx.beginPath()
-            ctx.moveTo(p0.x, p0.y)
-            ctx.lineTo(p1.x, p1.y)
-            ctx.stroke()
-          }
-        }
-        ctx.restore()
-      }
-
-      drawLaneLine(-laneW * 1.5, '235, 235, 245', false, 2.2, 0.28)
-      drawLaneLine(laneW * 1.5, '235, 235, 245', false, 2.2, 0.28)
-      if (s.isAts) {
-        drawLaneLine(-laneW * 0.5, '255, 204, 0', false, 2.4, 0.62)
-        drawLaneLine(-laneW * 0.5 - 0.16, '255, 204, 0', false, 1.9, 0.55)
-      } else {
-        drawLaneLine(-laneW * 0.5, '235, 235, 245', true, 2.4, 0.48)
-      }
-      drawLaneLine(laneW * 0.5, '235, 235, 245', true, 2.4, 0.48)
-
-      // 7. Reverse trajectory guide arcs
-      if (t.gear < 0 || t.speed < -0.25) {
-        const traj = reverseTrajectory(t.steering || 0)
-        ctx.save()
-        ctx.strokeStyle = '#FF9F0A'
-        ctx.lineWidth = 2.6
-        ctx.lineCap = 'round'
-        for (const curve of [traj.left, traj.right]) {
+        ctx.strokeStyle = grad
+        for (let b = 0; b < BAND_BOUNDS.length; b++) {
+          const band = BAND_BOUNDS[b]
+          ctx.lineWidth = Math.max(0.75, baseWidth * band.widthScale)
           ctx.beginPath()
-          let started = false
-          for (const pt of curve) {
-            const p = projectEgo(pt.right, 0.04, pt.forward, w, h)
-            if (!p) continue
-            if (!started) {
-              ctx.moveTo(p.x, p.y)
-              started = true
-            } else {
-              ctx.lineTo(p.x, p.y)
+          const segs = 10
+          for (let oi = 0; oi < offsets.length; oi++) {
+            const offsetX = offsets[oi]
+            let started = false
+            for (let i = 0; i <= segs; i++) {
+              const z = band.minZ + (i / segs) * (band.maxZ - band.minZ)
+              if (!projectEgoInto(roadOffsetAt(z) + offsetX, 0.02, z, w, h, pTmp0)) {
+                started = false
+                continue
+              }
+              if (!started) {
+                ctx.moveTo(pTmp0.x, pTmp0.y)
+                started = true
+              } else {
+                ctx.lineTo(pTmp0.x, pTmp0.y)
+              }
             }
           }
           ctx.stroke()
         }
-        ctx.restore()
+      }
+
+      const strokeDashedBand = (offsets: readonly number[], grad: CanvasGradient, baseWidth: number) => {
+        ctx.lineCap = 'round'
+        ctx.strokeStyle = grad
+        for (let b = 0; b < BAND_BOUNDS.length; b++) {
+          const band = BAND_BOUNDS[b]
+          ctx.lineWidth = Math.max(0.8, baseWidth * band.widthScale)
+          ctx.beginPath()
+          for (let fwd = -8; fwd < 124; fwd += 12) {
+            const z0 = fwd - dashOffset
+            const z1 = z0 + 4.8
+            if (z1 < -8) continue
+            const zMid = (z0 + z1) * 0.5
+            if (zMid < band.minZ || zMid >= band.maxZ) continue
+            const zStart = Math.max(-8, z0)
+            const off0 = roadOffsetAt(zStart)
+            const off1 = roadOffsetAt(z1)
+            for (let oi = 0; oi < offsets.length; oi++) {
+              const offsetX = offsets[oi]
+              if (
+                projectEgoInto(off0 + offsetX, 0.02, zStart, w, h, pTmp0) &&
+                projectEgoInto(off1 + offsetX, 0.02, z1, w, h, pTmp1)
+              ) {
+                ctx.moveTo(pTmp0.x, pTmp0.y)
+                ctx.lineTo(pTmp1.x, pTmp1.y)
+              }
+            }
+          }
+          ctx.stroke()
+        }
+      }
+
+      strokeSolidBand([-laneW * 1.5, laneW * 1.5], gradCache.laneEdge, 2.2)
+      if (s.isAts) {
+        strokeSolidBand([-laneW * 0.5], gradCache.laneYellowPrimary, 2.4)
+        strokeSolidBand([-laneW * 0.5 - 0.16], gradCache.laneYellowSecondary, 1.9)
+        strokeDashedBand([laneW * 0.5], gradCache.laneDashWhite, 2.4)
+      } else {
+        strokeDashedBand([-laneW * 0.5, laneW * 0.5], gradCache.laneDashWhite, 2.4)
+      }
+
+      // 7. Reverse trajectory guide arcs
+      if (t.gear < 0 || t.speed < -0.25) {
+        const traj = reverseTrajectory(t.steering || 0)
+        ctx.strokeStyle = '#FF9F0A'
+        ctx.lineWidth = 2.6
+        ctx.lineCap = 'round'
+        ctx.beginPath()
+        for (const curve of [traj.left, traj.right]) {
+          let started = false
+          for (let i = 0; i < curve.length; i++) {
+            const pt = curve[i]
+            if (!projectEgoInto(pt.right, 0.04, pt.forward, w, h, pTmp0)) continue
+            if (!started) {
+              ctx.moveTo(pTmp0.x, pTmp0.y)
+              started = true
+            } else {
+              ctx.lineTo(pTmp0.x, pTmp0.y)
+            }
+          }
+        }
+        ctx.stroke()
       }
 
       // 8. Traffic light ahead + crisp stop line
@@ -579,148 +895,151 @@ export function AssistCanvas({ state, preview = false }: Props) {
         const isGreen = sem.state === 3
 
         if (isRed || isAmber) {
-          const pl = projectEgo(roadOffsetAt(sem.forward) - laneW * 0.5, 0.05, sem.forward, w, h)
-          const pr = projectEgo(roadOffsetAt(sem.forward) + laneW * 0.5, 0.05, sem.forward, w, h)
-          if (pl && pr) {
-            ctx.save()
+          const semRoadOff = roadOffsetAt(sem.forward)
+          if (
+            projectEgoInto(semRoadOff - laneW * 0.5, 0.05, sem.forward, w, h, pTmp0) &&
+            projectEgoInto(semRoadOff + laneW * 0.5, 0.05, sem.forward, w, h, pTmp1)
+          ) {
             ctx.strokeStyle = isRed ? '#FF453A' : '#FF9F0A'
             ctx.lineWidth = 4
             ctx.lineCap = 'round'
             ctx.beginPath()
-            ctx.moveTo(pl.x, pl.y)
-            ctx.lineTo(pr.x, pr.y)
+            ctx.moveTo(pTmp0.x, pTmp0.y)
+            ctx.lineTo(pTmp1.x, pTmp1.y)
             ctx.stroke()
-            ctx.restore()
           }
         }
 
-        const poleBase = projectEgo(sem.right, 0, sem.forward, w, h)
-        const poleTop = projectEgo(sem.right, 5.4, sem.forward, w, h)
-        if (poleBase && poleTop) {
-          ctx.save()
+        if (
+          projectEgoInto(sem.right, 0, sem.forward, w, h, pTmp0) &&
+          projectEgoInto(sem.right, 5.4, sem.forward, w, h, pTmp1)
+        ) {
           ctx.strokeStyle = 'rgba(235, 235, 245, 0.32)'
-          ctx.lineWidth = Math.max(1.2, poleTop.scale * 0.1)
+          ctx.lineWidth = Math.max(1.2, pTmp1.scale * 0.1)
           ctx.beginPath()
-          ctx.moveTo(poleBase.x, poleBase.y)
-          ctx.lineTo(poleTop.x, poleTop.y)
+          ctx.moveTo(pTmp0.x, pTmp0.y)
+          ctx.lineTo(pTmp1.x, pTmp1.y)
           ctx.stroke()
 
-          const boxW = Math.max(12, poleTop.scale * 0.68)
+          const boxW = Math.max(12, pTmp1.scale * 0.68)
           const boxH = boxW * 2.25
           ctx.fillStyle = '#141416'
           ctx.strokeStyle = 'rgba(255,255,255,0.22)'
           ctx.lineWidth = 1.2
           ctx.beginPath()
-          ctx.roundRect(poleTop.x - boxW / 2, poleTop.y - boxH / 2, boxW, boxH, 5)
+          ctx.roundRect(pTmp1.x - boxW / 2, pTmp1.y - boxH / 2, boxW, boxH, 5)
           ctx.fill()
           ctx.stroke()
 
           const r = boxW * 0.27
-          const lights: [number, string, boolean][] = [
-            [-boxH * 0.3, '#FF453A', isRed],
-            [0, '#FF9F0A', isAmber],
-            [boxH * 0.3, '#30D158', isGreen],
-          ]
-          for (const [dy, col, active] of lights) {
-            ctx.fillStyle = active ? col : 'rgba(255,255,255,0.10)'
-            ctx.beginPath()
-            ctx.arc(poleTop.x, poleTop.y + dy, r, 0, Math.PI * 2)
-            ctx.fill()
-          }
+          const topX = pTmp1.x
+          const topY = pTmp1.y
+          ctx.fillStyle = isRed ? '#FF453A' : 'rgba(255,255,255,0.10)'
+          ctx.beginPath()
+          ctx.arc(topX, topY - boxH * 0.3, r, 0, TWO_PI)
+          ctx.fill()
+
+          ctx.fillStyle = isAmber ? '#FF9F0A' : 'rgba(255,255,255,0.10)'
+          ctx.beginPath()
+          ctx.arc(topX, topY, r, 0, TWO_PI)
+          ctx.fill()
+
+          ctx.fillStyle = isGreen ? '#30D158' : 'rgba(255,255,255,0.10)'
+          ctx.beginPath()
+          ctx.arc(topX, topY + boxH * 0.3, r, 0, TWO_PI)
+          ctx.fill()
 
           if (sem.countdown > 0 && sem.countdown < 99) {
             ctx.font = `600 ${Math.max(11, Math.round(boxW * 0.85))}px "Instrument Sans Variable", "Inter Variable", sans-serif`
             ctx.fillStyle = '#ffffff'
             ctx.textAlign = 'center'
-            ctx.fillText(`${Math.ceil(sem.countdown)}s`, poleTop.x, poleTop.y - boxH * 0.68)
+            ctx.fillText(`${Math.ceil(sem.countdown)}s`, topX, topY - boxH * 0.68)
           }
-          ctx.restore()
         }
       }
 
-      // 9. Smooth & render AI / TMP vehicles (depth-sorted far-to-near)
+      // 9. Smooth (in-place mutation) & render AI / TMP vehicles (depth-sorted far-to-near)
       const map = smoothRef.current
       const alpha = Math.min(1, dt * 14)
       const drawVeh = (v: AssistVehicle) => {
-        const prev = map.get(v.id)
-        const sr = prev ? prev.right + (v.right - prev.right) * alpha : v.right
-        const sf = prev ? prev.forward + (v.forward - prev.forward) * alpha : v.forward
-        const syaw = prev ? prev.relYaw + (v.relYaw - prev.relYaw) * alpha : v.relYaw
-        map.set(v.id, { right: sr, forward: sf, relYaw: syaw, lastSeen: ts })
+        let entry = map.get(v.id)
+        if (entry) {
+          entry.right += (v.right - entry.right) * alpha
+          entry.forward += (v.forward - entry.forward) * alpha
+          entry.relYaw += (v.relYaw - entry.relYaw) * alpha
+          entry.lastSeen = ts
+        } else {
+          entry = { right: v.right, forward: v.forward, relYaw: v.relYaw, lastSeen: ts }
+          map.set(v.id, entry)
+        }
+        const sr = entry.right
+        const sf = entry.forward
+        const syaw = entry.relYaw
 
         const isLead = scene.leadVehicle?.id === v.id
         const inBlind =
-          ((scene.leftBlindSpot && sr < -1.8) || (scene.rightBlindSpot && sr > 1.8)) &&
-          sf >= -16 &&
-          sf <= 7.5
+          ((scene.leftBlindSpot && sr < -1.8) || (scene.rightBlindSpot && sr > 1.8)) && sf >= -16 && sf <= 7.5
         const isPolice = v.kind === 4
 
-        const bodyPal: PrismPalette = inBlind
-          ? { roof: '#ff6961', side: '#c8342d', rear: '#9f231e', front: '#b32d27', edge: 'rgba(255,255,255,0.18)' }
-          : isLead
-            ? { roof: '#dce8f8', side: '#8398b3', rear: '#5f728b', front: '#6e839e', edge: 'rgba(255,255,255,0.2)' }
-            : isPolice
-              ? { roof: '#8cbcff', side: '#3d6ea8', rear: '#2c5382', front: '#356299', edge: 'rgba(255,255,255,0.16)' }
-              : { roof: '#98a2b3', side: '#525b6b', rear: '#3c4352', front: '#474f60', edge: 'rgba(255,255,255,0.12)' }
-
-        const cabinPal: PrismPalette = {
-          roof: inBlind ? '#ff857d' : isLead ? '#eaf2fc' : '#aeb7c6',
-          side: '#1a202c',
-          rear: '#141923',
-          front: '#1e2533',
-          edge: 'rgba(255,255,255,0.08)',
-        }
+        const pal = inBlind ? PAL_BLIND : isLead ? PAL_LEAD : isPolice ? PAL_POLICE : PAL_NORMAL
 
         if (night && v.headlights && sf > 0 && sf < 95) {
-          const nose = projectEgo(sr, 0.5, sf + v.length * 0.5, w, h)
-          const beamL = projectEgo(sr - 1.4, 0.08, sf + v.length * 0.5 + 13, w, h)
-          const beamR = projectEgo(sr + 1.4, 0.08, sf + v.length * 0.5 + 13, w, h)
-          if (nose && beamL && beamR) {
+          const noseZ = sf + v.length * 0.5
+          if (
+            projectEgoInto(sr, 0.5, noseZ, w, h, pTmp0) &&
+            projectEgoInto(sr - 1.4, 0.08, noseZ + 13, w, h, pTmp1) &&
+            projectEgoInto(sr + 1.4, 0.08, noseZ + 13, w, h, pTmp2)
+          ) {
             ctx.fillStyle = 'rgba(255, 250, 224, 0.09)'
-            drawPolygon(ctx, [
-              [nose.x, nose.y],
-              [beamL.x, beamL.y],
-              [beamR.x, beamR.y],
-            ])
+            ctx.beginPath()
+            ctx.moveTo(pTmp0.x, pTmp0.y)
+            ctx.lineTo(pTmp1.x, pTmp1.y)
+            ctx.lineTo(pTmp2.x, pTmp2.y)
+            ctx.closePath()
             ctx.fill()
           }
         }
 
-        drawVehicleModel(ctx, sr, sf, v.width, v.length, v.height, syaw, v.kind, w, h, {
-          body: bodyPal,
-          cabin: cabinPal,
-          braking: v.braking,
+        drawVehicleModel(
+          ctx,
+          sr,
+          sf,
+          v.width,
+          v.length,
+          v.height,
+          syaw,
+          v.kind,
+          w,
+          h,
+          pal,
+          v.braking,
           isLead,
-          isPlayer: false,
+          false,
           accent,
-        })
+        )
 
         // Clean Apple-style ACC distance pill above lead vehicle (clamped below top indicator rail)
-        if (isLead) {
-          const tag = projectEgo(sr, v.height + 1.15, sf, w, h)
-          if (tag) {
-            const pillY = Math.max(preview ? 26 : 52, tag.y)
-            const label = `${Math.max(1, Math.round(sf))} m`
-            ctx.save()
-            ctx.font = '600 13px "Instrument Sans Variable", "Inter Variable", sans-serif'
-            const tw = ctx.measureText(label).width + 18
-            ctx.fillStyle = 'rgba(20, 20, 24, 0.88)'
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)'
-            ctx.lineWidth = 1
-            ctx.beginPath()
-            ctx.roundRect(tag.x - tw / 2, pillY - 12, tw, 24, 12)
-            ctx.fill()
-            ctx.stroke()
-            ctx.fillStyle = '#ffffff'
-            ctx.textAlign = 'center'
-            ctx.fillText(label, tag.x, pillY + 4.5)
-            ctx.restore()
-          }
+        if (isLead && projectEgoInto(sr, v.height + 1.15, sf, w, h, pTmp0)) {
+          const pillY = Math.max(preview ? 26 : 52, pTmp0.y)
+          const label = `${Math.max(1, Math.round(sf))} m`
+          ctx.font = '600 13px "Instrument Sans Variable", "Inter Variable", sans-serif'
+          const tw = ctx.measureText(label).width + 18
+          ctx.fillStyle = 'rgba(20, 20, 24, 0.88)'
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)'
+          ctx.lineWidth = 1
+          ctx.beginPath()
+          ctx.roundRect(pTmp0.x - tw / 2, pillY - 12, tw, 24, 12)
+          ctx.fill()
+          ctx.stroke()
+          ctx.fillStyle = '#ffffff'
+          ctx.textAlign = 'center'
+          ctx.fillText(label, pTmp0.x, pillY + 4.5)
         }
       }
 
-      for (const v of scene.vehicles) {
-        if (v.forward >= 0) drawVeh(v)
+      const vehicles = scene.vehicles
+      for (let i = 0; i < vehicles.length; i++) {
+        if (vehicles[i].forward >= 0) drawVeh(vehicles[i])
       }
 
       // 10. Sculpted player semi (+ articulated trailer)
@@ -729,37 +1048,20 @@ export function AssistCanvas({ state, preview = false }: Props) {
       const playerBraking = Boolean(t.lightBrake || (t.effectiveBrake ?? 0) > 0.05)
 
       // Soft player headlight beam at night
-      if (night) {
-        const nose = projectEgo(0, 0.65, 3.0, w, h)
-        const farL = projectEgo(-4.2, 0.06, 30, w, h)
-        const farR = projectEgo(4.2, 0.06, 30, w, h)
-        if (nose && farL && farR) {
-          const hl = ctx.createLinearGradient(0, farL.y, 0, nose.y)
-          hl.addColorStop(0, 'rgba(255, 252, 235, 0.0)')
-          hl.addColorStop(1, 'rgba(255, 252, 235, 0.14)')
-          ctx.fillStyle = hl
-          drawPolygon(ctx, [
-            [nose.x, nose.y],
-            [farL.x, farL.y],
-            [farR.x, farR.y],
-          ])
-          ctx.fill()
-        }
-      }
-
-      const egoBodyPal: PrismPalette = {
-        roof: '#f4f6fa',
-        side: '#a5aebd',
-        rear: '#7c8596',
-        front: '#8d97a8',
-        edge: 'rgba(255, 255, 255, 0.26)',
-      }
-      const egoCabinPal: PrismPalette = {
-        roof: '#ffffff',
-        side: '#171c26',
-        rear: '#121620',
-        front: '#1e2432',
-        edge: 'rgba(255, 255, 255, 0.14)',
+      if (
+        night &&
+        gradCache.playerHeadlight &&
+        projectEgoInto(0, 0.65, 3.0, w, h, pTmp0) &&
+        projectEgoInto(-4.2, 0.06, 30, w, h, pTmp1) &&
+        projectEgoInto(4.2, 0.06, 30, w, h, pTmp2)
+      ) {
+        ctx.fillStyle = gradCache.playerHeadlight
+        ctx.beginPath()
+        ctx.moveTo(pTmp0.x, pTmp0.y)
+        ctx.lineTo(pTmp1.x, pTmp1.y)
+        ctx.lineTo(pTmp2.x, pTmp2.y)
+        ctx.closePath()
+        ctx.fill()
       }
 
       drawVehicleModel(
@@ -773,68 +1075,92 @@ export function AssistCanvas({ state, preview = false }: Props) {
         isCar ? 0 : isBus ? 2 : 1,
         w,
         h,
-        {
-          body: egoBodyPal,
-          cabin: egoCabinPal,
-          braking: playerBraking && !t.trailerConnected,
-          isLead: false,
-          isPlayer: true,
-          accent,
-        },
+        PAL_EGO,
+        playerBraking && !t.trailerConnected,
+        false,
+        true,
+        accent,
       )
 
       if (t.trailerConnected && !isBus && !isCar) {
         const rawLen = t.trailerLength && t.trailerLength > 4 ? t.trailerLength : 13.0
-        // Keep visible portion of coupled trailer inside chase-camera frustum
         const visLen = Math.min(rawLen, 7.6)
-        const trYaw =
-          t.trailerHeading !== undefined
-            ? ((t.trailerHeading - t.heading + 0.5) % 1) - 0.5
-            : 0
+        const trYaw = t.trailerHeading !== undefined ? ((t.trailerHeading - t.heading + 0.5) % 1) - 0.5 : 0
         drawVehicleModel(
           ctx,
-          Math.sin(trYaw * Math.PI * 2) * 2.2,
+          Math.sin(trYaw * TWO_PI) * 2.2,
           -visLen * 0.5 - 2.3,
           2.55,
           visLen,
           3.9,
-          trYaw * Math.PI * 2,
+          trYaw * TWO_PI,
           3,
           w,
           h,
-          {
-            body: {
-              roof: '#e4e8ef',
-              side: '#919aa9',
-              rear: '#677080',
-              front: '#7b8494',
-              edge: 'rgba(255, 255, 255, 0.2)',
-            },
-            cabin: egoCabinPal,
-            braking: playerBraking,
-            isLead: false,
-            isPlayer: true,
-            accent,
-          },
+          PAL_EGO_TRAILER,
+          playerBraking,
+          false,
+          true,
+          accent,
         )
       }
 
-      for (const v of scene.vehicles) {
-        if (v.forward < 0) drawVeh(v)
+      for (let i = 0; i < vehicles.length; i++) {
+        if (vehicles[i].forward < 0) drawVeh(vehicles[i])
       }
 
       for (const [id, entry] of map.entries()) {
         if (ts - entry.lastSeen > 1500) map.delete(id)
       }
 
-      if (!preview) {
-        rafId = requestAnimationFrame(render)
+      if (preview) return
+
+      // Stop rAF loop while game is continuously paused; `kickRef` resumes immediately on unpause or state change.
+      if (t.paused) {
+        const key = `${t.x}:${t.z}:${t.heading}:${assistLiveRef.version}:${accent}:${night ? 1 : 0}`
+        if (pausedDrawnKey === key) return
+        pausedDrawnKey = key
+        return
+      }
+
+      schedule()
+    }
+
+    kickRef.current = () => {
+      if (document.hidden) return
+      if (preview) {
+        if (rafId === 0) rafId = requestAnimationFrame(render)
+        return
+      }
+      if (rafId === 0) {
+        lastTs = performance.now()
+        lastDrawTs = 0
+        schedule()
       }
     }
 
-    rafId = requestAnimationFrame(render)
-    return () => cancelAnimationFrame(rafId)
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        cancel()
+      } else {
+        lastTs = performance.now()
+        lastDrawTs = 0
+        pausedDrawnKey = ''
+        schedule()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
+    if (!document.hidden) {
+      rafId = requestAnimationFrame(render)
+    }
+
+    return () => {
+      kickRef.current = null
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      cancel()
+    }
   }, [preview])
 
   return <canvas ref={canvasRef} className="cl-assist-canvas" />
-}
+})

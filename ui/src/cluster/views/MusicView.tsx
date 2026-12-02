@@ -16,8 +16,7 @@ export function MusicView({ state }: Props) {
   const zh = isZhLang(language)
   const spd = speedValue(t.speed, mph)
   const gear = formatGearLabel(t)
-  const progress =
-    media && media.duration > 0 ? Math.max(0, Math.min(100, (media.position / media.duration) * 100)) : 0
+  const progress = media && media.duration > 0 ? Math.max(0, Math.min(100, (media.position / media.duration) * 100)) : 0
 
   return (
     <div className="cl-music-layout">
@@ -33,12 +32,7 @@ export function MusicView({ state }: Props) {
             </span>
           )}
           {settings.showSpeedLimit && (
-            <SpeedLimitSign
-              limitMs={t.navigationSpeedLimit}
-              mph={mph}
-              isAts={isAts}
-              currentSpeedMs={t.speed}
-            />
+            <SpeedLimitSign limitMs={t.navigationSpeedLimit} mph={mph} isAts={isAts} currentSpeedMs={t.speed} />
           )}
         </div>
       </div>
@@ -69,13 +63,18 @@ export function MusicView({ state }: Props) {
             )}
           </div>
           <div className="cl-music-title">{media?.title ?? (zh ? '当前无正在播放的音乐' : 'Nothing Playing')}</div>
-          <div className="cl-music-artist">{media?.artist ?? (zh ? '在车机端打开音乐应用开始播放' : 'Start playback from Cabin apps')}</div>
+          <div className="cl-music-artist">
+            {media?.artist ?? (zh ? '在车机端打开音乐应用开始播放' : 'Start playback from Cabin apps')}
+          </div>
 
           <div className="cl-music-progress-wrap">
             <div className="cl-music-progress-track">
               <div
                 className="cl-music-progress-fill"
-                style={{ width: `${progress}%`, background: 'rgba(255, 255, 255, 0.92)' }}
+                style={{
+                  transform: `scaleX(${(progress / 100).toFixed(4)})`,
+                  background: 'rgba(255, 255, 255, 0.92)',
+                }}
               />
             </div>
             <div className="cl-music-times">

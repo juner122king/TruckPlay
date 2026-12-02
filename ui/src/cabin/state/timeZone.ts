@@ -36,9 +36,37 @@ export function followTimeZone(): () => void {
   // as each comes.
   let grid: CountryGrid | null = null
   let gridFrom: string | null | undefined
-  const apply = () => {
+  let lastBucketX = Number.NaN
+  let lastBucketZ = Number.NaN
+  let lastTimeZones: boolean | null = null
+  let lastGrid: CountryGrid | null | undefined
+
+  const apply = (force = false) => {
     const { timeZones, telemetry, clockShift } = useLive.getState()
-    const shift = timeZones && grid && telemetry ? clockShiftAt(grid, telemetry.x, telemetry.z) : 0
+    if (!timeZones || !grid || !telemetry) {
+      lastBucketX = Number.NaN
+      lastBucketZ = Number.NaN
+      lastTimeZones = timeZones
+      lastGrid = grid
+      if (clockShift !== 0) useLive.setState({ clockShift: 0 })
+      return
+    }
+    const bucketX = Math.floor(telemetry.x / 500)
+    const bucketZ = Math.floor(telemetry.z / 500)
+    if (
+      !force &&
+      lastGrid === grid &&
+      lastTimeZones === timeZones &&
+      bucketX === lastBucketX &&
+      bucketZ === lastBucketZ
+    ) {
+      return
+    }
+    lastGrid = grid
+    lastTimeZones = timeZones
+    lastBucketX = bucketX
+    lastBucketZ = bucketZ
+    const shift = clockShiftAt(grid, telemetry.x, telemetry.z)
     // Set only when it changes: setting it calls this again.
     if (shift !== clockShift) useLive.setState({ clockShift: shift })
   }
@@ -51,9 +79,12 @@ export function followTimeZone(): () => void {
     // Another map meanwhile: its own load sets it.
     if (gridFrom !== from) return
     grid = loaded
-    apply()
+    apply(true)
   }
-  const stopLive = useLive.subscribe(apply)
+  const stopLive = useLive.subscribe((state, prev) => {
+    if (state.telemetry === prev.telemetry && state.timeZones === prev.timeZones) return
+    apply(false)
+  })
   const stopMap = onMapChange(() => void followMap())
   void followMap()
   return () => {

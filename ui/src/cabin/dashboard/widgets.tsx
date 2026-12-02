@@ -44,9 +44,9 @@ import { useLive } from '../state/store'
 import { useText } from '../state/text'
 import { nearestCity } from './destination'
 import { useNowPlaying } from './useNowPlaying'
-import { weatherView } from './weather'
+import { isNight, weatherView } from './weather'
 import { WeatherGlyph } from './WeatherGlyph'
-import { EMPTY, useDestinationView, useGuided } from './widgetState'
+import { EMPTY, useDestinationView, useGuided, useHasDestination } from './widgetState'
 import { cabClock } from '../../shared/host'
 
 /**
@@ -301,11 +301,11 @@ export function WeatherWidget() {
   const labels = useMapData()?.labels
   const widgets = useCabin((state) => state.dashboardWidgets)
   const guided = useGuided()
-  const destination = useDestinationView()
-  const others = [guided, widgets.nowPlaying, widgets.destination && destination !== EMPTY].filter(Boolean).length
+  const hasDestination = useHasDestination()
+  const others = [guided, widgets.nowPlaying, widgets.destination && hasDestination].filter(Boolean).length
   const room = widgets.weather && others < COLUMN
   const weather = useLive((state) => state.weather)
-  const gameTime = useLive((state) => (state.telemetry ? cabClock(state.telemetry, state.clockShift) : 0))
+  const night = useLive((state) => isNight(state.telemetry ? cabClock(state.telemetry, state.clockShift) : 0))
   const cachedCity = useRef<{
     labels: typeof labels
     x: number
@@ -325,7 +325,7 @@ export function WeatherWidget() {
     cachedCity.current = { labels, x: t.x, z: t.z, place: found }
     return found
   })
-  const view = weather ? weatherView(weather, gameTime, place, text) : null
+  const view = weather ? weatherView(weather, night ? 0 : 720, place, text) : null
   return (
     <div className={`widget-slot${room && view ? ' open' : ''}`}>
       {view && (

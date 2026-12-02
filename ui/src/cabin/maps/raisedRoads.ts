@@ -156,6 +156,12 @@ interface Tile {
   /** The vertex each bucket ends at. */
   ends: Uint32Array
   vertices: Uint16Array
+  /** Whether any vertex carries the water flag (Pass 0 skips waterless tiles). */
+  hasWater: boolean
+  /** Indices of buckets with at least one triangle. */
+  nonEmptyBuckets: Uint8Array
+  /** Reusable per-frame tile MVP matrix. */
+  mvp: Float32Array
   /** Which of its road surfaces are in which cell, once asked. */
   cells: { starts: Uint32Array; surfaces: Uint32Array } | null
   array: WebGLVertexArrayObject | null
@@ -178,7 +184,21 @@ export interface RaisedRoads {
   /** Splits the raised route into a dynamic short head buffer and a static remaining-route buffer. */
   showRouteParts(head: readonly RaisedLine[], rest: readonly RaisedLine[], restChanged: boolean): void
   /** How far on the screen something `height` over the ground at (x, z) is from the ground there, CSS pixels. */
-  screenLift(x: number, z: number, height: number): [number, number]
+  screenLift(x: number, z: number, height: number, viewport?: { width: number; height: number }): [number, number]
+}
+
+let cachedRouteColours: Record<Appearance, { fill: Float32Array; casing: Float32Array }> | null = null
+
+function routeColourVectors(look: Appearance): { fill: Float32Array; casing: Float32Array } {
+  if (!cachedRouteColours) {
+    const light = routeColours('light')
+    const dark = routeColours('dark')
+    cachedRouteColours = {
+      light: { fill: new Float32Array(light.fill), casing: new Float32Array(light.casing) },
+      dark: { fill: new Float32Array(dark.fill), casing: new Float32Array(dark.casing) },
+    }
+  }
+  return cachedRouteColours[look]
 }
 
 /** Where (x, z) on the game's ground is in MapLibre's world (0 to 1 each way). */
@@ -200,6 +220,7 @@ function writeMatrixFrom(out: Float32Array, main: ArrayLike<number>, x: number, 
 
 function linked(gl: WebGLRenderingContext | WebGL2RenderingContext, vertex: string, fragment: string): WebGLProgram {
   const program = gl.createProgram()
+  const shaders: WebGLShader[] = []
   for (const [kind, text] of [
     [gl.VERTEX_SHADER, vertex],
     [gl.FRAGMENT_SHADER, fragment],
@@ -208,8 +229,13 @@ function linked(gl: WebGLRenderingContext | WebGL2RenderingContext, vertex: stri
     gl.shaderSource(shader, text)
     gl.compileShader(shader)
     gl.attachShader(program, shader)
+    shaders.push(shader)
   }
   gl.linkProgram(program)
+  for (const shader of shaders) {
+    gl.detachShader(program, shader)
+    gl.deleteShader(shader)
+  }
   return program
 }
 
@@ -273,6 +299,8 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
   let lite = false
   let main: ArrayLike<number> | null = null
   const scratchMatrix = new Float32Array(16)
+  const bucketTiles: Tile[][] = Array.from({ length: BUCKETS }, () => [])
+  let routeScratch = new Float32Array(0)
   let colourCache: {
     appearance: Appearance
     zoomStep: number
@@ -286,8 +314,10 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
     uniforms: Record<string, WebGLUniformLocation | null>
     headArray: WebGLVertexArrayObject
     headBuffer: WebGLBuffer
+    headCapacity: number
     restArray: WebGLVertexArrayObject
     restBuffer: WebGLBuffer
+    restCapacity: number
   } | null = null
   let headLines: readonly RaisedLine[] = []
   let restLines: readonly RaisedLine[] = []
@@ -332,7 +362,33 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
         const ends = new Uint32Array(bytes.slice(8, HEADER_BYTES))
         const base = new DataView(bytes).getFloat32(4, true)
         const vertices = new Uint16Array(bytes, HEADER_BYTES)
-        tiles.set(key, { x, y, base, ends, vertices, cells: null, array: null, buffer: null })
+        let hasWater = false
+        const totalVertices = ends[BUCKETS - 1]
+        for (let i = 0; i < totalVertices; i++) {
+          // `a_flags` occupies the high byte of word 4; bit 3 (0x08 << 8 = 0x0800) marks water vertices.
+          if ((vertices[i * VERTEX_WORDS + 4] & 0x0800) !== 0) {
+            hasWater = true
+            break
+          }
+        }
+        const activeBuckets: number[] = []
+        for (let b = 0; b < BUCKETS; b++) {
+          const from = b === 0 ? 0 : ends[b - 1]
+          if (ends[b] > from) activeBuckets.push(b)
+        }
+        tiles.set(key, {
+          x,
+          y,
+          base,
+          ends,
+          vertices,
+          hasWater,
+          nonEmptyBuckets: new Uint8Array(activeBuckets),
+          mvp: new Float32Array(16),
+          cells: null,
+          array: null,
+          buffer: null,
+        })
         flatCopy(x, y, showing)
         changed++
         map.triggerRepaint()
@@ -420,7 +476,12 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
     return Math.min(Math.max((zoom - RISE_ZOOMS[0]) / (RISE_ZOOMS[1] - RISE_ZOOMS[0]), 0), 1)
   }
 
-  function screenLift(x: number, z: number, height: number): [number, number] {
+  function screenLift(
+    x: number,
+    z: number,
+    height: number,
+    viewport?: { width: number; height: number },
+  ): [number, number] {
     if (!main || height <= 0) return [0, 0]
     const m = main
     const [wx, wy] = worldOf(x, z)
@@ -429,8 +490,17 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
       return [(m[0] * wx + m[4] * wy + m[8] * up + m[12]) / w, (m[1] * wx + m[5] * wy + m[9] * up + m[13]) / w]
     }
     const [ground, raised] = [screen(0), screen(height * riseAt(map.getZoom()) * METRE)]
-    const { clientWidth, clientHeight } = map.getCanvas()
-    return [((raised[0] - ground[0]) / 2) * clientWidth, (-(raised[1] - ground[1]) / 2) * clientHeight]
+    let width: number
+    let heightPx: number
+    if (viewport && viewport.width > 0 && viewport.height > 0) {
+      width = viewport.width
+      heightPx = viewport.height
+    } else {
+      const canvas = map.getCanvas()
+      width = canvas.clientWidth
+      heightPx = canvas.clientHeight
+    }
+    return [((raised[0] - ground[0]) / 2) * width, (-(raised[1] - ground[1]) / 2) * heightPx]
   }
 
   function showRouteParts(head: readonly RaisedLine[], rest: readonly RaisedLine[], restChanged: boolean) {
@@ -457,15 +527,20 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
     buffer: WebGLBuffer,
     rawLines: readonly RaisedLine[],
     usage: number,
-  ): { runs: { first: number; count: number }[]; origin: [number, number] } {
+    capacity: number,
+  ): { runs: { first: number; count: number }[]; origin: [number, number]; capacity: number } {
     const runs: { first: number; count: number }[] = []
     const lines = rawLines.filter((line) => line.length > 1)
-    if (lines.length === 0) return { runs, origin: [0, 0] }
+    if (lines.length === 0) return { runs, origin: [0, 0], capacity }
     const originRaw = worldOf(lines[0][0][0], lines[0][0][1])
     const origin: [number, number] = [originRaw[0] * TILES, originRaw[1] * TILES]
     let totalPoints = 0
     for (let i = 0; i < lines.length; i++) totalPoints += lines[i].length
-    const data = new Float32Array(totalPoints * 2 * 6)
+    const neededFloats = totalPoints * 2 * 6
+    if (routeScratch.length < neededFloats) {
+      routeScratch = new Float32Array(Math.max(neededFloats, routeScratch.length * 2))
+    }
+    const data = routeScratch
     let vertex = 0
     for (const line of lines) {
       runs.push({ first: vertex, count: line.length * 2 })
@@ -502,9 +577,21 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
         vertex++
       }
     }
+    const view = data.subarray(0, neededFloats)
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-    gl.bufferData(gl.ARRAY_BUFFER, data, usage)
-    return { runs, origin }
+    let nextCapacity = capacity
+    if (neededFloats > capacity) {
+      nextCapacity = usage === gl.DYNAMIC_DRAW ? Math.max(neededFloats, capacity * 2, 1024) : neededFloats
+      if (nextCapacity === neededFloats) {
+        gl.bufferData(gl.ARRAY_BUFFER, view, usage)
+      } else {
+        gl.bufferData(gl.ARRAY_BUFFER, nextCapacity * 4, usage)
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, view)
+      }
+    } else {
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, view)
+    }
+    return { runs, origin, capacity: nextCapacity }
   }
 
   function update(now: number) {
@@ -610,38 +697,61 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
       gl.uniform2f(uniforms.u_towards, -Math.sin(bearing), Math.cos(bearing))
       gl.uniform1f(uniforms.u_past, (colourCache.past * TILES) / (512 * 2 ** zoom))
       overTheMap(gl)
-      for (const tile of shown) {
+      const mainMatrix = args.defaultProjectionData.mainMatrix
+      let anyWater = false
+      let activeBucketsMask = 0
+      for (let i = 0; i < shown.length; i++) {
+        const tile = shown[i]
         if (!tile.array) upload(gl, tile)
+        writeMatrixFrom(tile.mvp, mainMatrix, tile.x, tile.y)
+        if (tile.hasWater) anyWater = true
+        const buckets = tile.nonEmptyBuckets
+        for (let j = 0; j < buckets.length; j++) {
+          const b = buckets[j]
+          if ((activeBucketsMask & (1 << b)) === 0) {
+            bucketTiles[b].length = 0
+            activeBucketsMask |= 1 << b
+          }
+          bucketTiles[b].push(tile)
+        }
       }
       let boundTile: Tile | null = null
       const within = (tile: Tile) => {
         if (boundTile === tile) return
         boundTile = tile
-        gl.uniformMatrix4fv(
-          uniforms.u_matrix,
-          false,
-          writeMatrixFrom(scratchMatrix, args.defaultProjectionData.mainMatrix, tile.x, tile.y),
-        )
+        gl.uniformMatrix4fv(uniforms.u_matrix, false, tile.mvp)
         gl.bindVertexArray(tile.array)
       }
-      // The water back under them, and the shadows.
-      for (const pass of [WATER, SHADOWS]) {
-        gl.uniform1f(uniforms.u_pass, pass)
-        for (const tile of shown) {
+      // Pass 0: The water back under raised roads (skip tiles without water vertices).
+      if (anyWater) {
+        gl.uniform1f(uniforms.u_pass, WATER)
+        for (let i = 0; i < shown.length; i++) {
+          const tile = shown[i]
+          if (!tile.hasWater) continue
           within(tile)
           gl.drawArrays(gl.TRIANGLES, 0, tile.ends[BUCKETS - 1])
         }
       }
-      // The roads, level by level across the tiles, so that a road over the edge of a tile is on top there too.
+      // Pass 1: The shadows.
+      gl.uniform1f(uniforms.u_pass, SHADOWS)
+      for (let i = 0; i < shown.length; i++) {
+        const tile = shown[i]
+        within(tile)
+        gl.drawArrays(gl.TRIANGLES, 0, tile.ends[BUCKETS - 1])
+      }
+      // Pass 2: The roads, level by level across non-empty tiles per bucket.
       gl.uniform1f(uniforms.u_pass, SURFACE)
       for (let bucket = 0; bucket < BUCKETS; bucket++) {
-        for (const tile of shown) {
+        if ((activeBucketsMask & (1 << bucket)) === 0) continue
+        const list = bucketTiles[bucket]
+        for (let i = 0; i < list.length; i++) {
+          const tile = list[i]
           const from = bucket === 0 ? 0 : tile.ends[bucket - 1]
           const count = tile.ends[bucket] - from
-          if (count === 0) continue
           within(tile)
           gl.drawArrays(gl.TRIANGLES, from, count)
         }
+        list.length = 0
       }
       gl.bindVertexArray(null)
     },
@@ -677,8 +787,10 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
         uniforms: locations(gl, made, ['u_matrix', 'u_rise', 'u_half', 'u_colour']),
         headArray: head.array,
         headBuffer: head.buffer,
+        headCapacity: 0,
         restArray: rest.array,
         restBuffer: rest.buffer,
+        restCapacity: 0,
       }
       headStale = headLines.length > 0
       restStale = restLines.length > 0
@@ -688,19 +800,22 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
       if (!route) return
       if (headStale) {
         headStale = false
-        const uploaded = uploadRoutePart(gl, route.headBuffer, headLines, gl.DYNAMIC_DRAW)
+        const uploaded = uploadRoutePart(gl, route.headBuffer, headLines, gl.DYNAMIC_DRAW, route.headCapacity)
         headRuns = uploaded.runs
         headOrigin = uploaded.origin
+        route.headCapacity = uploaded.capacity
       }
       if (restStale) {
         restStale = false
-        const uploaded = uploadRoutePart(gl, route.restBuffer, restLines, gl.STATIC_DRAW)
+        const uploaded = uploadRoutePart(gl, route.restBuffer, restLines, gl.STATIC_DRAW, route.restCapacity)
         restRuns = uploaded.runs
         restOrigin = uploaded.origin
+        route.restCapacity = uploaded.capacity
       }
       if (headRuns.length === 0 && restRuns.length === 0) return
       const zoom = map.getZoom()
-      const colours = routeColours(appearance())
+      const colours = routeColourVectors(appearance())
+      const width = routeWidth(zoom)
       // As MapLibre draws a line: its width lies on the ground, so it narrows into the distance with the flat map's.
       const tilesPerPixel = TILES / (512 * 2 ** zoom)
       gl.useProgram(route.program)
@@ -720,15 +835,14 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
         gl.bindVertexArray(array)
         for (const { first, count } of runs) gl.drawArrays(gl.TRIANGLE_STRIP, first, count)
       }
-      for (const [colour, width] of [
-        [colours.casing, routeWidth(zoom) + ROUTE_CASING],
-        [colours.fill, routeWidth(zoom)],
-      ] as const) {
-        gl.uniform3fv(route.uniforms.u_colour, colour)
-        gl.uniform1f(route.uniforms.u_half, (width / 2) * tilesPerPixel)
-        drawPart(route.restArray, restRuns, restOrigin)
-        drawPart(route.headArray, headRuns, headOrigin)
-      }
+      gl.uniform3fv(route.uniforms.u_colour, colours.casing)
+      gl.uniform1f(route.uniforms.u_half, ((width + ROUTE_CASING) / 2) * tilesPerPixel)
+      drawPart(route.restArray, restRuns, restOrigin)
+      drawPart(route.headArray, headRuns, headOrigin)
+      gl.uniform3fv(route.uniforms.u_colour, colours.fill)
+      gl.uniform1f(route.uniforms.u_half, (width / 2) * tilesPerPixel)
+      drawPart(route.restArray, restRuns, restOrigin)
+      drawPart(route.headArray, headRuns, headOrigin)
       gl.bindVertexArray(null)
     },
   }
@@ -782,6 +896,8 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
     restLines = []
     headRuns = []
     restRuns = []
+    for (let b = 0; b < BUCKETS; b++) bucketTiles[b].length = 0
+    routeScratch = new Float32Array(0)
     colourCache = null
     main = null
     program = null

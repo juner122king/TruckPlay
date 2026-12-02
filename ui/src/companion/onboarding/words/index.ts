@@ -235,17 +235,58 @@ export function fill(template: string, values: Record<string, string | number>):
   return template.replace(/\{(\w+)\}/g, (whole, name: string) => (name in values ? String(values[name]) : whole))
 }
 
+const pluralRulesCache = new Map<string, Intl.PluralRules>()
+const numberFormatCache = new Map<string, Intl.NumberFormat>()
+const percentFormatCache = new Map<string, Intl.NumberFormat>()
+const listFormatCache = new Map<string, Intl.ListFormat>()
+
+function pluralRulesFor(locale: string): Intl.PluralRules {
+  let rules = pluralRulesCache.get(locale)
+  if (!rules) {
+    rules = new Intl.PluralRules(locale)
+    pluralRulesCache.set(locale, rules)
+  }
+  return rules
+}
+
+function numberFormatFor(locale: string): Intl.NumberFormat {
+  let formatter = numberFormatCache.get(locale)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale)
+    numberFormatCache.set(locale, formatter)
+  }
+  return formatter
+}
+
+function percentFormatFor(locale: string): Intl.NumberFormat {
+  let formatter = percentFormatCache.get(locale)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { style: 'percent' })
+    percentFormatCache.set(locale, formatter)
+  }
+  return formatter
+}
+
+function listFormatFor(locale: string): Intl.ListFormat {
+  let formatter = listFormatCache.get(locale)
+  if (!formatter) {
+    formatter = new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' })
+    listFormatCache.set(locale, formatter)
+  }
+  return formatter
+}
+
 /** `count` in words, by the language's plural rules. */
 export function count(words: Words, plural: Plural, n: number): string {
-  const form = plural[new Intl.PluralRules(words.locale).select(n)] ?? plural.other
-  return fill(form, { n: new Intl.NumberFormat(words.locale).format(n) })
+  const form = plural[pluralRulesFor(words.locale).select(n)] ?? plural.other
+  return fill(form, { n: numberFormatFor(words.locale).format(n) })
 }
 
 /** Names in a list, as the language writes one ("A, B and C"). */
 export function list(words: Words, names: string[]): string {
-  return new Intl.ListFormat(words.locale, { style: 'long', type: 'conjunction' }).format(names)
+  return listFormatFor(words.locale).format(names)
 }
 
 export function percent(words: Words, done: number): string {
-  return new Intl.NumberFormat(words.locale, { style: 'percent' }).format(done)
+  return percentFormatFor(words.locale).format(done)
 }

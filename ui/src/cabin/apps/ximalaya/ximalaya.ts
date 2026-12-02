@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import {
   isInHost,
   postToHost,
@@ -1172,30 +1173,43 @@ export function clearSearch(): void {
 }
 
 export function useXimalayaSource(): { source: MediaSource; artwork: string | null; radio: boolean } | null {
-  const playback = useXimalaya((s) => s.playback)
+  const display = useXimalaya(
+    useShallow((s) =>
+      s.playback
+        ? {
+            title: s.playback.title,
+            artist: s.playback.artist,
+            artwork: s.playback.artwork ?? null,
+            status: s.playback.status === 'playing' ? ('playing' as const) : ('paused' as const),
+            duration: s.playback.duration,
+            radio: s.playback.owner === 'radio',
+          }
+        : null,
+    ),
+  )
   return useMemo(() => {
-    if (!playback) return null
+    if (!display) return null
     return {
-      artwork: playback.artwork ?? null,
-      radio: playback.owner === 'radio',
+      artwork: display.artwork,
+      radio: display.radio,
       source: {
         id: 'westplay-ximalaya',
         service: 'ximalaya',
-        title: playback.title,
-        artist: playback.artist,
-        album: playback.owner === 'radio' ? 'Radio · LIVE' : '喜马拉雅',
-        live: playback.owner === 'radio',
-        artwork: playback.artwork ?? null,
-        status: playback.status === 'playing' ? 'playing' : 'paused',
-        positionMs: playback.position * 1000,
-        positionAt: Date.now(),
-        durationMs: playback.duration * 1000,
+        title: display.title,
+        artist: display.artist,
+        album: display.radio ? 'Radio · LIVE' : '喜马拉雅',
+        live: display.radio,
+        artwork: display.artwork,
+        status: display.status,
+        positionMs: 0,
+        positionAt: 0,
+        durationMs: display.duration * 1000,
         controls: { playPause: true, next: true, previous: true, shuffle: false, repeat: false },
         shuffle: false,
         repeat: null,
       },
     }
-  }, [playback])
+  }, [display])
 }
 
 /** Release session data while keeping login and player preferences. */

@@ -279,15 +279,15 @@ export const usePhone = create<PhoneState>()(
       clearRecents: () => set({ recents: [] }),
 
       evaluateIncomingCalls: (telemetry, job, truck, clockShift, mph, dnd, strings, nowMs = Date.now()) => {
-        const state = get()
-        const cabNow = cabClock(telemetry, clockShift)
-        const brand = truck?.brand || ''
-        const roadsideContact: PhoneContact = {
-          id: 'default-roadside',
-          kind: 'roadside',
-          name: strings.phone.defaults.roadsideName,
-          subtitle: brand ? strings.phone.defaults.roadsideBrandRole(brand) : strings.phone.defaults.roadsideRole,
-          urgent: true,
+        const makeRoadsideContact = (): PhoneContact => {
+          const brand = truck?.brand || ''
+          return {
+            id: 'default-roadside',
+            kind: 'roadside',
+            name: strings.phone.defaults.roadsideName,
+            subtitle: brand ? strings.phone.defaults.roadsideBrandRole(brand) : strings.phone.defaults.roadsideRole,
+            urgent: true,
+          }
         }
 
         const pushIncoming = (
@@ -295,14 +295,14 @@ export const usePhone = create<PhoneState>()(
           reason: string,
           suggestedAction?: IncomingCall['suggestedAction'],
         ) => {
-          // If DND is on or a call is already active/ringing, record silently as missed in recents only when not on a call.
+          const state = get()
           if (dnd || state.activeCall || state.incomingCall) return
           set({
             incomingCall: {
               id: nextCallId('inc'),
               contact,
               reason,
-              gameTime: cabNow,
+              gameTime: cabClock(telemetry, clockShift),
               shownAt: nowMs,
               suggestedAction,
             },
@@ -315,7 +315,7 @@ export const usePhone = create<PhoneState>()(
             if (!incomingTracker.lowFuelCalled) {
               incomingTracker.lowFuelCalled = true
               pushIncoming(
-                roadsideContact,
+                makeRoadsideContact(),
                 strings.phone.incoming.lowFuelReason(formatFuelRange(telemetry.fuelRange, mph)),
                 'roadsideEmergencyRefuel',
               )
@@ -329,48 +329,68 @@ export const usePhone = create<PhoneState>()(
           if (telemetry.brakeAirPressureWarning && telemetry.engineEnabled) {
             if (!incomingTracker.airWarningCalled) {
               incomingTracker.airWarningCalled = true
-              pushIncoming(roadsideContact, strings.phone.incoming.airPressureReason, 'roadsideTowToService')
+              pushIncoming(makeRoadsideContact(), strings.phone.incoming.airPressureReason, 'roadsideTowToService')
               return
             }
           } else if (!telemetry.brakeAirPressureWarning) {
             incomingTracker.airWarningCalled = false
           }
 
-          // 3. Heavy component wear (>= 35% triggers, < 20% resets)
-          const worst = findWorstTruckWear(telemetry, strings)
-          if (worst.fraction >= CRITICAL_WEAR_FRACTION) {
+          // 3. Heavy component wear (>= 35% triggers, < 20% resets) — zero-alloc primitive check first
+          const maxWear = Math.max(
+            typeof telemetry.wearEngine === 'number' && Number.isFinite(telemetry.wearEngine)
+              ? telemetry.wearEngine
+              : 0,
+            typeof telemetry.wearTransmission === 'number' && Number.isFinite(telemetry.wearTransmission)
+              ? telemetry.wearTransmission
+              : 0,
+            typeof telemetry.wearCabin === 'number' && Number.isFinite(telemetry.wearCabin) ? telemetry.wearCabin : 0,
+            typeof telemetry.wearChassis === 'number' && Number.isFinite(telemetry.wearChassis)
+              ? telemetry.wearChassis
+              : 0,
+            typeof telemetry.wearWheels === 'number' && Number.isFinite(telemetry.wearWheels)
+              ? telemetry.wearWheels
+              : 0,
+          )
+          if (maxWear >= CRITICAL_WEAR_FRACTION) {
             if (!incomingTracker.highWearCalled) {
               incomingTracker.highWearCalled = true
+              const worst = findWorstTruckWear(telemetry, strings)
               pushIncoming(
-                roadsideContact,
+                makeRoadsideContact(),
                 strings.phone.incoming.highWearReason(worst.name, worst.percentText),
                 'roadsideTowToService',
               )
               return
             }
-          } else if (worst.fraction < WEAR_RESET_FRACTION) {
+          } else if (maxWear < WEAR_RESET_FRACTION) {
             incomingTracker.highWearCalled = false
           }
         }
 
         // 4. Active job overdue / severe cargo damage spike
         if (job?.active) {
-          const key = jobIdentity(job)
-          const receiverName = job.destinationCompany || strings.messages.threads.dispatch.name
-          const receiverContact: PhoneContact = {
+          const makeReceiverContact = (): PhoneContact => ({
             id: 'trip-receiver',
             kind: 'receiver',
-            name: receiverName,
+            name: job.destinationCompany || strings.messages.threads.dispatch.name,
             subtitle: strings.phone.defaults.receiverRole(job.destinationCity || ''),
             urgent: true,
-          }
-          const isZh = strings.locale.toLowerCase().startsWith('zh')
+          })
           if (job.deliveryTime > 0 && telemetry.gameTime > 0) {
-            const buffer = evaluateBuffer(job.deliveryTime, telemetry.gameTime, telemetry.navigationTime, isZh)
-            if (buffer.status === 'late' && incomingTracker.lateJobKey !== key) {
-              incomingTracker.lateJobKey = key
-              pushIncoming(receiverContact, strings.phone.incoming.lateJobReason)
-              return
+            const windowMinutes = job.deliveryTime - telemetry.gameTime
+            const navMinutes = Math.ceil(Math.max(0, telemetry.navigationTime) / 60)
+            if (windowMinutes <= 0 || windowMinutes - navMinutes < 0) {
+              const key = jobIdentity(job)
+              if (incomingTracker.lateJobKey !== key) {
+                const isZh = strings.locale.toLowerCase().startsWith('zh')
+                const buffer = evaluateBuffer(job.deliveryTime, telemetry.gameTime, telemetry.navigationTime, isZh)
+                if (buffer.status === 'late') {
+                  incomingTracker.lateJobKey = key
+                  pushIncoming(makeReceiverContact(), strings.phone.incoming.lateJobReason)
+                  return
+                }
+              }
             }
           }
           const dmgPercent = Math.round((telemetry.cargoDamage ?? 0) * 100)
@@ -380,7 +400,7 @@ export const usePhone = create<PhoneState>()(
           ) {
             incomingTracker.lastDamageCalled = dmgPercent
             incomingTracker.lastDamageAtMs = nowMs
-            pushIncoming(receiverContact, strings.phone.incoming.cargoDamageReason(dmgPercent))
+            pushIncoming(makeReceiverContact(), strings.phone.incoming.cargoDamageReason(dmgPercent))
           }
         } else {
           incomingTracker.lastDamageCalled = 0

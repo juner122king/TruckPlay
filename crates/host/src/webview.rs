@@ -176,13 +176,7 @@ impl Stage {
         let page = compositor.CreateContainerVisual()?;
         page.SetSize(Vector2 { X: width as f32, Y: height as f32 })?;
         root.Children()?.InsertAtTop(&page)?;
-        Ok(Self {
-            _dispatcher: dispatcher,
-            compositor,
-            root,
-            page,
-            page_size: Rc::new(Cell::new((width, height))),
-        })
+        Ok(Self { _dispatcher: dispatcher, compositor, root, page, page_size: Rc::new(Cell::new((width, height))) })
     }
 
     /// The whole frame, for capture.
@@ -579,42 +573,74 @@ impl OffscreenWebView {
         Ok(())
     }
 
-    /// Whether this WebView has any cookie whose name matches any of `names`.
-    pub fn has_cookie(&self, url: &str, names: &[&str]) -> bool {
+    /// Asynchronously checks whether this WebView has any cookie whose name matches or starts with any of `names`,
+    /// delivering the result via `done` without blocking the STA thread.
+    pub fn check_cookie(&self, url: &str, names: &[&str], done: impl FnOnce(bool) + 'static) {
         use webview2_com::GetCookiesCompletedHandler;
         use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
-        let Ok(webview2) = self.webview.cast::<ICoreWebView2_2>() else { return false };
-        let Ok(manager) = (unsafe { webview2.CookieManager() }) else { return false };
-        let asked = manager.clone();
-        let uri = HSTRING::from(url);
-        let wanted: Vec<String> = names.iter().map(|s| s.to_string()).collect();
-        let found = Rc::new(Cell::new(false));
-        let seen = found.clone();
-        let _ = GetCookiesCompletedHandler::wait_for_async_operation(
-            Box::new(move |handler| unsafe {
-                asked.GetCookies(&uri, &handler).map_err(webview2_com::Error::WindowsError)
-            }),
-            Box::new(move |error, list| {
-                error?;
-                let Some(list) = list else { return Ok(()) };
+        let Ok(webview2) = self.webview.cast::<ICoreWebView2_2>() else {
+            done(false);
+            return;
+        };
+        // SAFETY: `webview2` is alive for this call and returns its own COM cookie manager.
+        let Ok(manager) = (unsafe { webview2.CookieManager() }) else {
+            done(false);
+            return;
+        };
+        let wanted: Vec<String> = names.iter().map(|s| (*s).to_owned()).collect();
+        let done = Rc::new(RefCell::new(Some(done)));
+        let done_cb = Rc::clone(&done);
+        let handler = GetCookiesCompletedHandler::create(Box::new(move |error, list| {
+            let mut found = false;
+            if error.is_ok()
+                && let Some(list) = list
+            {
                 let mut count = 0;
+                // SAFETY: `list` is WebView2's COM collection alive for the callback; each `PWSTR` is freed via `take_pwstr`.
                 unsafe {
-                    list.Count(&mut count)?;
-                    for index in 0..count {
-                        let cookie = list.GetValueAtIndex(index)?;
-                        let mut named = PWSTR::null();
-                        cookie.Name(&mut named)?;
-                        let name_str = webview2_com::take_pwstr(named);
-                        if wanted.iter().any(|w| &name_str == w || name_str.starts_with(w)) {
-                            seen.set(true);
-                            break;
+                    if list.Count(&mut count).is_ok() {
+                        for index in 0..count {
+                            let Ok(cookie) = list.GetValueAtIndex(index) else { continue };
+                            let mut named = PWSTR::null();
+                            if cookie.Name(&mut named).is_ok() {
+                                let name_str = webview2_com::take_pwstr(named);
+                                if wanted.iter().any(|w| &name_str == w || name_str.starts_with(w)) {
+                                    found = true;
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
-                Ok(())
-            }),
-        );
-        found.get()
+            }
+            if let Some(cb) = done_cb.borrow_mut().take() {
+                cb(found);
+            }
+            Ok(())
+        }));
+        let uri = HSTRING::from(url);
+        // SAFETY: `uri` lives through the call; WebView2 retains its own COM reference to `handler`.
+        if unsafe { manager.GetCookies(&uri, &handler) }.is_err()
+            && let Some(cb) = done.borrow_mut().take()
+        {
+            cb(false);
+        }
+    }
+
+    /// Asks WebView2 to suspend this offscreen page when hidden and idle (reduces CPU/memory for background tabs).
+    pub fn try_suspend(&self) {
+        use webview2_com::TrySuspendCompletedHandler;
+        let Ok(view3) = self.webview.cast::<ICoreWebView2_3>() else { return };
+        let handler = TrySuspendCompletedHandler::create(Box::new(|_error, _ok| Ok(())));
+        // SAFETY: `view3` is alive for the call; WebView2 retains its own COM reference to `handler`.
+        let _ = unsafe { view3.TrySuspend(&handler) };
+    }
+
+    /// Resumes a previously suspended offscreen WebView2 page.
+    pub fn resume(&self) {
+        let Ok(view3) = self.webview.cast::<ICoreWebView2_3>() else { return };
+        // SAFETY: `view3` is alive as long as `self`.
+        let _ = unsafe { view3.Resume() };
     }
 
     /// Whether the WebView shows on the stage (hidden, its page runs on: a video still plays its sound).
@@ -715,6 +741,7 @@ impl OffscreenWebView {
 
     /// Serves nothing more at `https://{host_name}/` (a folder mapped there before: Player's music folder, as the
     /// game played changes).
+    #[allow(dead_code)]
     pub fn unmap_folder(&self, host_name: &str) {
         // SAFETY: the WebView is alive as long as `self`; the name lives through the call.
         unsafe {
@@ -807,9 +834,31 @@ impl OffscreenWebView {
         std::mem::take(&mut self.page_messages.borrow_mut())
     }
 
+    /// Posts a pre-serialized JSON message directly to the WebView with zero substring scanning or re-parsing.
+    /// Use this for high-frequency telemetry, nearby, semaphores, traffic, cluster, and command channels.
+    pub fn post_raw(&self, json: &str) -> windows::core::Result<()> {
+        // SAFETY: the WebView is alive as long as `self`; the message lives through the call.
+        unsafe { self.webview.PostWebMessageAsJson(&HSTRING::from(json)) }
+    }
+
+    /// Tags a media backend report with its current resource `generation`, updates host playback/pending state,
+    /// and serializes it once before posting.
+    pub fn post_media_report(&self, message: &mut serde_json::Value, now: Instant) -> windows::core::Result<()> {
+        self.resources.borrow_mut().report(message, now);
+        self.post_raw(&message.to_string())
+    }
+
+    /// Parses a media backend report JSON string, attaches its resource `generation`, and posts it once.
+    pub fn post_media_json(&self, json: &str, now: Instant) -> windows::core::Result<()> {
+        if let Ok(mut message) = serde_json::from_str::<serde_json::Value>(json) {
+            return self.post_media_report(&mut message, now);
+        }
+        self.post_raw(json)
+    }
+
+    /// Compatibility wrapper: forwards media reports through [`Self::post_media_report`] and everything else
+    /// through [`Self::post_raw`]. Hot paths should call [`Self::post_raw`] or [`Self::post_media_report`] directly.
     pub fn post_json(&self, json: &str) -> windows::core::Result<()> {
-        // Only media reports need instance tags; ordinary telemetry avoids parsing on this path.
-        let mut tagged = None;
         if [
             "youtube",
             "appleMusic",
@@ -825,20 +874,13 @@ impl OffscreenWebView {
         .any(|kind| json.contains(kind))
             && let Ok(mut message) = serde_json::from_str::<serde_json::Value>(json)
         {
-            self.resources.borrow_mut().report(&mut message, std::time::Instant::now());
-            tagged = Some(message.to_string());
+            return self.post_media_report(&mut message, Instant::now());
         }
-        self.post_raw(tagged.as_deref().unwrap_or(json))
+        self.post_raw(json)
     }
 
-    fn post_raw(&self, json: &str) -> windows::core::Result<()> {
-        // SAFETY: the WebView is alive as long as `self`; the message lives through the call.
-        unsafe { self.webview.PostWebMessageAsJson(&HSTRING::from(json)) }
-    }
-
-    pub(crate) fn media_command(&self, json: &str) -> bool {
-        serde_json::from_str(json)
-            .map_or(true, |message| self.resources.borrow_mut().command(&message, std::time::Instant::now()))
+    pub(crate) fn media_command_value(&self, message: &serde_json::Value, now: Instant) -> bool {
+        self.resources.borrow_mut().command(message, now)
     }
 
     pub(crate) fn media_activity(
@@ -858,8 +900,7 @@ impl OffscreenWebView {
         }
     }
 
-    pub(crate) fn media_sync(&self, pages: &[(crate::resources::App, bool, bool)]) {
-        let now = std::time::Instant::now();
+    pub(crate) fn media_sync(&self, pages: &[(crate::resources::App, bool, bool)], now: Instant) {
         for &(app, resident, signing_in) in pages {
             let message = self.resources.borrow_mut().sync(app, resident, signing_in, now);
             if let Some(message) = message {
@@ -901,6 +942,7 @@ impl OffscreenWebView {
 
     #[allow(dead_code)]
     pub fn open_dev_tools(&self) -> windows::core::Result<()> {
+        // SAFETY: the WebView is alive as long as `self`.
         unsafe { self.webview.OpenDevToolsWindow() }
     }
 
@@ -1373,7 +1415,7 @@ mod tests {
                 page.navigate(&format!("https://{}.probe/index.html", app.name())).unwrap();
                 pump(2);
                 page.evaluate("window.probe = new Uint8Array(32 * 1024 * 1024); probe.fill(97); probe.length").unwrap();
-                cab.media_sync(&[(app, true, false)]);
+                cab.media_sync(&[(app, true, false)], now);
                 let _ = cab.post_json(&serde_json::json!({"type":app.name(), "playing":false}).to_string());
                 pages.push((app, page));
             }
@@ -1386,7 +1428,7 @@ mod tests {
                 assert!(due.contains(&app));
                 stage.remove(&page).unwrap();
                 drop(page);
-                cab.media_sync(&[(app, false, false)]);
+                cab.media_sync(&[(app, false, false)], now);
             }
             pump(5);
             println!("probe round {round} after idle disposal: {}", crate::performance::isolated_memory_sample());

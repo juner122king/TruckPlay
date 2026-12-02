@@ -62,20 +62,18 @@ export function BilibiliPlayer() {
   return open ? <OpenPlayer /> : null
 }
 
-function useBilibiliPosition(): { time: number; duration: number } {
+function useBilibiliPosition(visible: boolean, intervalMs: number): { time: number; duration: number } {
   const playback = useBilibili((s) => s.playback)
   const playing = useBilibili((s) => s.playing)
   const [now, setNow] = useState(() => performance.now())
   const active = Boolean(playing || playback?.status === 'playing')
 
   useEffect(() => {
-    if (!active) return
-    let frame = requestAnimationFrame(function tick() {
-      setNow(performance.now())
-      frame = requestAnimationFrame(tick)
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [active])
+    if (!visible || !active) return
+    setNow(performance.now())
+    const timer = setInterval(() => setNow(performance.now()), intervalMs)
+    return () => clearInterval(timer)
+  }, [visible, active, intervalMs])
 
   const time = positionOf(playback, active ? now : (playback?.at ?? now))
   return { time, duration: playback?.duration || 0 }
@@ -556,7 +554,7 @@ function OpenPlayer() {
         </div>
       ) : (
         <div className="bili-player-bottom">
-          {!isLive && <ProgressBar onTouch={touch} />}
+          {!isLive && <ProgressBar active={controls} onTouch={touch} />}
           <div className="bili-controls">
             {!isLive && (
               <button
@@ -619,7 +617,7 @@ function OpenPlayer() {
 
             {!isLive && (
               <div className="bili-glass bili-pill bili-time">
-                <TimeDisplay />
+                <TimeDisplay active={controls} />
               </div>
             )}
 
@@ -788,12 +786,13 @@ function SettingsMenu({
   )
 }
 
-export function ProgressBar({ onTouch }: { onTouch: () => void }) {
-  const { time, duration } = useBilibiliPosition()
+export function ProgressBar({ active = true, onTouch }: { active?: boolean; onTouch: () => void }) {
+  const { time, duration } = useBilibiliPosition(active, 100)
   const [draggingPos, setDraggingPos] = useState<number | null>(null)
   const shownPos = draggingPos ?? time
   const safeDuration = duration || 1
-  const pct = Math.min(100, Math.max(0, (shownPos / safeDuration) * 100))
+  const ratio = Math.min(1, Math.max(0, shownPos / safeDuration))
+  const pct = ratio * 100
 
   const calcSeconds = (bar: HTMLElement, clientX: number) => {
     const rect = bar.getBoundingClientRect()
@@ -844,14 +843,17 @@ export function ProgressBar({ onTouch }: { onTouch: () => void }) {
         window.addEventListener('pointercancel', onEnd)
       }}
     >
-      <span className="bili-bar-played" style={{ width: `${pct}%` }} />
+      <span
+        className="bili-bar-played"
+        style={{ width: '100%', transformOrigin: 'left center', transform: `scaleX(${ratio})` }}
+      />
       <span className="bili-bar-dot" style={{ left: `${pct}%` }} />
     </div>
   )
 }
 
-function TimeDisplay() {
-  const { time, duration } = useBilibiliPosition()
+function TimeDisplay({ active }: { active: boolean }) {
+  const { time, duration } = useBilibiliPosition(active, 1000)
   return (
     <span>
       {formatClock(time)} / {formatClock(duration)}

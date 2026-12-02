@@ -5,12 +5,24 @@
 //! and nothing outside each folder.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
 use tauri::http::{Request, Response, StatusCode, header};
-use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
+use tauri::{AppHandle, Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
 pub const SCHEME: &str = "westplay-maps";
 pub const CUSTOMIZE_SCHEME: &str = "westplay-customize";
+
+static LOCAL_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+fn local_data_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    if let Some(dir) = LOCAL_DATA_DIR.get() {
+        return Some(dir.clone());
+    }
+    let dir = app.path().app_local_data_dir().ok()?;
+    let _ = LOCAL_DATA_DIR.set(dir.clone());
+    Some(dir)
+}
 
 /// Answers a request for a file of the maps folder (its tiles are fetched by MapLibre's worker, from another
 /// origin: allowed).
@@ -31,28 +43,33 @@ fn serve_folder<R: Runtime>(
     context: UriSchemeContext<'_, R>,
     request: Request<Vec<u8>>,
     responder: UriSchemeResponder,
-    folder: &str,
+    folder: &'static str,
 ) {
-    let maps = context.app_handle().path().app_local_data_dir().map(|dir| dir.join(folder));
+    let maps = local_data_dir(context.app_handle()).map(|dir| dir.join(folder));
     let path = request.uri().path().to_owned();
-    std::thread::spawn(move || {
-        let response = match maps.ok().and_then(|maps| file_in(&maps, &path)) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let response = match maps.and_then(|maps| file_in(&maps, &path)) {
             Some(file) => match std::fs::read(&file) {
-                Ok(bytes) => respond(StatusCode::OK, content_type(&file), bytes),
-                Err(_) => respond(StatusCode::NOT_FOUND, "text/plain", Vec::new()),
+                Ok(bytes) => respond(StatusCode::OK, content_type(&file), cache_control(&file), bytes),
+                Err(_) => respond(StatusCode::NOT_FOUND, "text/plain", "no-cache", Vec::new()),
             },
-            None => respond(StatusCode::NOT_FOUND, "text/plain", Vec::new()),
+            None => respond(StatusCode::NOT_FOUND, "text/plain", "no-cache", Vec::new()),
         };
         responder.respond(response);
     });
 }
 
-fn respond(status: StatusCode, content_type: &str, body: Vec<u8>) -> Response<Vec<u8>> {
+fn cache_control(file: &Path) -> &'static str {
+    let is_pbf = file.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pbf"));
+    if is_pbf { "public, max-age=31536000, immutable" } else { "no-cache" }
+}
+
+fn respond(status: StatusCode, content_type: &str, cache_control: &str, body: Vec<u8>) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::CACHE_CONTROL, cache_control)
         .body(body)
         .unwrap_or_default()
 }
@@ -116,5 +133,13 @@ mod tests {
         assert_eq!(file_in(maps, "/europe/%2E%2E/%2E%2E/secret"), None);
         assert_eq!(file_in(maps, "/C:/Windows/win.ini"), None);
         assert_eq!(file_in(maps, "/"), None);
+    }
+
+    #[test]
+    fn pbf_tiles_are_immutable_and_json_is_no_cache() {
+        assert_eq!(cache_control(Path::new("tiles-1/5/16/10.pbf")), "public, max-age=31536000, immutable");
+        assert_eq!(cache_control(Path::new("tiles-1/5/16/10.PBF")), "public, max-age=31536000, immutable");
+        assert_eq!(cache_control(Path::new("europe/map.json")), "no-cache");
+        assert_eq!(cache_control(Path::new("wallpapers/dusk.jpg")), "no-cache");
     }
 }

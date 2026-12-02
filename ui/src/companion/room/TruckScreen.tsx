@@ -125,7 +125,7 @@ function BannerWords({ banner, leaving, entering }: { banner: Banner; leaving?: 
       {banner.detail && <span>{banner.detail}</span>}
       {banner.progress !== undefined && (
         <i className="ts-banner-bar">
-          <i style={{ width: `${Math.round(banner.progress * 100)}%` }} />
+          <i style={{ transform: `scaleX(${Math.max(0, Math.min(1, banner.progress))})` }} />
         </i>
       )}
     </div>

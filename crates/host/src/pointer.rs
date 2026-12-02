@@ -162,27 +162,28 @@ impl Pointer {
         webview: &OffscreenWebView,
         web: Option<WebArea<'_>>,
         covered: bool,
+        now: Instant,
     ) -> Mouse {
         let active = block.active.load(Ordering::Acquire) == 1;
         let held = if active { block.buttons.load(Ordering::Acquire) } else { 0 };
         let (active, buttons) = self.uncovered(active, held, covered);
         // Taken whether or not the page gets them: the movement under the camera isn't the page's after it.
-        let input = Input {
-            active,
-            dx: block.dx.swap(0, Ordering::AcqRel),
-            dy: block.dy.swap(0, Ordering::AcqRel),
-            wheel: block.wheel.swap(0, Ordering::AcqRel),
-            buttons,
-        };
-        let buttons = self.buttons;
-        let events = self.step(input, Instant::now());
-        self.dispatch_events(events, webview, web);
+        // Guard each swap with a relaxed non-zero check to avoid cross-core atomic RMW cache-line bouncing when idle.
+        let dx = if block.dx.load(Ordering::Relaxed) != 0 { block.dx.swap(0, Ordering::AcqRel) } else { 0 };
+        let dy = if block.dy.load(Ordering::Relaxed) != 0 { block.dy.swap(0, Ordering::AcqRel) } else { 0 };
+        let wheel = if block.wheel.load(Ordering::Relaxed) != 0 { block.wheel.swap(0, Ordering::AcqRel) } else { 0 };
+        let input = Input { active, dx, dy, wheel, buttons };
+        let prev_buttons = self.buttons;
+        let events = self.step(input, now);
+        if !events.is_empty() || self.on_web || (self.active && web.is_some()) {
+            self.dispatch_events(events, webview, web, now);
+        }
         Mouse {
             active: self.active,
             x: self.x,
             y: self.y,
             pressed: self.buttons & PointerBlock::LEFT != 0,
-            used: input.dx != 0 || input.dy != 0 || input.wheel != 0 || self.buttons != buttons,
+            used: input.dx != 0 || input.dy != 0 || input.wheel != 0 || self.buttons != prev_buttons,
         }
     }
 
@@ -191,6 +192,7 @@ impl Pointer {
         events: Vec<(COREWEBVIEW2_MOUSE_EVENT_KIND, u32)>,
         webview: &OffscreenWebView,
         web: Option<WebArea<'_>>,
+        now: Instant,
     ) {
         let to_web = self.route(web.as_ref().map(|web| web.contains(self.x, self.y)));
         if to_web != self.on_web {
@@ -205,8 +207,10 @@ impl Pointer {
             }
             self.on_web = to_web;
         }
+        if events.is_empty() {
+            return;
+        }
         let keys = self.virtual_keys();
-        let now = Instant::now();
         for (kind, data) in events {
             match (&web, to_web) {
                 (Some(web), true) => {
@@ -246,10 +250,11 @@ impl Pointer {
         place: westplay_shared::PagePlace,
         webview: &OffscreenWebView,
         web: Option<WebArea<'_>>,
+        now: Instant,
     ) {
         let events = self.touch_events(phase, x, y, place);
         if !events.is_empty() {
-            self.dispatch_events(events, webview, web);
+            self.dispatch_events(events, webview, web, now);
         }
     }
 

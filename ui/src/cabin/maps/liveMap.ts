@@ -68,7 +68,7 @@ import { corridorMatchesFor } from './navigationSnapshot'
 import { cameraBounds, type MapData } from './mapData'
 import { loadView, type SavedView, saveView } from './mapView'
 import { createOverviewSession, routeBounds } from './routeOverview'
-import { fromLngLat, labelRange, metresBetween, toLngLat } from './projection'
+import { fromLngLat, labelRange, metresBetween, pixelsPerMetre, toLngLat } from './projection'
 import {
   approachLine,
   cutRaised,
@@ -89,6 +89,7 @@ import {
 import {
   BUILDING_FLAT_LAYER,
   BUILDING_LAYER,
+  BUILDING_RISE_ZOOMS,
   MAP_SOURCE,
   SURFACE_SOURCE,
   mapStyle,
@@ -279,9 +280,10 @@ interface LiveMap {
   /** The view the place names were last placed for (`null`: place them again), and when (ms). */
   labelsPlacedFor: string | null
   labelsPlacedAt: number
-  /** The view as last kept (mapView.ts), and when it was last looked at. */
+  /** The view as last kept (mapView.ts), whether it changed since last persisted, and when it was last looked at. */
   kept: string
   keptAt: number
+  viewDirty: boolean
 }
 
 /** Staged waypoint preview displayed in Route Overview before the user confirms changes to the game's GPS. */
@@ -402,7 +404,30 @@ const currentOverview = createOverviewSession(
   () => recentreLiveMap(),
   (routeOverviewLocked) => useMapBrowsing.setState({ routeOverviewLocked }),
 )
-const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+let reducedMotionQuery: MediaQueryList | null = null
+let prefersReducedMotion = false
+let stopReducedMotion: (() => void) | null = null
+
+function reducedMotion(): boolean {
+  if (reducedMotionQuery === null && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)')
+    if (query) {
+      reducedMotionQuery = query
+      prefersReducedMotion = query.matches
+      const onChange = (event: MediaQueryListEvent) => {
+        prefersReducedMotion = event.matches
+      }
+      if (typeof query.addEventListener === 'function') {
+        query.addEventListener('change', onChange)
+        stopReducedMotion = () => query.removeEventListener('change', onChange)
+      } else if (typeof query.addListener === 'function') {
+        query.addListener(onChange)
+        stopReducedMotion = () => query.removeListener(onChange)
+      }
+    }
+  }
+  return prefersReducedMotion
+}
 
 /** The truck's recent positions, kept from the first map onwards so the camera never starts cold. */
 const samples: TruckSample[] = []
@@ -606,6 +631,7 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     labelsPlacedAt: -Infinity,
     kept: '',
     keptAt: 0,
+    viewDirty: false,
   }
   // Place icons are drawn lazily when the map first needs each (placeIcons.ts), bounded by `placeIcons`
   // LRU eviction so multi-hour drives never bloat MapLibre's WebGL sprite atlas.
@@ -650,6 +676,7 @@ function create(data: MapData, appearance: Appearance): LiveMap {
       meshes?.setLite(state.liteMode)
       raised?.setLite(state.liteMode)
     }
+    if (state.truckScreen !== before.truckScreen) syncLoopState()
     if (state.textSize === before.textSize) return
     clearTimeout(resized)
     resized = setTimeout(() => {
@@ -661,9 +688,13 @@ function create(data: MapData, appearance: Appearance): LiveMap {
       clearPlaceIcons(created)
     }, TEXT_SIZE_SETTLE_MS)
   })
+  const unsubscribeGameShown = useLive.subscribe((state, before) => {
+    if (state.gameShown !== before.gameShown) syncLoopState()
+  })
   stopTextSize = () => {
     clearTimeout(resized)
     unsubscribeTextSize()
+    unsubscribeGameShown()
   }
   map.once('style.load', () => {
     showBuildings(map)
@@ -699,7 +730,11 @@ function showBuildings(map: maplibregl.Map) {
 const KEEP_EVERY_MS = 500
 
 function setZoomOffset(target: LiveMap, next: number, manual = false) {
-  target.zoomOffset = clampZoomOffset(next)
+  const clamped = clampZoomOffset(next)
+  if (clamped !== target.zoomOffset) {
+    target.zoomOffset = clamped
+    target.viewDirty = true
+  }
   if (manual) target.zoomController.notifyManualZoom(performance.now())
   const customZoom = Math.abs(target.zoomOffset) > CUSTOM_ZOOM_THRESHOLD
   if (useMapBrowsing.getState().customZoom !== customZoom) {
@@ -724,17 +759,20 @@ function restoreView(target: LiveMap) {
     target.browsedFrom = from
   }
   target.kept = JSON.stringify(viewOf(target))
+  target.viewDirty = false
 }
 
 /** Keeps the view, now and then, when it has changed. */
 function keepView(target: LiveMap, now: number) {
-  if (currentOverview.active()) return
+  if (!target.viewDirty || currentOverview.active()) return
   if (now - target.keptAt < KEEP_EVERY_MS) return
   target.keptAt = now
-  const view = JSON.stringify(viewOf(target))
+  target.viewDirty = false
+  const snapshot = viewOf(target)
+  const view = JSON.stringify(snapshot)
   if (view === target.kept) return
   target.kept = view
-  saveView(JSON.parse(view) as SavedView)
+  saveView(snapshot)
 }
 
 function viewOf({ map, mode, zoomOffset, browsedFrom, cameraMode }: LiveMap): SavedView {
@@ -787,6 +825,7 @@ function listen(target: LiveMap) {
     if (!event.originalEvent || !target.interactive) return
     if (target.cameraMode === '2d-north') {
       target.cameraMode = '3d-heading'
+      target.viewDirty = true
       useMapBrowsing.setState({ cameraMode: '3d-heading', northUp: false })
     }
     browse(target)
@@ -803,6 +842,7 @@ function listen(target: LiveMap) {
     if (target.interactive && target.offeredPick) pickOffered(target, event.point, target.offeredPick)
   })
   map.on('move', (event) => {
+    if (target.mode === 'browse') target.viewDirty = true
     if (event.originalEvent) {
       target.touched = performance.now()
       currentOverview.touch()
@@ -827,6 +867,7 @@ function browse(target: LiveMap) {
   // Measured from here (a glide back cut short may have moved the zoom already: that's no choice).
   target.browsedFrom = target.map.getZoom()
   target.mode = 'browse'
+  target.viewDirty = true
   target.glide = null
   target.touched = performance.now()
   // Browsing, the wheel zooms around the cursor, like any desktop map.
@@ -835,6 +876,7 @@ function browse(target: LiveMap) {
 }
 
 function follow(target: LiveMap) {
+  if (target.mode !== 'follow') target.viewDirty = true
   target.mode = 'follow'
   target.glide = null
   target.map.scrollZoom.disable()
@@ -934,6 +976,7 @@ function viewArea(map: maplibregl.Map): Area {
  * seconds ago on the feed's clock, between the places the feed gave it (truckersmp.ts). Tells the reader the
  * part of the map shown (none: nothing is read for it). */
 function syncPlayers(target: LiveMap, now: number) {
+  if (isMapPaused()) return
   if (now - target.viewTold >= VIEW_TOLD_EVERY) {
     target.viewTold = now
     setMapView(hosts.length > 0 ? viewArea(target.map) : null)
@@ -1032,11 +1075,22 @@ const idleMap = idleDisposal(() => {
   if (hosts.length === 0) disposeLiveMap()
 })
 
+function isMapPaused(): boolean {
+  return useCabin.getState().truckScreen || !useLive.getState().gameShown
+}
+
+function stopLoop() {
+  if (frame !== null) {
+    cancelAnimationFrame(frame)
+    frame = null
+  }
+}
+
 function disposeLiveMap() {
   currentOverview.exit()
   idleMap.cancel()
-  if (frame !== null) cancelAnimationFrame(frame)
-  frame = null
+  stopLoop()
+  setMapView(null)
   stopTextSize?.()
   stopTextSize = undefined
   stopInteractions?.()
@@ -1103,6 +1157,58 @@ export function showLiveMap(
   }
 }
 
+function syncLoopState() {
+  if (!live || hosts.length === 0 || isMapPaused()) {
+    stopLoop()
+    if (live && isMapPaused()) setMapView(null)
+    return
+  }
+  if (frame !== null) return
+  const current = live
+  current.viewTold = 0
+  let lastFrame = performance.now()
+  const display = displayClock()
+  frame = requestAnimationFrame(function step(now) {
+    if (!live || live !== current || hosts.length === 0 || isMapPaused()) {
+      frame = null
+      if (isMapPaused()) setMapView(null)
+      return
+    }
+    frame = requestAnimationFrame(step)
+    // On every display frame, or evenly every few on a fast one (frameCap.ts): each frame drawn here redraws every
+    // 3D building in view (a player's log, 2026-10-27: the cab page's share up to 4x in towns), and the host hands
+    // the game a new one in each of its 60 a second only if they come evenly and more often than that.
+    const frameMs = display.tick(now)
+    const pace = useCabin.getState().liteMode ? LITE_PACE : LEAST_PACE
+    if (!mapFrameDue(now, lastFrame, frameMs, pace)) return
+    const dt = Math.min(now - lastFrame, 100)
+    lastFrame = now
+    syncAppearance(current)
+    syncGarages(current)
+    syncPlayers(current, now)
+    syncRouteTraffic(current, now)
+    syncRoute(current, now)
+    syncCanopies(current, now)
+    const overviewActive = currentOverview.active()
+    const cameras = getLoadedSpeedCameras(current.data.speedCameras)
+    const matches = overviewActive ? null : corridorMatchesFor(useLive.getState(), cameras)
+    syncTrafficLights(current.map, current.trafficLights, overviewActive, matches?.light ?? null, current.containerSize)
+    syncSpeedCameras(
+      current.map,
+      current.speedCameras,
+      cameras,
+      overviewActive,
+      matches?.camera ?? null,
+      current.containerSize,
+    )
+    current.raised?.update(now)
+    current.meshes?.update(now)
+    updateCamera(current, now, dt)
+    showLabels(current, now)
+    keepView(current, now)
+  })
+}
+
 /** Puts the map in the latest screen showing it, following the truck while any does. */
 function place() {
   if (!live) return
@@ -1111,8 +1217,8 @@ function place() {
   if (!host) {
     exitCurrentOverview(current)
     current.element.remove()
-    if (frame !== null) cancelAnimationFrame(frame)
-    frame = null
+    stopLoop()
+    setMapView(null)
     idleMap.idle()
     return
   }
@@ -1127,37 +1233,7 @@ function place() {
     current.zoomController.reset()
   }
   if (current.interactive !== host.interactive) setInteractive(current, host.interactive)
-  if (frame === null) {
-    let lastFrame = performance.now()
-    const display = displayClock()
-    frame = requestAnimationFrame(function step(now) {
-      frame = requestAnimationFrame(step)
-      // On every display frame, or evenly every few on a fast one (frameCap.ts): each frame drawn here redraws every
-      // 3D building in view (a player's log, 2026-10-27: the cab page's share up to 4x in towns), and the host hands
-      // the game a new one in each of its 60 a second only if they come evenly and more often than that.
-      const frameMs = display.tick(now)
-      const pace = useCabin.getState().liteMode ? LITE_PACE : LEAST_PACE
-      if (!mapFrameDue(now, lastFrame, frameMs, pace)) return
-      const dt = Math.min(now - lastFrame, 100)
-      lastFrame = now
-      syncAppearance(current)
-      syncGarages(current)
-      syncPlayers(current, now)
-      syncRouteTraffic(current, now)
-      syncRoute(current, now)
-      syncCanopies(current, now)
-      const overviewActive = currentOverview.active()
-      const cameras = getLoadedSpeedCameras(current.data.speedCameras)
-      const matches = overviewActive ? null : corridorMatchesFor(useLive.getState(), cameras)
-      syncTrafficLights(current.map, current.trafficLights, overviewActive, matches?.light ?? null)
-      syncSpeedCameras(current.map, current.speedCameras, cameras, overviewActive, matches?.camera ?? null)
-      current.raised?.update(now)
-      current.meshes?.update(now)
-      updateCamera(current, now, dt)
-      showLabels(current, now)
-      keepView(current, now)
-    })
-  }
+  syncLoopState()
 }
 
 /** How near a tap (px) picks a route offered: a finger's width either side of its line. */
@@ -1589,7 +1665,10 @@ export function recentreOrResetLiveMap() {
 /** Sets the driving perspective mode (`3d-heading`, `2d-heading`, or `2d-north`) while preserving follow vs browse. */
 export function setCameraMode(mode: MapCameraMode) {
   if (!live || currentOverview.active() || live.overview) return
-  live.cameraMode = mode
+  if (live.cameraMode !== mode) {
+    live.cameraMode = mode
+    live.viewDirty = true
+  }
   useMapBrowsing.setState({ cameraMode: mode, northUp: mode === '2d-north' })
   if (live.mode === 'browse') {
     const truck = truckAt(samples, performance.now() - FOLLOW_DELAY_MS)
@@ -1879,6 +1958,7 @@ const CANOPIES_EVERY_MS = 400
  */
 function syncCanopies(target: LiveMap, now: number) {
   const { canopies, map } = target
+  if (!useCabin.getState().mapBuildings || map.getZoom() < BUILDING_RISE_ZOOMS[0]) return
   if (now - canopies.at < CANOPIES_EVERY_MS || !map.getLayer(BUILDING_LAYER)) return
   const truck = samples.at(-1)
   if (!truck) return
@@ -1992,7 +2072,8 @@ function syncRoute(target: LiveMap, now: number) {
   const moved = shown.headFrom
     ? Math.hypot(progress.at[0] - shown.headFrom[0], progress.at[1] - shown.headFrom[1])
     : Infinity
-  if (moved >= ROUTE_HEAD_STEP) {
+  const moveThreshold = Math.max(ROUTE_HEAD_STEP, 1 / pixelsPerMetre(map.getZoom()))
+  if (moved >= moveThreshold) {
     const line = approach ? [...approach, ...shown.spans[0].slice(1)] : headLine(shown.spans, progress)
     const atHeight = heightOnSpan(shown.spans[progress.span], progress, heights)
     const { flat, raised } = cutRaised(line, (point) => (point === progress.at ? atHeight : (heights.get(point) ?? 0)))
@@ -2034,11 +2115,16 @@ function updateCamera(target: LiveMap, now: number, dt: number) {
     // On a raised road, up there with it. Eased: a point off a road's edge isn't a drop.
     const surface = target.raised.surfaceAt(shown[0], shown[1], truck.y, TRUCK_ON_SURFACE)
     target.puckHeight += ((surface?.drawn ?? 0) - target.puckHeight) * Math.min(dt / PUCK_RISE_MS, 1)
-    ;[liftX, liftY] = target.raised.screenLift(shown[0], shown[1], target.puckHeight)
+    ;[liftX, liftY] = target.raised.screenLift(shown[0], shown[1], target.puckHeight, target.containerSize)
     // The flag at the end of the route too, on the road the route ends on.
     const end = target.routeShown?.spans.at(-1)?.at(-1)
     if (end) {
-      const [dx, dy] = target.raised.screenLift(end[0], end[1], target.routeShown?.heights.get(end) ?? 0)
+      const [dx, dy] = target.raised.screenLift(
+        end[0],
+        end[1],
+        target.routeShown?.heights.get(end) ?? 0,
+        target.containerSize,
+      )
       const prevDest = target.destLiftLast
       if (!prevDest || Math.abs(prevDest.x - dx) >= 0.05 || Math.abs(prevDest.y - dy) >= 0.05) {
         target.destination.setOffset([dx, dy])
@@ -2192,7 +2278,12 @@ function moveCamera(map: maplibregl.Map, pose: CameraPose, padding: CameraPaddin
 
 // Development: when this module is replaced (Vite hot reload), the old map goes with it, so a new one
 // doesn't land on top.
-import.meta.hot?.dispose(disposeLiveMap)
+import.meta.hot?.dispose(() => {
+  disposeLiveMap()
+  stopReducedMotion?.()
+  stopReducedMotion = null
+  reducedMotionQuery = null
+})
 
 /** Resource state for the host's performance sample, without creating a map. */
 export function mapResourceResident(): boolean {

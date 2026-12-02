@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
 use windows::core::Result as WinResult;
 
-use crate::gpu::{Gpu, Lock, SharedFrame};
+use crate::gpu::Gpu;
 
 const PORT: u16 = 8765;
 const FPS_INTERVAL: Duration = Duration::from_micros(33_333);
@@ -98,7 +98,6 @@ impl Lan {
     fn listen(addr: SocketAddrV4, width: u32, height: u32) -> io::Result<Self> {
         let listener = TcpListener::bind(addr)?;
         let port = listener.local_addr()?.port();
-        listener.set_nonblocking(true)?;
 
         let mut random = [0u8; 16];
         getrandom::fill(&mut random)
@@ -119,9 +118,12 @@ impl Lan {
         let listener_thread = std::thread::Builder::new().name("westplay-lan-http".into()).spawn(move || {
             let mut clients = Vec::<(TcpStream, std::thread::JoinHandle<()>)>::new();
             while !server_shared.closed.load(Ordering::Acquire) {
-                clients.retain(|(_, worker)| !worker.is_finished());
                 match listener.accept() {
                     Ok((stream, addr)) => {
+                        if server_shared.closed.load(Ordering::Acquire) {
+                            break;
+                        }
+                        clients.retain(|(_, worker)| !worker.is_finished());
                         if clients.len() >= MAX_CLIENTS || !allowed(addr.ip()) {
                             continue;
                         }
@@ -139,11 +141,11 @@ impl Lan {
                             clients.push((socket, worker));
                         }
                     }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        std::thread::park_timeout(Duration::from_millis(25));
-                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) => {
-                        crate::log!("Mobile WebUI listener stopped: {e}");
+                        if !server_shared.closed.load(Ordering::Acquire) {
+                            crate::log!("Mobile WebUI listener stopped: {e}");
+                        }
                         break;
                     }
                 }
@@ -163,6 +165,10 @@ impl Lan {
     pub fn running(&self) -> bool {
         !self.shared.closed.load(Ordering::Acquire)
             && self.listener_thread.as_ref().is_some_and(|worker| !worker.is_finished())
+    }
+
+    pub fn has_viewers(&self) -> bool {
+        self.shared.has_viewers()
     }
 
     pub fn pairing_url(&self) -> Option<String> {
@@ -190,8 +196,10 @@ impl Lan {
 impl Drop for Lan {
     fn drop(&mut self) {
         self.shared.close();
+        // Wake the blocking `accept()` immediately via a loopback connect so shutdown never waits.
+        let wake = SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port);
+        let _ = TcpStream::connect_timeout(&wake.into(), Duration::from_millis(200));
         if let Some(thread) = self.listener_thread.take() {
-            thread.thread().unpark();
             let _ = thread.join();
         }
     }
@@ -449,14 +457,21 @@ fn serve(
 fn read_request(stream: &mut TcpStream) -> io::Result<String> {
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut bytes = Vec::with_capacity(1024);
+    let mut buf = [0u8; 4096];
     while bytes.len() < 8192 {
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        let mut b = [0u8; 1];
-        stream.read_exact(&mut b)?;
-        bytes.push(b[0]);
-        if bytes.ends_with(b"\r\n\r\n") {
+        let max_read = buf.len().min(8192 - bytes.len());
+        let n = stream.read(&mut buf[..max_read])?;
+        if n == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "EOF before end of HTTP headers"));
+        }
+        let prev_len = bytes.len();
+        bytes.extend_from_slice(&buf[..n]);
+        let search_from = prev_len.saturating_sub(3);
+        if let Some(rel) = bytes[search_from..].windows(4).position(|w| w == b"\r\n\r\n") {
+            bytes.truncate(search_from + rel + 4);
             return String::from_utf8(bytes)
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF8 headers"));
         }
@@ -749,27 +764,38 @@ impl Tap {
         let worker_free_tx = free_tx.clone();
         let (frames, frame_rx) = mpsc::sync_channel(1);
         let (raw_tx, raw_rx) = mpsc::sync_channel::<Vec<u8>>(1);
+        // Double-buffered BGRA scratch pool shared between readback and JPEG encoder (eliminates 3.68MB alloc/frame).
+        let (bgra_free_tx, bgra_free_rx) = mpsc::sync_channel::<Vec<u8>>(2);
+        let buf_len = width as usize * height as usize * 4;
+        for _ in 0..2 {
+            let _ = bgra_free_tx.try_send(Vec::new());
+        }
         let context = gpu.context.clone();
         let read_hub = shared.clone();
+        let read_recycle_tx = bgra_free_tx.clone();
         let read_worker = std::thread::Builder::new()
             .name("westplay-lan-read".into())
             .spawn(move || {
                 while let Ok(texture) = frame_rx.recv() {
-                    let pixels = readback(&context, &texture, width, height, &read_hub);
+                    let mut bgra = bgra_free_rx.try_recv().unwrap_or_default();
+                    let pixels = readback(&context, &texture, width, height, &read_hub, &mut bgra, buf_len);
                     if worker_free_tx.send(texture).is_err() {
                         break;
                     }
                     match pixels {
-                        Ok(Some(bgra)) if read_hub.has_viewers() && !read_hub.closed.load(Ordering::Acquire) => {
+                        Ok(true) if read_hub.has_viewers() && !read_hub.closed.load(Ordering::Acquire) => {
                             if raw_tx.send(bgra).is_err() {
                                 break;
                             }
                         }
                         Err(e) if e.code() != DXGI_ERROR_WAS_STILL_DRAWING => {
+                            let _ = read_recycle_tx.try_send(bgra);
                             crate::log!("LAN mirror staging readback failed: {e}");
                             break;
                         }
-                        _ => {}
+                        _ => {
+                            let _ = read_recycle_tx.try_send(bgra);
+                        }
                     }
                 }
             })
@@ -784,6 +810,7 @@ impl Tap {
                 let mut stat_encode = Duration::ZERO;
                 while let Ok(bgra) = raw_rx.recv() {
                     if !encode_hub.has_viewers() || encode_hub.closed.load(Ordering::Acquire) {
+                        let _ = bgra_free_tx.try_send(bgra);
                         stat_start = Instant::now();
                         stat_frames = 0;
                         stat_encode = Duration::ZERO;
@@ -791,6 +818,7 @@ impl Tap {
                     }
                     let t0 = Instant::now();
                     scale_bgra_into(&bgra, width, height, FRAME_WIDTH, FRAME_HEIGHT, &mut rgb);
+                    let _ = bgra_free_tx.try_send(bgra);
                     let mut jpeg = Vec::with_capacity(128 * 1024);
                     if JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY)
                         .encode(&rgb, FRAME_WIDTH, FRAME_HEIGHT, image::ExtendedColorType::Rgb8)
@@ -828,28 +856,22 @@ impl Tap {
         self.read_worker.is_finished() || self.jpeg_worker.is_finished()
     }
 
-    pub fn try_capture(&self, context: &ID3D11DeviceContext, frame: &SharedFrame, frame_seq: u64) -> Option<Lock> {
-        let now = Instant::now();
+    /// Copies directly from `Capture::clean` into a staging texture (no DXGI KeyedMutex contention with the game).
+    pub fn try_capture(&self, context: &ID3D11DeviceContext, source: &ID3D11Texture2D, frame_seq: u64, now: Instant) {
         let mut schedule = self.schedule.get();
         let ready =
             schedule.ready(self.shared.has_viewers(), self.shared.closed.load(Ordering::Acquire), frame_seq, now);
         self.schedule.set(schedule);
         if !ready {
-            return None;
+            return;
         }
-        let staging = self.free.try_recv().ok()?;
-        let lock = frame.try_lock();
-        if lock != Lock::Held {
-            // Keep the staging texture for the next attempt. The capture owner handles an abandoned mutex.
-            let _ = self.free_sender.try_send(staging);
-            return Some(lock);
-        }
-        // SAFETY: GPU copy is queued only, staging is not mapped or reused until returned by worker.
+        let Ok(staging) = self.free.try_recv() else { return };
+        // SAFETY: `source` (`Capture::clean`) and `staging` are live same-size textures on this device; `staging` is not
+        // mapped until returned by the readback worker.
         unsafe {
-            context.CopyResource(&staging, &frame.texture);
+            context.CopyResource(&staging, source);
             context.Flush(); // enqueue work only; never wait for GPU completion on the STA
         }
-        frame.unlock();
         match self.frames.try_send(staging) {
             Ok(()) => {
                 schedule.sent(frame_seq, now);
@@ -859,7 +881,6 @@ impl Tap {
                 let _ = self.free_sender.try_send(returned);
             }
         }
-        Some(Lock::Held)
     }
 }
 
@@ -869,7 +890,9 @@ fn readback(
     width: u32,
     height: u32,
     shared: &Shared,
-) -> WinResult<Option<Vec<u8>>> {
+    bgra: &mut Vec<u8>,
+    buf_len: usize,
+) -> WinResult<bool> {
     let start = Instant::now();
     let mut retries = 0;
     // Keep this staging copy while the GPU completes it. Replacing it after only a few polls can
@@ -885,7 +908,9 @@ fn readback(
                     return Err(e);
                 }
             } else {
-                let mut bgra = vec![0; width as usize * height as usize * 4];
+                if bgra.len() != buf_len {
+                    bgra.resize(buf_len, 0);
+                }
                 for y in 0..height as usize {
                     std::ptr::copy_nonoverlapping(
                         (mapped.pData as *const u8).add(y * mapped.RowPitch as usize),
@@ -900,13 +925,13 @@ fn readback(
                         crate::log!("LAN mirror staging ready after {:?} and {retries} busy polls", start.elapsed());
                     });
                 }
-                return Ok(Some(bgra));
+                return Ok(true);
             }
         }
         retries += 1;
         std::thread::sleep(READBACK_RETRY);
     }
-    Ok(None)
+    Ok(false)
 }
 
 /// Letterbox if the producer is not 16:9. Alpha is composited onto black for JPEG.

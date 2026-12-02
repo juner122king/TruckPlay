@@ -448,9 +448,9 @@ function OpenHongguoPlayer() {
       {/* Bottom HUD */}
       <div className="hg-player-bottom">
         <div className="hg-timeline-row">
-          <Timeline onTouch={touch} />
+          <Timeline active={controls} onTouch={touch} />
           <div className="hg-time-label">
-            <TimeDisplay />
+            <TimeDisplay active={controls} />
           </div>
         </div>
 
@@ -611,21 +611,23 @@ function OpenHongguoPlayer() {
   )
 }
 
-function Timeline({ onTouch }: { onTouch: () => void }) {
+function Timeline({ active, onTouch }: { active: boolean; onTouch: () => void }) {
   const playback = useHongguo((s) => s.playback)
   const playing = useHongguo((s) => s.playing)
   const [pos, setPos] = useState(0)
 
   useEffect(() => {
+    if (!active) return
     const update = () => setPos(positionOf(playback, performance.now()))
     update()
     if (!playing) return
-    const id = setInterval(update, 250)
+    const id = setInterval(update, 100)
     return () => clearInterval(id)
-  }, [playback, playing])
+  }, [active, playback, playing])
 
   const duration = playback?.duration || 1
-  const pct = Math.min(100, Math.max(0, (pos / duration) * 100))
+  const ratio = Math.min(1, Math.max(0, pos / duration))
+  const pct = ratio * 100
 
   const scrub = (bar: HTMLElement, clientX: number) => {
     const rect = bar.getBoundingClientRect()
@@ -650,24 +652,28 @@ function Timeline({ onTouch }: { onTouch: () => void }) {
         if (e.buttons === 1) scrub(e.currentTarget, e.clientX)
       }}
     >
-      <span className="hg-bar-played" style={{ width: `${pct}%` }} />
+      <span
+        className="hg-bar-played"
+        style={{ width: '100%', transformOrigin: 'left center', transform: `scaleX(${ratio})` }}
+      />
       <span className="hg-bar-dot" style={{ left: `${pct}%` }} />
     </div>
   )
 }
 
-function TimeDisplay() {
+function TimeDisplay({ active }: { active: boolean }) {
   const playback = useHongguo((s) => s.playback)
   const playing = useHongguo((s) => s.playing)
   const [pos, setPos] = useState(0)
 
   useEffect(() => {
+    if (!active) return
     const update = () => setPos(positionOf(playback, performance.now()))
     update()
     if (!playing) return
-    const id = setInterval(update, 250)
+    const id = setInterval(update, 1000)
     return () => clearInterval(id)
-  }, [playback, playing])
+  }, [active, playback, playing])
 
   return (
     <span>

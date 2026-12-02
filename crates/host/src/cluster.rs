@@ -35,18 +35,20 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SA
 use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::core::{IInspectable, Interface, Result as WinResult};
 
+use crate::Content;
 use crate::brightness::{self, Dimmer};
 use crate::capture::{LITE_FPS, MAX_FPS};
 use crate::dev_window::{DevWindow, DevWindowOptions};
 use crate::gpu::{Gpu, Lock, SharedFrame};
 use crate::webview::{Error, Failure, OffscreenWebView, Stage};
-use crate::Content;
 
 const POOL_FRAMES: i32 = 3;
 const FRAME_JITTER: Duration = Duration::from_micros(1_500);
 const HIBERNATE_AFTER: Duration = Duration::from_secs(5);
+const LAYOUTS_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 struct ClusterMailbox {
+    has_frame: AtomicBool,
     slot: Mutex<Slot>,
 }
 
@@ -59,6 +61,7 @@ struct Slot {
 impl ClusterMailbox {
     fn new(now: Instant, fps: u32) -> Self {
         Self {
+            has_frame: AtomicBool::new(false),
             slot: Mutex::new(Slot {
                 frame: None,
                 due: now,
@@ -73,15 +76,31 @@ impl ClusterMailbox {
     }
 
     fn put(&self, frame: Direct3D11CaptureFrame) -> Option<Direct3D11CaptureFrame> {
-        self.slot.lock().unwrap_or_else(|e| e.into_inner()).frame.replace(frame)
+        let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        let old = s.frame.replace(frame);
+        self.has_frame.store(true, Ordering::Release);
+        old
+    }
+
+    fn next_due(&self) -> Option<Instant> {
+        if !self.has_frame.load(Ordering::Acquire) {
+            return None;
+        }
+        let s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        s.frame.is_some().then_some(s.due)
     }
 
     fn take_due(&self, now: Instant) -> Option<Direct3D11CaptureFrame> {
+        if !self.has_frame.load(Ordering::Acquire) {
+            return None;
+        }
         let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         if now + FRAME_JITTER < s.due {
             return None;
         }
-        s.frame.take()
+        let frame = s.frame.take();
+        self.has_frame.store(false, Ordering::Release);
+        frame
     }
 
     fn published(&self, now: Instant) {
@@ -96,6 +115,7 @@ impl ClusterMailbox {
             return Some(frame);
         }
         s.frame = Some(frame);
+        self.has_frame.store(true, Ordering::Release);
         None
     }
 }
@@ -183,11 +203,14 @@ impl ClusterCapture {
         self.frames.load(Ordering::Relaxed)
     }
 
-    fn flush(&self) {
+    fn next_due(&self) -> Option<Instant> {
+        self.mailbox.next_due()
+    }
+
+    fn flush(&self, now: Instant) {
         if self.broken() {
             return;
         }
-        let now = Instant::now();
         let mut sent_fresh = false;
         if let Some(frame) = self.mailbox.take_due(now) {
             let texture: WinResult<ID3D11Texture2D> = frame
@@ -322,6 +345,7 @@ pub struct ClusterHost {
     generation_counter: u32,
     layouts: Vec<ClusterLayoutMeta>,
     layouts_game: Option<Kind>,
+    layouts_attempted: Option<(Kind, Instant)>,
     last_active: Option<Instant>,
     last_frames: u64,
     last_slot: u32,
@@ -337,6 +361,7 @@ impl Default for ClusterHost {
             generation_counter: 0,
             layouts: Vec::new(),
             layouts_game: None,
+            layouts_attempted: None,
             last_active: None,
             last_frames: 0,
             last_slot: 0,
@@ -371,13 +396,20 @@ impl ClusterHost {
         self.profile_message.as_deref()
     }
 
-    /// Loads `cluster_layouts(_ats).json` when the active game changes.
-    pub fn ensure_layouts(&mut self, game: Option<Kind>) {
+    /// Loads `cluster_layouts(_ats).json` when the active game changes, with 30s backoff when missing.
+    pub fn ensure_layouts(&mut self, game: Option<Kind>, now: Instant) {
         let kind = game.unwrap_or(Kind::Ets2);
         if self.layouts_game == Some(kind) && !self.layouts.is_empty() {
             return;
         }
+        if let Some((attempted_kind, at)) = self.layouts_attempted
+            && attempted_kind == kind
+            && now.saturating_duration_since(at) < LAYOUTS_RETRY_AFTER
+        {
+            return;
+        }
         self.layouts_game = Some(kind);
+        self.layouts_attempted = Some((kind, now));
         let game_id = match kind {
             Kind::Ets2 => "eut2",
             Kind::Ats => "ats",
@@ -463,8 +495,12 @@ impl ClusterHost {
         lite: bool,
     ) -> Result<RunningCluster, Error> {
         let stage = Stage::with_compositor(parent_stage.compositor(), CLUSTER_WIDTH, CLUSTER_HEIGHT)?;
-        let webview =
-            OffscreenWebView::in_environment(&stage, CLUSTER_WIDTH, CLUSTER_HEIGHT, cabin_webview.environment().clone())?;
+        let webview = OffscreenWebView::in_environment(
+            &stage,
+            CLUSTER_WIDTH,
+            CLUSTER_HEIGHT,
+            cabin_webview.environment().clone(),
+        )?;
         let _ = webview.log_as("cluster");
         stage.add(&webview, true)?;
 
@@ -504,12 +540,8 @@ impl ClusterHost {
 
         self.generation_counter = self.generation_counter.wrapping_add(1).max(1);
         let generation = ((std::process::id() & 0x00ff_ffff) << 8) | (self.generation_counter & 0xff);
-        let shared = Arc::new(SharedFrame::new_named(
-            gpu,
-            CLUSTER_WIDTH,
-            CLUSTER_HEIGHT,
-            &cluster_texture_name(generation),
-        )?);
+        let shared =
+            Arc::new(SharedFrame::new_named(gpu, CLUSTER_WIDTH, CLUSTER_HEIGHT, &cluster_texture_name(generation))?);
         let fps = if lite { LITE_FPS } else { MAX_FPS };
         let capture = ClusterCapture::start(gpu, &stage.visual()?, shared, bridge.clone(), fps)?;
 
@@ -544,10 +576,15 @@ impl ClusterHost {
         self.last_frames = 0;
     }
 
+    /// Returns when the next queued cluster frame becomes due, if any.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.running.as_ref().and_then(|r| r.capture.next_due())
+    }
+
     /// Flushes captured frames and recovers from page renderer crashes.
-    pub fn flush(&mut self, bridge: &BridgeMapping) {
+    pub fn flush(&mut self, bridge: &BridgeMapping, now: Instant) {
         let Some(running) = &mut self.running else { return };
-        running.capture.flush();
+        running.capture.flush(now);
         match running.webview.take_failure() {
             Some(Failure::Page) => {
                 log!("cluster: WebView page failed, reloading");
@@ -590,9 +627,7 @@ impl ClusterHost {
         self.last_slot = slot;
         self.last_truck_id = truck_id.to_owned();
 
-        let meta = slot
-            .checked_sub(1)
-            .and_then(|idx| self.layouts.iter().find(|m| m.slot == idx));
+        let meta = slot.checked_sub(1).and_then(|idx| self.layouts.iter().find(|m| m.slot == idx));
         let quirks = quirks_for_vehicle(truck_id);
         let aspect = meta
             .map(|m| m.aspect_ratio)
@@ -637,7 +672,7 @@ impl ClusterHost {
 
     pub fn post_json(&self, json: &str) {
         if let Some(running) = &self.running {
-            let _ = running.webview.post_json(json);
+            let _ = running.webview.post_raw(json);
         }
     }
 

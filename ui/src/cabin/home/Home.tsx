@@ -228,24 +228,39 @@ export function Home() {
   )
 }
 
+function MessagesHomeBadge() {
+  const text = useText()
+  const badge = useMessagesUnreadCount()
+  if (badge <= 0) return null
+  return (
+    <span className="app-badge" aria-label={text.messages.unreadBadge(badge)}>
+      {badge > 99 ? '99+' : badge}
+    </span>
+  )
+}
+
+function PhoneHomeBadge() {
+  const text = useText()
+  const badge = useMissedCallsCount()
+  if (badge <= 0) return null
+  return (
+    <span className="app-badge" aria-label={text.phone.recents.missedBadge(badge)}>
+      {badge > 99 ? '99+' : badge}
+    </span>
+  )
+}
+
 /** An app on Home. Its icon is what the app grows out of when it opens, and shrinks back into. */
 function HomeApp({ app }: { app: AppId }) {
   const launch = useLaunchStyle(app, { kind: 'icon', origin: 'home' })
   const text = useText()
   const icon = useAppIcon(APPS[app].icon)
-  const unread = useMessagesUnreadCount()
-  const missedCalls = useMissedCallsCount()
-  const badge = app === 'messages' ? unread : app === 'phone' ? missedCalls : 0
-  const badgeLabel = app === 'phone' ? text.phone.recents.missedBadge(badge) : text.messages.unreadBadge(badge)
   return (
     <button type="button" className="app" data-app={app} onClick={() => go({ type: 'openApp', app }, 'home')}>
       <span className="app-icon-wrap">
         <img src={icon} alt="" style={launch} />
-        {badge > 0 && (
-          <span className="app-badge" aria-label={badgeLabel}>
-            {badge > 99 ? '99+' : badge}
-          </span>
-        )}
+        {app === 'messages' && <MessagesHomeBadge />}
+        {app === 'phone' && <PhoneHomeBadge />}
       </span>
       <span className="label">{text.apps[app]}</span>
     </button>

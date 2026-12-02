@@ -27,6 +27,8 @@ use crate::speakers::{self, Speaker};
 
 /// How often to look for a newer save during normal driving.
 const CHECK_EVERY: Duration = Duration::from_secs(3);
+/// How often to look for saves when no game is connected (after the initial startup scan).
+const IDLE_CHECK_EVERY: Duration = Duration::from_secs(30);
 /// How often to poll during a burst refresh window (after Quick Save or job completion).
 const BURST_CHECK_EVERY: Duration = Duration::from_millis(250);
 
@@ -123,6 +125,7 @@ impl PlayerWatch {
             let mut mod_files: Vec<PathBuf> = Vec::new();
             let mut found_from: Option<(TruckInfo, Option<SavedTruck>, Vec<PathBuf>)> = None;
             loop {
+                let game_connected = bridge.bridge().plugin.pid.load(Ordering::Relaxed) != 0;
                 if let Some(played) = Kind::of_bridge(bridge.bridge().plugin.game.load(Ordering::Acquire))
                     && played != kind
                 {
@@ -264,16 +267,17 @@ impl PlayerWatch {
                         }
                     }
                 }
-                // Wait for the next command or the next poll interval (250ms while bursting, 3s otherwise).
+                // Wait for the next command or the next poll interval (250ms while bursting, 3s while driving, 30s idle).
+                let base_wait = if game_connected { CHECK_EVERY } else { IDLE_CHECK_EVERY };
                 let wait = match burst_until {
                     Some(until) => match until.checked_duration_since(Instant::now()) {
                         Some(rem) if !rem.is_zero() => rem.min(BURST_CHECK_EVERY),
                         _ => {
                             burst_until = None;
-                            CHECK_EVERY
+                            base_wait
                         }
                     },
-                    None => CHECK_EVERY,
+                    None => base_wait,
                 };
                 match cmd_rx.recv_timeout(wait) {
                     Ok(first) => {

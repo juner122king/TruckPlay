@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { memo, useId, useMemo } from 'react'
 import type { ClusterGaugeStyle } from '../../shared/host'
 
 interface DialGaugeProps {
@@ -28,6 +28,9 @@ interface DialGaugeProps {
   evMode?: boolean
 }
 
+const CX = 200
+const CY = 200
+
 function polar(cx: number, cy: number, r: number, deg: number): [number, number] {
   const rad = ((deg - 90) * Math.PI) / 180
   return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)]
@@ -42,17 +45,14 @@ function arcPath(cx: number, cy: number, r: number, startDeg: number, endDeg: nu
   return `M ${sx.toFixed(2)} ${sy.toFixed(2)} A ${r} ${r} 0 ${large} ${sweep} ${ex.toFixed(2)} ${ey.toFixed(2)}`
 }
 
-/** Open-perimeter tapered pointer polygon (sweeps the scale ring without ever crossing center text). */
-function perimeterNeedlePoints(cx: number, cy: number, deg: number, outerR: number, innerR: number, halfBase: number): string {
-  const [tipX, tipY] = polar(cx, cy, innerR, deg)
-  const [baseX, baseY] = polar(cx, cy, outerR, deg)
-  const rad = ((deg - 90) * Math.PI) / 180
-  const px = -Math.sin(rad) * halfBase
-  const py = Math.cos(rad) * halfBase
-  return `${tipX.toFixed(2)},${tipY.toFixed(2)} ${(baseX + px).toFixed(2)},${(baseY + py).toFixed(2)} ${(baseX - px).toFixed(2)},${(baseY - py).toFixed(2)}`
+/** Static upright (deg = 0) tapered pointer polygon around (CX, CY), rotated via SVG `<g transform="rotate(...)">`. */
+function uprightNeedlePoints(outerR: number, innerR: number, halfBase: number): string {
+  const tipY = CY - innerR
+  const baseY = CY - outerR
+  return `${CX.toFixed(2)},${tipY.toFixed(2)} ${(CX + halfBase).toFixed(2)},${baseY.toFixed(2)} ${(CX - halfBase).toFixed(2)},${baseY.toFixed(2)}`
 }
 
-export function DialGauge({
+export const DialGauge = memo(function DialGauge({
   value,
   max,
   label,
@@ -72,10 +72,7 @@ export function DialGauge({
 }: DialGaugeProps) {
   const uid = useId()
   const gradId = `${uid}-grad`
-  const glowId = `${uid}-glow`
 
-  const cx = 200
-  const cy = 200
   const safeMax = Math.max(1, max)
   const ratio = Math.max(0, Math.min(1, value / safeMax))
 
@@ -88,70 +85,108 @@ export function DialGauge({
 
   const r = style === 'ring' ? 160 : style === 'arc' ? 166 : 164
   const trackWidth =
-    style === 'minimal' ? 3.5 : style === 'ring' ? 17 : style === 'arc' ? 9.5 : style === 'classic' ? 4 : style === 'flat' ? 12 : 9
+    style === 'minimal'
+      ? 3.5
+      : style === 'ring'
+        ? 17
+        : style === 'arc'
+          ? 9.5
+          : style === 'classic'
+            ? 4
+            : style === 'flat'
+              ? 12
+              : 9
 
-  const subDivisions = style === 'classic' ? 5 : style === 'sport' ? 4 : style === 'arc' ? 3 : 2
-  const totalTicks = majorTicks * subDivisions
+  const ecoStart = ecoBand?.[0]
+  const ecoEnd = ecoBand?.[1]
 
-  const ticks = Array.from({ length: totalTicks + 1 }, (_, i) => {
-    const frac = i / totalTicks
-    const deg = startDeg + frac * sweepDeg
-    const isMajor = i % subDivisions === 0
-    const isMid = !isMajor && subDivisions % 2 === 0 && i % (subDivisions / 2) === 0
-    const tickVal = frac * safeMax
-    const isRed = redlineStart !== undefined && frac >= redlineStart
-    const isEco = ecoBand !== undefined && frac >= ecoBand[0] && frac <= ecoBand[1]
-    const proximity = Math.max(0, 1 - Math.abs(frac - ratio) * 4.5)
-    return { i, frac, deg, isMajor, isMid, tickVal, isRed, isEco, proximity }
-  })
+  const baseTrackPath = useMemo(() => arcPath(CX, CY, r, startDeg, startDeg + sweepDeg), [r, startDeg, sweepDeg])
 
-  // Flat style segmented bars (36 crisp geometric segments)
-  const flatSegments =
-    style === 'flat'
-      ? Array.from({ length: 36 }, (_, idx) => {
-          const segStart = idx / 36
-          const segEnd = (idx + 0.72) / 36
-          const mid = (segStart + segEnd) / 2
-          const lit = mid <= ratio + 0.01
-          const segRed = redlineStart !== undefined && mid >= redlineStart
-          const segEco = ecoBand !== undefined && mid >= ecoBand[0] && mid <= ecoBand[1]
-          return {
-            idx,
-            d: arcPath(cx, cy, r, startDeg + segStart * sweepDeg, startDeg + segEnd * sweepDeg),
-            lit,
-            segRed,
-            segEco,
-          }
-        })
-      : []
+  const ecoBandPath = useMemo(() => {
+    if (ecoStart === undefined || ecoEnd === undefined || style === 'flat') return null
+    return arcPath(CX, CY, style === 'ring' ? 145 : 175, startDeg + ecoStart * sweepDeg, startDeg + ecoEnd * sweepDeg)
+  }, [ecoStart, ecoEnd, style, startDeg, sweepDeg])
 
-  // Ring style 60 precision chrono notches
-  const ringNotches =
-    style === 'ring'
-      ? Array.from({ length: 61 }, (_, idx) => {
-          const frac = idx / 60
-          const deg = startDeg + frac * sweepDeg
-          const isMajor = idx % 10 === 0
-          const [x1, y1] = polar(cx, cy, 184, deg)
-          const [x2, y2] = polar(cx, cy, isMajor ? 176 : 179.5, deg)
-          const isRed = redlineStart !== undefined && frac >= redlineStart
-          return { idx, x1, y1, x2, y2, isMajor, isRed, passed: frac <= ratio }
-        })
-      : []
+  const redlinePath = useMemo(() => {
+    if (redlineStart === undefined || style === 'flat') return null
+    return arcPath(CX, CY, style === 'ring' ? 145 : 175, startDeg + redlineStart * sweepDeg, startDeg + sweepDeg)
+  }, [redlineStart, style, startDeg, sweepDeg])
 
-  const targetRatio =
-    targetValue != null && targetValue > 0 ? Math.max(0, Math.min(1, targetValue / safeMax)) : null
+  const ticks = useMemo(() => {
+    if (style === 'ring') return []
+    const subDivisions = style === 'classic' ? 5 : style === 'sport' ? 4 : style === 'arc' ? 3 : 2
+    const totalTicks = majorTicks * subDivisions
+    const outerTickR = style === 'classic' ? 176 : r - trackWidth / 2 - 5
+    const numOffset = style === 'classic' ? 32 : 28
+
+    return Array.from({ length: totalTicks + 1 }, (_, i) => {
+      const frac = i / totalTicks
+      const deg = startDeg + frac * sweepDeg
+      const isMajor = i % subDivisions === 0
+      const majorIdx = isMajor ? i / subDivisions : -1
+      const isMid = !isMajor && subDivisions % 2 === 0 && i % (subDivisions / 2) === 0
+      const tickVal = frac * safeMax
+      const isRed = redlineStart !== undefined && frac >= redlineStart
+      const len = isMajor ? (style === 'classic' ? 16 : 12) : isMid ? 8.5 : 5.5
+      const [x1, y1] = polar(CX, CY, outerTickR, deg)
+      const [x2, y2] = polar(CX, CY, outerTickR - len, deg)
+      const [tx, ty] = polar(CX, CY, outerTickR - numOffset, deg)
+      const [dx, dy] = polar(CX, CY, r - 12, deg)
+      const labelText = isMajor ? (tickFormatter ? tickFormatter(tickVal) : String(Math.round(tickVal))) : ''
+      return { i, frac, isMajor, majorIdx, isRed, x1, y1, x2, y2, tx, ty, dx, dy, labelText }
+    })
+  }, [style, majorTicks, safeMax, redlineStart, r, trackWidth, startDeg, sweepDeg, tickFormatter])
+
+  const flatSegments = useMemo(() => {
+    if (style !== 'flat') return []
+    return Array.from({ length: 36 }, (_, idx) => {
+      const segStart = idx / 36
+      const segEnd = (idx + 0.72) / 36
+      const mid = (segStart + segEnd) / 2
+      const segRed = redlineStart !== undefined && mid >= redlineStart
+      const segEco = ecoStart !== undefined && ecoEnd !== undefined && mid >= ecoStart && mid <= ecoEnd
+      return {
+        idx,
+        mid,
+        d: arcPath(CX, CY, r, startDeg + segStart * sweepDeg, startDeg + segEnd * sweepDeg),
+        segRed,
+        segEco,
+      }
+    })
+  }, [style, r, startDeg, sweepDeg, redlineStart, ecoStart, ecoEnd])
+
+  const ringNotches = useMemo(() => {
+    if (style !== 'ring') return []
+    return Array.from({ length: 61 }, (_, idx) => {
+      const frac = idx / 60
+      const deg = startDeg + frac * sweepDeg
+      const isMajor = idx % 10 === 0
+      const [x1, y1] = polar(CX, CY, 184, deg)
+      const [x2, y2] = polar(CX, CY, isMajor ? 176 : 179.5, deg)
+      const isRed = redlineStart !== undefined && frac >= redlineStart
+      return { idx, frac, x1, y1, x2, y2, isMajor, isRed }
+    })
+  }, [style, startDeg, sweepDeg, redlineStart])
+
+  const needlePoints = useMemo(() => {
+    if (style === 'flat') return uprightNeedlePoints(r + 12, r - 11, 5.2)
+    if (style === 'classic') return uprightNeedlePoints(181, 130, 3.2)
+    return uprightNeedlePoints(r + 9, r - 24, 3.8)
+  }, [style, r])
+
+  const targetPoints = useMemo(() => uprightNeedlePoints(r + 15, r + 4, 4.5), [r])
+
+  const targetRatio = targetValue != null && targetValue > 0 ? Math.max(0, Math.min(1, targetValue / safeMax)) : null
   const targetDeg = targetRatio != null ? startDeg + targetRatio * sweepDeg : null
-  const [tipX, tipY] = polar(cx, cy, r, valueDeg)
 
   const showNumbers = style === 'sport' || style === 'classic' || style === 'flat' || style === 'arc'
   const showRimPointer = style === 'sport' || style === 'classic' || style === 'flat'
+  const nearestMajorIdx = Math.round(ratio * majorTicks)
+  const dashOffset = Math.max(0, 1 - ratio)
+  const activeStrokeWidth = style === 'minimal' ? 4.2 : trackWidth
 
   return (
-    <div
-      className={`cl-dial cl-dial-${style}`}
-      style={size ? { width: size, height: size } : undefined}
-    >
+    <div className={`cl-dial cl-dial-${style}`} style={size ? { width: size, height: size } : undefined}>
       <svg viewBox="0 0 400 400" className="cl-dial-svg" aria-hidden="true">
         <defs>
           <linearGradient id={gradId} x1="15%" y1="88%" x2="85%" y2="12%">
@@ -159,88 +194,92 @@ export function DialGauge({
             <stop offset="65%" stopColor={activeColor} stopOpacity="0.88" />
             <stop offset="100%" stopColor={activeColor} stopOpacity="1" />
           </linearGradient>
-          <filter id={glowId} x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="3.2" result="blur" />
-            <feComposite in="SourceGraphic" in2="blur" operator="over" />
-          </filter>
         </defs>
 
         {/* Outer reference bezel hairlines */}
         {style === 'classic' && (
           <>
-            <circle cx={cx} cy={cy} r={188} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
-            <circle cx={cx} cy={cy} r={181} fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
+            <circle cx={CX} cy={CY} r={188} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+            <circle cx={CX} cy={CY} r={181} fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
           </>
         )}
         {style === 'sport' && (
-          <circle cx={cx} cy={cy} r={185} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
+          <circle cx={CX} cy={CY} r={185} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
         )}
         {style === 'ring' && (
-          <circle cx={cx} cy={cy} r={139} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
+          <circle cx={CX} cy={CY} r={139} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
         )}
 
         {/* Eco-band & redline secondary micro-rails (tucked cleanly outside main track) */}
-        {ecoBand && style !== 'flat' && (
-          <path
-            d={arcPath(cx, cy, style === 'ring' ? 145 : 175, startDeg + ecoBand[0] * sweepDeg, startDeg + ecoBand[1] * sweepDeg)}
-            fill="none"
-            stroke="rgba(48, 209, 88, 0.48)"
-            strokeWidth="2.5"
-            strokeLinecap="round"
-          />
+        {ecoBandPath && (
+          <path d={ecoBandPath} fill="none" stroke="rgba(48, 209, 88, 0.48)" strokeWidth="2.5" strokeLinecap="round" />
         )}
-        {redlineStart !== undefined && style !== 'flat' && (
-          <path
-            d={arcPath(cx, cy, style === 'ring' ? 145 : 175, startDeg + redlineStart * sweepDeg, startDeg + sweepDeg)}
-            fill="none"
-            stroke="rgba(255, 69, 58, 0.72)"
-            strokeWidth="2.8"
-            strokeLinecap="round"
-          />
+        {redlinePath && (
+          <path d={redlinePath} fill="none" stroke="rgba(255, 69, 58, 0.72)" strokeWidth="2.8" strokeLinecap="round" />
         )}
 
         {/* Base track & active sweep */}
         {style === 'flat' ? (
           <g>
-            {flatSegments.map((seg) => (
-              <path
-                key={seg.idx}
-                d={seg.d}
-                fill="none"
-                stroke={
-                  seg.lit
-                    ? seg.segRed
-                      ? '#FF453A'
-                      : activeColor
-                    : seg.segRed
-                      ? 'rgba(255, 69, 58, 0.22)'
-                      : seg.segEco
-                        ? 'rgba(48, 209, 88, 0.16)'
-                        : 'rgba(255, 255, 255, 0.09)'
-                }
-                strokeWidth={trackWidth}
-                strokeLinecap="butt"
-              />
-            ))}
+            {flatSegments.map((seg) => {
+              const lit = seg.mid <= ratio + 0.01
+              return (
+                <path
+                  key={seg.idx}
+                  d={seg.d}
+                  fill="none"
+                  stroke={
+                    lit
+                      ? seg.segRed
+                        ? '#FF453A'
+                        : activeColor
+                      : seg.segRed
+                        ? 'rgba(255, 69, 58, 0.22)'
+                        : seg.segEco
+                          ? 'rgba(48, 209, 88, 0.16)'
+                          : 'rgba(255, 255, 255, 0.09)'
+                  }
+                  strokeWidth={trackWidth}
+                  strokeLinecap="butt"
+                />
+              )
+            })}
           </g>
         ) : (
           <>
             <path
-              d={arcPath(cx, cy, r, startDeg, startDeg + sweepDeg)}
+              d={baseTrackPath}
               fill="none"
               stroke={style === 'minimal' ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.09)'}
               strokeWidth={trackWidth}
               strokeLinecap="round"
             />
             {ratio > 0.004 && (
-              <path
-                d={arcPath(cx, cy, r, startDeg, valueDeg)}
-                fill="none"
-                stroke={style === 'minimal' ? activeColor : `url(#${gradId})`}
-                strokeWidth={style === 'minimal' ? 4.2 : trackWidth}
-                strokeLinecap="round"
-                filter={style === 'sport' || style === 'arc' ? `url(#${glowId})` : undefined}
-              />
+              <>
+                {(style === 'sport' || style === 'arc') && (
+                  <path
+                    d={baseTrackPath}
+                    fill="none"
+                    stroke={activeColor}
+                    strokeWidth={activeStrokeWidth + 7}
+                    strokeOpacity={0.24}
+                    strokeLinecap="round"
+                    pathLength={1}
+                    strokeDasharray="1 2"
+                    strokeDashoffset={dashOffset}
+                  />
+                )}
+                <path
+                  d={baseTrackPath}
+                  fill="none"
+                  stroke={style === 'minimal' ? activeColor : `url(#${gradId})`}
+                  strokeWidth={activeStrokeWidth}
+                  strokeLinecap="round"
+                  pathLength={1}
+                  strokeDasharray="1 2"
+                  strokeDashoffset={dashOffset}
+                />
+              </>
             )}
           </>
         )}
@@ -257,7 +296,7 @@ export function DialGauge({
               stroke={
                 n.isRed
                   ? 'rgba(255, 69, 58, 0.75)'
-                  : n.passed
+                  : n.frac <= ratio
                     ? 'rgba(255,255,255,0.58)'
                     : n.isMajor
                       ? 'rgba(255,255,255,0.28)'
@@ -273,57 +312,55 @@ export function DialGauge({
           ticks.map((t) => {
             if (style === 'minimal') {
               if (!t.isMajor) return null
-              const [dx, dy] = polar(cx, cy, r - 12, t.deg)
               return (
                 <circle
                   key={t.i}
-                  cx={dx}
-                  cy={dy}
+                  cx={t.dx}
+                  cy={t.dy}
                   r={1.7}
-                  fill={t.isRed ? 'rgba(255,69,58,0.7)' : t.frac <= ratio ? 'rgba(255,255,255,0.72)' : 'rgba(255,255,255,0.2)'}
+                  fill={
+                    t.isRed
+                      ? 'rgba(255,69,58,0.7)'
+                      : t.frac <= ratio
+                        ? 'rgba(255,255,255,0.72)'
+                        : 'rgba(255,255,255,0.2)'
+                  }
                 />
               )
             }
 
-            const outerTickR = style === 'classic' ? 176 : r - trackWidth / 2 - 5
-            const len = t.isMajor ? (style === 'classic' ? 16 : 12) : t.isMid ? 8.5 : 5.5
-            const [x1, y1] = polar(cx, cy, outerTickR, t.deg)
-            const [x2, y2] = polar(cx, cy, outerTickR - len, t.deg)
-            const [tx, ty] = polar(cx, cy, outerTickR - (style === 'classic' ? 32 : 28), t.deg)
-
+            const isNearestMajor = t.isMajor && t.majorIdx === nearestMajorIdx
             const tickColor = t.isRed
               ? t.isMajor
                 ? '#FF453A'
                 : 'rgba(255,69,58,0.52)'
               : t.isMajor
-                ? `rgba(255,255,255,${(0.45 + t.proximity * 0.5).toFixed(2)})`
-                : `rgba(255,255,255,${(0.14 + t.proximity * 0.24).toFixed(2)})`
+                ? isNearestMajor
+                  ? 'rgba(255,255,255,0.95)'
+                  : 'rgba(255,255,255,0.50)'
+                : 'rgba(255,255,255,0.16)'
 
             return (
               <g key={t.i}>
                 <line
-                  x1={x1}
-                  y1={y1}
-                  x2={x2}
-                  y2={y2}
+                  x1={t.x1}
+                  y1={t.y1}
+                  x2={t.x2}
+                  y2={t.y2}
                   stroke={tickColor}
                   strokeWidth={t.isMajor ? (style === 'classic' ? 2.1 : 1.8) : 1.1}
                   strokeLinecap="round"
                 />
                 {showNumbers && t.isMajor && (
                   <text
-                    x={tx}
-                    y={ty + 4.5}
+                    x={t.tx}
+                    y={t.ty + 4.5}
                     textAnchor="middle"
-                    fill={
-                      t.isRed
-                        ? '#FF6961'
-                        : `rgba(245,247,250,${(0.42 + t.proximity * 0.56).toFixed(2)})`
-                    }
+                    fill={t.isRed ? '#FF6961' : isNearestMajor ? 'rgba(245,247,250,0.98)' : 'rgba(245,247,250,0.48)'}
                     fontSize={style === 'classic' ? 14.5 : 13}
-                    fontWeight={t.proximity > 0.35 ? 650 : 500}
+                    fontWeight={550}
                   >
-                    {tickFormatter ? tickFormatter(t.tickVal) : Math.round(t.tickVal)}
+                    {t.labelText}
                   </text>
                 )}
               </g>
@@ -332,47 +369,41 @@ export function DialGauge({
 
         {/* Cruise control target marker on rim */}
         {targetDeg !== null && (
-          <polygon
-            points={perimeterNeedlePoints(cx, cy, targetDeg, r + 15, r + 4, 4.5)}
-            fill="#30D158"
-          />
+          <g transform={`rotate(${targetDeg.toFixed(2)} ${CX} ${CY})`}>
+            <polygon points={targetPoints} fill="#30D158" />
+          </g>
         )}
 
         {/* Open-center floating perimeter pointer (never obstructs center typography) */}
         {showRimPointer && (
-          <g>
-            <polygon
-              points={
-                style === 'flat'
-                  ? perimeterNeedlePoints(cx, cy, valueDeg, r + 12, r - 11, 5.2)
-                  : style === 'classic'
-                    ? perimeterNeedlePoints(cx, cy, valueDeg, 181, 130, 3.2)
-                    : perimeterNeedlePoints(cx, cy, valueDeg, r + 9, r - 24, 3.8)
-              }
-              fill={style === 'classic' ? '#FFFFFF' : activeColor}
-              filter={style === 'sport' ? `url(#${glowId})` : undefined}
-            />
-            {style === 'classic' && (
-              <circle
-                cx={polar(cx, cy, 181, valueDeg)[0]}
-                cy={polar(cx, cy, 181, valueDeg)[1]}
-                r={3.2}
+          <g transform={`rotate(${valueDeg.toFixed(2)} ${CX} ${CY})`}>
+            {style === 'sport' && (
+              <polygon
+                points={needlePoints}
                 fill={activeColor}
+                stroke={activeColor}
+                strokeWidth={7}
+                strokeLinejoin="round"
+                opacity={0.24}
               />
             )}
+            <polygon points={needlePoints} fill={style === 'classic' ? '#FFFFFF' : activeColor} />
+            {style === 'classic' && <circle cx={CX} cy={CY - 181} r={3.2} fill={activeColor} />}
           </g>
         )}
 
         {/* Luminous leading tip dot for arc / minimal / ring */}
         {(style === 'arc' || style === 'minimal' || style === 'ring') && ratio > 0.004 && (
-          <circle
-            cx={tipX}
-            cy={tipY}
-            r={style === 'minimal' ? 4 : style === 'ring' ? 5.2 : 5.5}
-            fill="#FFFFFF"
-            stroke={activeColor}
-            strokeWidth={style === 'minimal' ? 2 : 2.6}
-          />
+          <g transform={`rotate(${valueDeg.toFixed(2)} ${CX} ${CY})`}>
+            <circle
+              cx={CX}
+              cy={CY - r}
+              r={style === 'minimal' ? 4 : style === 'ring' ? 5.2 : 5.5}
+              fill="#FFFFFF"
+              stroke={activeColor}
+              strokeWidth={style === 'minimal' ? 2 : 2.6}
+            />
+          </g>
         )}
       </svg>
 
@@ -401,7 +432,7 @@ export function DialGauge({
       </div>
     </div>
   )
-}
+})
 
 interface SpeedLimitSignProps {
   limitMs: number
@@ -411,7 +442,13 @@ interface SpeedLimitSignProps {
   currentSpeedMs: number
 }
 
-export function SpeedLimitSign({ limitMs, nextLimitMs, mph, isAts, currentSpeedMs }: SpeedLimitSignProps) {
+export const SpeedLimitSign = memo(function SpeedLimitSign({
+  limitMs,
+  nextLimitMs,
+  mph,
+  isAts,
+  currentSpeedMs,
+}: SpeedLimitSignProps) {
   if (!limitMs || limitMs <= 0) return null
   const limit = Math.round(limitMs * (mph ? 2.236936 : 3.6))
   const current = Math.round(Math.abs(currentSpeedMs) * (mph ? 2.236936 : 3.6))
@@ -436,4 +473,4 @@ export function SpeedLimitSign({ limitMs, nextLimitMs, mph, isAts, currentSpeedM
       )}
     </div>
   )
-}
+})

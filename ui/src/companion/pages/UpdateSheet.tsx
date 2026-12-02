@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Note, Tick } from '../room/parts'
-import { banner, explain, useGameRunning, useWords } from '../room/room'
+import { banner, explain, getNumberFormat, useGameRunning, useWords } from '../room/room'
 import { useScreen } from '../room/screen'
 import { type InstallReport, installIntoGame, type SetupState } from '../setup'
 import { installUpdate, noteLines, type Offer, onUpdateProgress, type Progress } from '../update'
@@ -99,7 +99,7 @@ export function UpdateSheet({ cw, offer, close }: { cw: CompanionWords; offer: O
 
 function percent(progress: Progress, locale: string): string {
   const share = Math.min(1, progress.done / (progress.total ?? 1))
-  return new Intl.NumberFormat(locale, { style: 'percent' }).format(share)
+  return getNumberFormat(locale, 'percent', { style: 'percent' }).format(share)
 }
 
 /**
@@ -112,7 +112,6 @@ export function FinishUpdate({ cw, setup }: { cw: CompanionWords; setup: SetupSt
   const w = cw.update.finish
   const words = useWords()
   const screen = useScreen()
-  const running = useGameRunning()
   const [report, setReport] = useState<InstallReport | null>(null)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -122,6 +121,7 @@ export function FinishUpdate({ cw, setup }: { cw: CompanionWords; setup: SetupSt
   const [finished, setFinished] = useState<string[]>([])
   const game = setup.outdated.find((each) => !finished.includes(each.dir)) ?? null
   const done = report?.done ?? false
+  const running = useGameRunning(Boolean(game) && !done && !later)
 
   const finish = async (administrator: boolean) => {
     if (!game) return

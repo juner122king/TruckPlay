@@ -197,7 +197,10 @@ pub const TABLET: &str = "tablet";
 
 /// The tablet's layout's index in [`screen_layouts`] (layouts are added after it: not the last).
 pub fn tablet_layout() -> usize {
-    screen_layouts().iter().position(|layout| layout.id == TABLET).expect("screen_layouts.txt has the tablet")
+    static TABLET_INDEX: LazyLock<usize> = LazyLock::new(|| {
+        screen_layouts().iter().position(|layout| layout.id == TABLET).expect("screen_layouts.txt has the tablet")
+    });
+    *TABLET_INDEX
 }
 
 /// WestPlay's screens mod for the game `game_id` (the SDK's: `eut2`, `ats`), in WestPlay's own folder in Documents,
@@ -312,7 +315,20 @@ const BUS_LAYOUTS: &[&str] = &["ob-gps", "scania-touring", "man-lions-24"];
 
 /// Whether the layout at `index` (in [`screen_layouts`]) is a bus's own screen ([`BUS_LAYOUTS`]).
 pub fn bus_layout(index: usize) -> bool {
-    screen_layouts().get(index).is_some_and(|layout| BUS_LAYOUTS.contains(&layout.id))
+    static BUS_MASK: LazyLock<u64> = LazyLock::new(|| {
+        let mut mask = 0u64;
+        for (i, layout) in screen_layouts().iter().enumerate() {
+            if i < 64 && BUS_LAYOUTS.contains(&layout.id) {
+                mask |= 1u64 << i;
+            }
+        }
+        mask
+    });
+    if index < 64 {
+        (*BUS_MASK & (1u64 << index)) != 0
+    } else {
+        screen_layouts().get(index).is_some_and(|layout| BUS_LAYOUTS.contains(&layout.id))
+    }
 }
 
 /// The trucks WestPlay shows in on the layout `id`, if it's one other trucks share ([`SHARED_LAYOUT_TRUCKS`]); none
@@ -1253,7 +1269,6 @@ impl<T: Plain> SeqLock<T> {
         fence(Ordering::Release);
         // SAFETY: the cell is ours to write: one writer at a time, readers only copying it out.
         unsafe { std::ptr::write_volatile(self.value.get(), *value) };
-        fence(Ordering::Release);
         self.sequence.store(sequence.wrapping_add(2), Ordering::Release);
     }
 

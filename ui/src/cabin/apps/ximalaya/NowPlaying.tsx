@@ -154,6 +154,58 @@ export function XimalayaMiniPlayer({ aside }: { aside: boolean }) {
  * Features Crossfade ambient backdrop, adaptive ink contrast, 5-key audiobook transport,
  * inline toggleable episode queue, native scrubbable range slider, playback speed, and real sleep timer.
  */
+function XimalayaNowProgress({ open, label }: { open: boolean; label: string }) {
+  const playback = useXimalaya((s) => s.playback)
+  const vod = playback && playback.owner !== 'radio' ? playback : null
+  const [scrubPos, setScrubPos] = useState<number | null>(null)
+  const now = usePlaybackClock(Boolean(open && vod && vod.status === 'playing' && scrubPos === null))
+  if (!vod) return null
+  const duration = vod.duration || 1800
+  const displayPos = scrubPos ?? Math.min(duration, Math.max(0, positionOf(vod, Math.max(now, vod.at))))
+  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (displayPos / duration) * 100)) : 0
+  return (
+    <div className="xm-now-progress">
+      <span className="xm-now-time">{formatTime(displayPos)}</span>
+      <input
+        type="range"
+        className="xm-range xm-progress-range"
+        min={0}
+        max={duration}
+        step={1}
+        value={Math.min(duration, Math.max(0, displayPos))}
+        aria-label={label}
+        aria-valuetext={`${formatTime(displayPos)} / ${formatTime(duration)}`}
+        tabIndex={open ? 0 : -1}
+        style={{ '--slider-progress': `${progressPercent}%` } as CSSProperties}
+        onChange={(e) => {
+          const v = Number(e.target.value)
+          setScrubPos(v)
+        }}
+        onPointerUp={(e) => {
+          const v = Number((e.target as HTMLInputElement).value)
+          setScrubPos(null)
+          seek(v)
+        }}
+        onKeyUp={(e) => {
+          if (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') {
+            const v = Number((e.target as HTMLInputElement).value)
+            setScrubPos(null)
+            seek(v)
+          }
+        }}
+        onBlur={() => {
+          if (scrubPos !== null) {
+            const v = scrubPos
+            setScrubPos(null)
+            seek(v)
+          }
+        }}
+      />
+      <span className="xm-now-time end">-{formatTime(Math.max(0, duration - displayPos))}</span>
+    </div>
+  )
+}
+
 export function NowPlaying() {
   const chinese = useLanguage().startsWith('zh')
   const t = (zh: string, en: string) => (chinese ? zh : en)
@@ -172,7 +224,6 @@ export function NowPlaying() {
   const albumArt = useCabin((s) => s.albumArt)
 
   const [showQueue, setShowQueue] = useState(false)
-  const [scrubPos, setScrubPos] = useState<number | null>(null)
   const [wallNow, setWallNow] = useState(() => Date.now())
   const beforeMuteRef = useRef(volume > 0 ? volume : 0.6)
   const activeRowRef = useRef<HTMLButtonElement | null>(null)
@@ -181,7 +232,6 @@ export function NowPlaying() {
   const vod = playback && playback.owner !== 'radio' ? playback : null
   const cover = albumArt ? (vod?.artwork ?? null) : null
   const ink = useWordsOver(cover, useLook().appearance, NOW_PLAYING_BACKDROPS)
-  const now = usePlaybackClock(Boolean(open && vod && vod.status === 'playing' && scrubPos === null))
 
   useEffect(() => {
     if (!open || !sleepTimerEndsAt) return
@@ -224,9 +274,6 @@ export function NowPlaying() {
     : null
   const isFavorited = albumId ? favorites.some((f) => f.id === albumId) : false
 
-  const duration = vod.duration || 1800
-  const displayPos = scrubPos ?? Math.min(duration, Math.max(0, positionOf(vod, Math.max(now, vod.at))))
-  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (displayPos / duration) * 100)) : 0
   const volumePercent = Math.round(Math.min(1, Math.max(0, volume)) * 100)
   const busy = playing || vod.status === 'loading'
 
@@ -293,9 +340,7 @@ export function NowPlaying() {
           {/* Left: Info & 5-Button Audiobook Transport */}
           <div className="xm-now-info">
             <div className="xm-now-status-row">
-              {vod.status === 'loading' && (
-                <span className="xm-now-pill">{t('缓冲中…', 'Buffering…')}</span>
-              )}
+              {vod.status === 'loading' && <span className="xm-now-pill">{t('缓冲中…', 'Buffering…')}</span>}
               {vod.isSample && (
                 <span className="xm-now-pill accent">
                   {t('试听片段 · 登录畅听完整版', 'Sample · Sign in for full audio')}
@@ -395,7 +440,11 @@ export function NowPlaying() {
                         onClick={() => play(track, queue)}
                       >
                         <span className="xm-now-q-num">
-                          {current ? <XmBars playing={playing} /> : String(track.episodeNumber ?? idx + 1).padStart(2, '0')}
+                          {current ? (
+                            <XmBars playing={open && playing} />
+                          ) : (
+                            String(track.episodeNumber ?? idx + 1).padStart(2, '0')
+                          )}
                         </span>
                         <span className="xm-now-q-body">
                           <strong>{track.title}</strong>
@@ -426,46 +475,8 @@ export function NowPlaying() {
             />
           )}
 
-          {/* Scrubbable Native Range Progress Bar */}
-          <div className="xm-now-progress">
-            <span className="xm-now-time">{formatTime(displayPos)}</span>
-            <input
-              type="range"
-              className="xm-range xm-progress-range"
-              min={0}
-              max={duration}
-              step={1}
-              value={Math.min(duration, Math.max(0, displayPos))}
-              aria-label={t('播放进度', 'Playback progress')}
-              aria-valuetext={`${formatTime(displayPos)} / ${formatTime(duration)}`}
-              tabIndex={open ? 0 : -1}
-              style={{ '--slider-progress': `${progressPercent}%` } as CSSProperties}
-              onChange={(e) => {
-                const v = Number(e.target.value)
-                setScrubPos(v)
-              }}
-              onPointerUp={(e) => {
-                const v = Number((e.target as HTMLInputElement).value)
-                setScrubPos(null)
-                seek(v)
-              }}
-              onKeyUp={(e) => {
-                if (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') {
-                  const v = Number((e.target as HTMLInputElement).value)
-                  setScrubPos(null)
-                  seek(v)
-                }
-              }}
-              onBlur={() => {
-                if (scrubPos !== null) {
-                  const v = scrubPos
-                  setScrubPos(null)
-                  seek(v)
-                }
-              }}
-            />
-            <span className="xm-now-time end">-{formatTime(Math.max(0, duration - displayPos))}</span>
-          </div>
+          {/* Scrubbable Native Range Progress Bar (isolated clock) */}
+          <XimalayaNowProgress open={open} label={t('播放进度', 'Playback progress')} />
 
           {/* Bottom Utility Controls: Speed, Real Sleep Timer, Favorite, Inline Volume */}
           <div className="xm-now-extras">

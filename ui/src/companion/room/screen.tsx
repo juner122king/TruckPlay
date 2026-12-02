@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect } from 'react'
-import type { DemoCommand } from '../../cabin/demo'
+import type { DemoCommand } from '../../shared/demoProtocol'
 import type { AppId } from '../../cabin/state/apps'
 import type { Banner } from './TruckScreen'
 import type { Rect } from './useDemo'
@@ -95,66 +95,127 @@ export interface Press {
   then?: number
 }
 
+/** Whether the companion window is currently hidden or not in front (`data-away` set by `useDemo`). */
+export function isRoomAway(): boolean {
+  if (typeof document === 'undefined') return false
+  return document.visibilityState !== 'visible' || document.documentElement.hasAttribute('data-away')
+}
+
+/** Whether a preview tour should actively run right now. */
+export function shouldRunTour(ready: boolean, hasPresses: boolean, away: boolean): boolean {
+  return ready && hasPresses && !away
+}
+
 /**
  * The cursor shows the screen being used, over and over while the step is up: it moves to each press's
  * target, presses it, and the real WestPlay answers (an app opens, Home turns its page, the map zooms).
- * Presses whose target isn't on the screen are passed over.
+ * Presses whose target isn't on the screen are passed over. Pauses completely when the demo iframe is not
+ * ready or the window is hidden/away (`visibilityState !== 'visible'` or `data-away`).
  */
 export function useTour(presses: Press[] | null, startAfter = 1200) {
   const screen = useScreen()
   const key = presses ? JSON.stringify(presses) : ''
   useEffect(() => {
-    if (!presses) return
-    let active = true
-    const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
-    const run = async () => {
-      await wait(startAfter)
-      // A map zoomed by a tour cut short goes back to where it was before this one starts, once what it
-      // presses is on the screen.
-      if (presses.some((press) => press.tap === ON_SCREEN.zoomIn || press.tap === ON_SCREEN.zoomOut)) {
-        while (active && mapZoom !== 0) {
-          screen.send({ type: 'tap', target: mapZoom < 0 ? ON_SCREEN.zoomIn : ON_SCREEN.zoomOut })
-          mapZoom += mapZoom < 0 ? 1 : -1
-          await wait(350)
+    if (!presses || !screen.ready) return
+    let mounted = true
+    let stopRun: (() => void) | null = null
+
+    const stop = () => {
+      stopRun?.()
+      stopRun = null
+    }
+
+    const start = () => {
+      if (!mounted || stopRun || !shouldRunTour(screen.ready, true, isRoomAway())) return
+      let active = true
+      let timer: number | undefined
+      let cursorShown = false
+
+      const wait = (ms: number) =>
+        new Promise<void>((resolve) => {
+          timer = window.setTimeout(() => {
+            timer = undefined
+            resolve()
+          }, ms)
+        })
+
+      const cancel = () => {
+        active = false
+        if (timer !== undefined) {
+          window.clearTimeout(timer)
+          timer = undefined
+        }
+        if (cursorShown) {
+          cursorShown = false
+          screen.cursor(null)
         }
       }
-      let last = ''
-      while (active) {
-        for (const press of presses) {
-          if (!active) return
-          const target = press.on ?? press.tap
-          const rect = await screen.locate(target)
-          if (!active) return
-          if (!rect) {
-            await wait(400)
-            continue
+      stopRun = cancel
+
+      const run = async () => {
+        await wait(startAfter)
+        if (!active || isRoomAway()) return
+        // A map zoomed by a tour cut short goes back to where it was before this one starts, once what it
+        // presses is on the screen.
+        if (presses.some((press) => press.tap === ON_SCREEN.zoomIn || press.tap === ON_SCREEN.zoomOut)) {
+          while (active && !isRoomAway() && mapZoom !== 0) {
+            screen.send({ type: 'tap', target: mapZoom < 0 ? ON_SCREEN.zoomIn : ON_SCREEN.zoomOut })
+            mapZoom += mapZoom < 0 ? 1 : -1
+            await wait(350)
           }
-          const at = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
-          screen.cursor({ ...at, pressing: false })
-          // Across the screen takes a moment; pressing the same thing again, hardly any.
-          await wait(target === last ? 260 : 1100)
-          last = target
-          if (!active) return
-          screen.cursor({ ...at, pressing: true })
-          await wait(150)
-          if (!active) return
-          screen.send({ type: 'tap', target: press.tap })
-          if (press.tap === ON_SCREEN.zoomIn) mapZoom += 1
-          if (press.tap === ON_SCREEN.zoomOut) mapZoom -= 1
-          if (press.glow) screen.glow(press.glow)
-          screen.cursor({ ...at, pressing: false })
-          await wait(press.then ?? 1800)
+        }
+        let last = ''
+        while (active && !isRoomAway()) {
+          for (const press of presses) {
+            if (!active || isRoomAway()) return
+            const target = press.on ?? press.tap
+            const rect = await screen.locate(target)
+            if (!active || isRoomAway()) return
+            if (!rect) {
+              await wait(400)
+              continue
+            }
+            const at = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+            cursorShown = true
+            screen.cursor({ ...at, pressing: false })
+            // Across the screen takes a moment; pressing the same thing again, hardly any.
+            await wait(target === last ? 260 : 1100)
+            last = target
+            if (!active || isRoomAway()) return
+            screen.cursor({ ...at, pressing: true })
+            await wait(150)
+            if (!active || isRoomAway()) return
+            screen.send({ type: 'tap', target: press.tap })
+            if (press.tap === ON_SCREEN.zoomIn) mapZoom += 1
+            if (press.tap === ON_SCREEN.zoomOut) mapZoom -= 1
+            if (press.glow) screen.glow(press.glow)
+            screen.cursor({ ...at, pressing: false })
+            await wait(press.then ?? 1800)
+          }
         }
       }
+      void run()
     }
-    run()
+
+    const sync = () => {
+      if (isRoomAway()) stop()
+      else start()
+    }
+
+    sync()
+    document.addEventListener('visibilitychange', sync)
+    const observer = typeof MutationObserver !== 'undefined' ? new MutationObserver(sync) : null
+    observer?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-away'] })
+
     return () => {
-      active = false
-      screen.cursor(null)
+      mounted = false
+      document.removeEventListener('visibilitychange', sync)
+      observer?.disconnect()
+      stop()
     }
-    // Keyed by the presses.
+    // Keyed by the presses and demo readiness.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
+  }, [key, screen.ready, startAfter])
 }
 
 /** An app opened from Home, and back to Home through the sidebar's Home button. */

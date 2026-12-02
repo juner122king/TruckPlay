@@ -3,7 +3,7 @@ import { hvtMapMessage } from '../../cabin/maps/blockedMap'
 import { companionMapCacheNotice } from '../../cabin/maps/cacheNotice'
 import { Button, Group, MapProgress, Note, Panel, Row, Status, Switch, Tick } from '../room/parts'
 import { GAME_NAMES, prepareMaps } from '../setup'
-import { banner, WordsContext } from '../room/room'
+import { banner, getMediumDateFormat, getSegmenter, WordsContext } from '../room/room'
 import { GLOW, ON_SCREEN, useScreenAt, useTour } from '../room/screen'
 import { percent } from '../onboarding/words'
 import { memoryNote, type PageProps } from './page'
@@ -27,9 +27,10 @@ export function MapPage(props: PageProps) {
   // Seen building on this visit: once it's ready, its stages stay up, all ticked.
   const [watched, setWatched] = useState(false)
   if (building && !watched) setWatched(true)
-  const [hvtTitle, hvtText] = [
-    ...new Intl.Segmenter(words.locale, { granularity: 'sentence' }).segment(hvtMapMessage(code)),
-  ].map((part) => part.segment.trim())
+  const [hvtTitle, hvtText] =
+    map.state === 'notAllowed'
+      ? [...getSegmenter(words.locale, 'sentence').segment(hvtMapMessage(code))].map((part) => part.segment.trim())
+      : ['', '']
 
   useScreenAt(
     'maps',
@@ -75,10 +76,7 @@ export function MapPage(props: PageProps) {
             : cw.map.titles.ready
   const built = status?.mapBuilt
   const builtText = built
-    ? cw.map.built.replace(
-        '{date}',
-        new Intl.DateTimeFormat(words.locale, { dateStyle: 'medium' }).format(new Date(built * 1000)),
-      )
+    ? cw.map.built.replace('{date}', getMediumDateFormat(words.locale).format(new Date(built * 1000)))
     : cw.map.notBuilt
   const olderMapNotice = companionMapCacheNotice(map.state, Boolean(status?.mapFolder), code)
   // A map being made: the button waits for it. Once asked, it turns until a map is being made, or for a moment

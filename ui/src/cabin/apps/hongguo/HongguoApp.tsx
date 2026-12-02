@@ -358,13 +358,15 @@ function HomeTab() {
   const heroList = banners.length > 0 ? banners : PREVIEW_DRAMAS.slice(0, 4)
   const safeBannerIndex = heroList.length > 0 ? bannerIndex % heroList.length : 0
 
+  const playerOpen = useHongguo((s) => s.open)
+
   useEffect(() => {
-    if (heroList.length <= 1) return
+    if (heroList.length <= 1 || playerOpen) return
     const timer = setInterval(() => {
       setBannerIndex((i) => (i + 1) % heroList.length)
     }, 6500)
     return () => clearInterval(timer)
-  }, [heroList.length])
+  }, [heroList.length, playerOpen])
 
   const hero = heroList[safeBannerIndex] ?? heroList[0]
   const visibleSections = useMemo(() => {
@@ -1033,18 +1035,20 @@ function MiniPlayerBar() {
   const currentDrama = useHongguo((s) => s.currentDrama)
   const currentEpisode = useHongguo((s) => s.currentEpisode)
   const playing = useHongguo((s) => s.playing)
+  const playerOpen = useHongguo((s) => s.open)
 
   const posTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const [pos, setPos] = useState(0)
 
   useEffect(() => {
+    if (playerOpen) return
     const update = () => setPos(positionOf(playback, performance.now()))
     update()
     if (!playing) return
-    const id = setInterval(update, 500)
+    const id = setInterval(update, 1000)
     posTimerRef.current = id
     return () => clearInterval(id)
-  }, [playback, playing])
+  }, [playback, playing, playerOpen])
 
   if (!playback && !currentDrama) return null
 

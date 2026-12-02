@@ -1,5 +1,5 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
-import { DEMO_CHANNEL, type DemoCommand, type DemoReport } from '../../cabin/demo'
+import { DEMO_CHANNEL, type DemoCommand, type DemoReport } from '../../shared/demoProtocol'
 import { call, windowInFront } from '../bridge'
 
 /** A box on the screen, in its own pixels (1280x720). */
@@ -16,25 +16,61 @@ async function inFront(): Promise<boolean> {
 }
 
 /** How long the companion window stays hidden/minimized before hibernating its live demo iframe (ms). */
-const HIBERNATE_AFTER_MS = 5000
+export const HIBERNATE_AFTER_MS = 5000
+
+/** How long the companion window stays backgrounded/occluded while the game runs before hibernating its live demo iframe (ms). */
+export const BACKGROUND_HIBERNATE_AFTER_MS = 30000
+
+export interface DemoOptions {
+  /** Whether a supported game is currently running/connected (enables 30s background hibernation). */
+  gameRunning?: boolean
+  /** Whether the caller unmounts the preview iframe while hibernating (default: true). */
+  canHibernate?: boolean
+}
+
+/**
+ * Decides the next hibernation action for the companion preview iframe:
+ * - `'wake'`: restore the preview iframe immediately
+ * - `'keep'`: keep current state with no timer scheduled
+ * - number: schedule hibernation after this many milliseconds
+ */
+export function nextHibernateAction(state: {
+  canHibernate: boolean
+  hibernating: boolean
+  hidden: boolean
+  away: boolean
+  gameRunning: boolean
+}): 'wake' | 'keep' | number {
+  if (!state.canHibernate) return state.hibernating ? 'wake' : 'keep'
+  if (!state.hidden && (!state.away || !state.gameRunning)) {
+    return state.hibernating ? 'wake' : 'keep'
+  }
+  if (state.hibernating) return 'keep'
+  if (state.hidden) return HIBERNATE_AFTER_MS
+  if (state.away && state.gameRunning) return BACKGROUND_HIBERNATE_AFTER_MS
+  return 'keep'
+}
 
 /** The live WestPlay in the screen (cabin.html in demo mode, cabin/demo.ts): commands to it, its icons'
  * places from it. While the window isn't in front, the room and the demo in it hold still (`away`: what never
- * ends paused, nothing drawn), and go on as it comes back. When hidden to the tray or minimized, polling stops
- * and the embedded demo iframe hibernates to release its memory. */
-export function useDemo(): {
+ * ends paused, nothing drawn), and go on as it comes back. When hidden to the tray/minimized (5s) or
+ * backgrounded/occluded behind a running game (30s), the embedded demo iframe hibernates to release its
+ * WebView2 memory/VRAM, and seamlessly restores when the window returns to the foreground. */
+export function useDemo(options: DemoOptions = {}): {
   frame: RefObject<HTMLIFrameElement | null>
   ready: boolean
-  /** True while the companion window is hidden/minimized long enough to unload the preview iframe. */
+  /** True while the companion window is hidden/minimized or backgrounded behind a running game long enough to unload the preview iframe. */
   hibernating: boolean
   /** Where it is now (`home`, `dashboard`, `app:music`), as it last said. */
   route: string
   send(command: DemoCommand): void
   locate(target: string): Promise<Rect | null>
 } {
+  const { gameRunning = false, canHibernate = true } = options
   const frame = useRef<HTMLIFrameElement>(null)
   const [ready, setReady] = useState(false)
   const [hibernating, setHibernating] = useState(false)
+  const [away, setAway] = useState(false)
   const [route, setRoute] = useState('home')
   const waiting = useRef(new Map<number, (rect: Rect | null) => void>())
   const nextId = useRef(1)
@@ -59,42 +95,63 @@ export function useDemo(): {
     frame.current?.contentWindow?.postMessage({ channel: DEMO_CHANNEL, ...command }, location.origin)
   }, [])
 
-  // Hibernate the demo iframe when the companion window is hidden/minimized (e.g. in the system tray).
+  // Flush any pending `locate` promises when the iframe unloads for hibernation.
+  useEffect(() => {
+    if (!hibernating) return
+    for (const resolve of waiting.current.values()) resolve(null)
+    waiting.current.clear()
+  }, [hibernating])
+
+  // Hibernate the demo iframe when hidden/minimized (5s) or backgrounded/occluded while the game runs (30s).
   useEffect(() => {
     let timer: number | undefined
-    const syncVisibility = () => {
+    const syncHibernation = () => {
       window.clearTimeout(timer)
-      if (document.visibilityState === 'hidden') {
+      timer = undefined
+      const action = nextHibernateAction({
+        canHibernate,
+        hibernating,
+        hidden: document.visibilityState === 'hidden',
+        away,
+        gameRunning,
+      })
+      if (action === 'wake') {
+        setHibernating(false)
+      } else if (typeof action === 'number') {
         timer = window.setTimeout(() => {
           setHibernating(true)
           setReady(false)
-        }, HIBERNATE_AFTER_MS)
-      } else {
-        setHibernating(false)
+        }, action)
       }
     }
-    syncVisibility()
-    document.addEventListener('visibilitychange', syncVisibility)
-    window.addEventListener('focus', syncVisibility)
+    syncHibernation()
+    document.addEventListener('visibilitychange', syncHibernation)
+    window.addEventListener('focus', syncHibernation)
     return () => {
       window.clearTimeout(timer)
-      document.removeEventListener('visibilitychange', syncVisibility)
-      window.removeEventListener('focus', syncVisibility)
+      document.removeEventListener('visibilitychange', syncHibernation)
+      window.removeEventListener('focus', syncHibernation)
     }
-  }, [])
+  }, [away, canHibernate, gameRunning, hibernating])
 
-  // In front or not: the page marked, and the demo told (again as it loads). Asked each second while visible
+  // Re-send `away` whenever a freshly mounted demo iframe finishes loading.
+  useEffect(() => {
+    if (ready) send({ type: 'away', away })
+  }, [ready, away, send])
+
+  // In front or not: the page marked, and the demo told. Asked each second while visible
   // (no event fires when the window comes up behind another); paused completely while hidden in the tray.
   useEffect(() => {
     let active = true
     let held: boolean | null = null
     let asking: number | undefined
-    const applyAway = (away: boolean) => {
-      if (!active || away === held) return
-      held = away
-      document.documentElement.toggleAttribute('data-away', away)
-      send({ type: 'away', away })
-      call('room_held', { held: away }).catch((error: unknown) => console.error('Not logged', error))
+    const applyAway = (nextAway: boolean) => {
+      if (!active || nextAway === held) return
+      held = nextAway
+      setAway(nextAway)
+      document.documentElement.toggleAttribute('data-away', nextAway)
+      send({ type: 'away', away: nextAway })
+      call('room_held', { held: nextAway }).catch((error: unknown) => console.error('Not logged', error))
     }
     const follow = () => {
       if (document.visibilityState !== 'visible') {
@@ -122,7 +179,7 @@ export function useDemo(): {
       document.removeEventListener('visibilitychange', follow)
       document.documentElement.removeAttribute('data-away')
     }
-  }, [send, ready])
+  }, [send])
   const locate = useCallback(
     (target: string) =>
       new Promise<Rect | null>((resolve) => {

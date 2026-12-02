@@ -135,6 +135,15 @@ export default defineConfig({
         cabin: resolve(import.meta.dirname, 'cabin.html'),
         cluster: resolve(import.meta.dirname, 'cluster.html'),
       },
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/maplibre-gl')) return 'maplibre-gl'
+          if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) return 'react-vendor'
+          if (id.includes('node_modules/zustand')) return 'zustand'
+          if (id.includes('/src/shared/')) return 'shared'
+          return undefined
+        },
+      },
     },
   },
 })

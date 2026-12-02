@@ -2,6 +2,7 @@
 //! by hooking `traffic_semaphore_actor_t` update.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -57,11 +58,17 @@ const SEMAPHORE_UPDATE: [Option<u8>; 40] = [
     Some(0x20), // cmp edx, 20h
 ];
 
+/// Dynamic actor sectors in Prism3D use 512.0m grid tiles.
+const SECTOR_TILE_SIZE: f64 = 512.0;
+
 type UpdateFn = unsafe extern "system" fn(*mut u8);
 static ORIG_UPDATE: AtomicUsize = AtomicUsize::new(0);
 static FRAME_COUNT: AtomicU64 = AtomicU64::new(0);
+static PREV_PUBLISHED_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 struct TrackedSemaphore {
+    model_ptr: usize,
+    class: ModelClass,
     semaphore: Semaphore,
     last_frame: u64,
 }
@@ -77,8 +84,8 @@ unsafe extern "system" fn detour_update(actor: *mut u8) {
             orig_fn(actor);
         }
     }
-    // Skip actor reads and mutex locking when the host bridge is not attached or between sample ticks.
-    if bridge::get().is_none() {
+    // Skip actor reads and mutex locking when the host app is not running or between sample ticks.
+    if !bridge::host_alive() {
         return;
     }
     let frame = FRAME_COUNT.load(Ordering::Relaxed);
@@ -93,12 +100,12 @@ unsafe extern "system" fn detour_update(actor: *mut u8) {
 
 #[inline]
 fn is_valid_ptr(ptr: usize) -> bool {
-    ptr >= 0x10000 && ptr < 0x0000_7FFF_FFFF_0000 && (ptr % 8 == 0)
+    (0x10000..0x0000_7FFF_FFFF_0000).contains(&ptr) && ptr.is_multiple_of(8)
 }
 
 #[inline]
 fn is_valid_byte_ptr(ptr: usize) -> bool {
-    ptr >= 0x10000 && ptr < 0x0000_7FFF_FFFF_0000
+    (0x10000..0x0000_7FFF_FFFF_0000).contains(&ptr)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,13 +148,16 @@ fn classify_model_desc(desc_lower: &str) -> ModelClass {
     ModelClass::Standard
 }
 
-/// Reads `[actor + 0xc0] -> +0x38` (`tr_semaphore_model_u::model_desc`, a `prism::string_t` holding a C string
+/// Reads `[model_ptr + 0x38]` (`tr_semaphore_model_u::model_desc`, a `prism::string_t` holding a C string
 /// pointer) and classifies the semaphore model without heap allocations.
-unsafe fn classify_actor_model(actor: *mut u8) -> ModelClass {
-    let model_ptr = unsafe { (actor.add(0xc0) as *const usize).read_unaligned() };
+///
+/// # Safety
+/// `model_ptr` must be `0` or a pointer read from `actor + 0xc0`.
+unsafe fn classify_model_ptr(model_ptr: usize) -> ModelClass {
     if !is_valid_ptr(model_ptr) {
         return ModelClass::Standard;
     }
+    // SAFETY: `model_ptr` was validated as a readable aligned user-space pointer above.
     let str_ptr = unsafe { ((model_ptr as *const u8).add(0x38) as *const usize).read_unaligned() };
     if !is_valid_byte_ptr(str_ptr) {
         return ModelClass::Standard;
@@ -156,6 +166,7 @@ unsafe fn classify_actor_model(actor: *mut u8) -> ModelClass {
     let mut buf = [0u8; 160];
     let mut len = 0usize;
     while len < buf.len() {
+        // SAFETY: `str_ptr` points to a nul-terminated ASCII path in game memory.
         let b = unsafe { *bytes.add(len) };
         if b == 0 {
             break;
@@ -188,66 +199,16 @@ fn heading_from_quat(rw: f32, rx: f32, ry: f32, rz: f32) -> f32 {
     }
 }
 
-/// Reads the actor fields directly from game memory.
+/// Reads `(duration, countdown)` from the intersection controller at `ctrl_ptr`.
 ///
 /// # Safety
-/// `actor` must point to a live `traffic_semaphore_actor_t` instance.
-unsafe fn record_actor(actor: *mut u8, frame: u64) {
-    if actor.is_null() {
-        return;
-    }
-
-    // State byte at +0x108: 0 = Yellow, 1 = Red, 2 = Red+Amber, 3 = Green, 4 = Off
-    let state = unsafe { *actor.add(0x108) };
-    if state > 4 {
-        return;
-    }
-
-    // Only intersection traffic lights have a live controller at +0x100; standalone actors without a controller
-    // are animated gates / barriers (`gate_bar`, toll barriers, etc.).
-    let ctrl_ptr = unsafe { (actor.add(0x100) as *const usize).read_unaligned() };
-    if !is_valid_ptr(ctrl_ptr) {
-        return;
-    }
-
-    let kind = match unsafe { classify_actor_model(actor) } {
-        ModelClass::Ignore => return,
-        ModelClass::Standard => SEMAPHORE_KIND_STANDARD,
-        ModelClass::LeftTurn => SEMAPHORE_KIND_LEFT_TURN,
-    };
-
-    // Read position coordinates and sector indices
-    let (x_offset, y_offset, z_offset, sector_x, sector_z) = unsafe {
-        let xo = (actor.add(0x28) as *const f32).read_unaligned();
-        let yo = (actor.add(0x2c) as *const f32).read_unaligned();
-        let zo = (actor.add(0x30) as *const f32).read_unaligned();
-        let sx = (actor.add(0x34) as *const i16).read_unaligned();
-        let sz = (actor.add(0x36) as *const i16).read_unaligned();
-        (xo, yo, zo, sx, sz)
-    };
-
-    if !x_offset.is_finite() || !z_offset.is_finite() {
-        return;
-    }
-
-    // Ignore unspawned prototype templates at world origin (sector 0, 0 with tiny offsets)
-    if sector_x == 0 && sector_z == 0 && x_offset.abs() < 10.0 && z_offset.abs() < 10.0 {
-        return;
-    }
-
-    // Orientation quaternion (w, x, y, z) at +0x38..+0x48
-    let (rw, rx, ry, rz) = unsafe {
-        let rw = (actor.add(0x38) as *const f32).read_unaligned();
-        let rx = (actor.add(0x3c) as *const f32).read_unaligned();
-        let ry = (actor.add(0x40) as *const f32).read_unaligned();
-        let rz = (actor.add(0x44) as *const f32).read_unaligned();
-        (rw, rx, ry, rz)
-    };
-
-    // Read remaining seconds and phase total duration from the intersection controller.
+/// `ctrl_ptr` must be a validated live semaphore controller pointer.
+#[inline]
+unsafe fn read_controller_timing(ctrl_ptr: usize) -> (f32, f32) {
     // Verified from Prism3D controller update (`phase_table = [8, 1, 2, 4]`):
     //   +0x80 = phase 8 (Green), +0x88 = phase 1 (Yellow), +0x90 = phase 2 (Red), +0x98 = phase 4 (Red+Amber).
-    let (duration, countdown) = unsafe {
+    // SAFETY: `ctrl_ptr` was validated by the caller as a live controller object.
+    unsafe {
         let ctrl = ctrl_ptr as *const u8;
         let cd_raw = (ctrl.add(0xb8) as *const f32).read_unaligned();
         let cd = if cd_raw.is_finite() && (0.0..=600.0).contains(&cd_raw) { cd_raw } else { 0.0 };
@@ -262,27 +223,142 @@ unsafe fn record_actor(actor: *mut u8, frame: u64) {
         };
         let dur = if dur.is_finite() && dur > 0.0 && dur <= 600.0 { dur } else { cd };
         (dur, cd)
-    };
+    }
+}
 
-    // Dynamic actor sectors in Prism3D use 512.0m grid tiles
-    const SECTOR_TILE_SIZE: f64 = 512.0;
-    let world_x = sector_x as f64 * SECTOR_TILE_SIZE + x_offset as f64;
-    let world_z = sector_z as f64 * SECTOR_TILE_SIZE + z_offset as f64;
-    let world_y = y_offset as f64;
+/// Reads world `(x, y, z)` and validates that the actor isn't an unspawned template at world origin.
+///
+/// # Safety
+/// `actor` must point to a live `traffic_semaphore_actor_t`.
+#[inline]
+unsafe fn read_actor_pos(actor: *mut u8) -> Option<(f64, f64, f64)> {
+    // SAFETY: reads fixed placement coordinates within `traffic_semaphore_actor_t` (`+0x28..+0x38`).
+    unsafe {
+        let xo = (actor.add(0x28) as *const f32).read_unaligned();
+        let yo = (actor.add(0x2c) as *const f32).read_unaligned();
+        let zo = (actor.add(0x30) as *const f32).read_unaligned();
+        let sx = (actor.add(0x34) as *const i16).read_unaligned();
+        let sz = (actor.add(0x36) as *const i16).read_unaligned();
+        if !xo.is_finite() || !zo.is_finite() {
+            return None;
+        }
+        // Ignore unspawned prototype templates at world origin (sector 0, 0 with tiny offsets).
+        if sx == 0 && sz == 0 && xo.abs() < 10.0 && zo.abs() < 10.0 {
+            return None;
+        }
+        Some((sx as f64 * SECTOR_TILE_SIZE + xo as f64, yo as f64, sz as f64 * SECTOR_TILE_SIZE + zo as f64))
+    }
+}
 
-    let heading = heading_from_quat(rw, rx, ry, rz);
+/// Reads the actor fields directly from game memory, reusing cached `(model_ptr, ModelClass)` and static pose
+/// for already-tracked actors.
+///
+/// # Safety
+/// `actor` must point to a live `traffic_semaphore_actor_t` instance.
+unsafe fn record_actor(actor: *mut u8, frame: u64) {
+    if actor.is_null() {
+        return;
+    }
 
-    let sem = Semaphore { x: world_x, y: world_y, z: world_z, heading, state, kind, countdown, duration };
+    // SAFETY: `actor` is a live `traffic_semaphore_actor_t` passed by the game engine.
+    let state = unsafe { *actor.add(0x108) };
+    // State byte at +0x108: 0 = Yellow, 1 = Red, 2 = Red+Amber, 3 = Green, 4 = Off
+    if state > 4 {
+        return;
+    }
 
-    let is_new = {
+    // Only intersection traffic lights have a live controller at +0x100; standalone actors without a controller
+    // are animated gates / barriers (`gate_bar`, toll barriers, etc.).
+    // SAFETY: `actor` is live; reads controller pointer at `+0x100`.
+    let ctrl_ptr = unsafe { (actor.add(0x100) as *const usize).read_unaligned() };
+    if !is_valid_ptr(ctrl_ptr) {
+        return;
+    }
+
+    // SAFETY: `actor` is live; reads model descriptor pointer at `+0xc0`.
+    let model_ptr = unsafe { (actor.add(0xc0) as *const usize).read_unaligned() };
+    let key = actor as usize;
+
+    let log_new: Option<Semaphore> = {
         let mut tracked = TRACKED.lock().unwrap_or_else(|e| e.into_inner());
-        let is_new = !tracked.contains_key(&(actor as usize));
-        tracked.insert(actor as usize, TrackedSemaphore { semaphore: sem, last_frame: frame });
-        is_new
+        match tracked.entry(key) {
+            Entry::Occupied(mut occupied) if occupied.get().model_ptr == model_ptr => {
+                let item = occupied.get_mut();
+                item.last_frame = frame;
+                if item.class == ModelClass::Ignore {
+                    return;
+                }
+                // SAFETY: `ctrl_ptr` was validated above.
+                let (duration, countdown) = unsafe { read_controller_timing(ctrl_ptr) };
+                item.semaphore.state = state;
+                item.semaphore.countdown = countdown;
+                item.semaphore.duration = duration;
+                None
+            }
+            entry => {
+                // SAFETY: `model_ptr` was read from `actor + 0xc0`.
+                let class = unsafe { classify_model_ptr(model_ptr) };
+                if class == ModelClass::Ignore {
+                    let ignored =
+                        TrackedSemaphore { model_ptr, class, semaphore: Semaphore::default(), last_frame: frame };
+                    match entry {
+                        Entry::Occupied(mut occ) => {
+                            *occ.get_mut() = ignored;
+                        }
+                        Entry::Vacant(vac) => {
+                            vac.insert(ignored);
+                        }
+                    }
+                    return;
+                }
+                // SAFETY: `actor` is live.
+                let Some((world_x, world_y, world_z)) = (unsafe { read_actor_pos(actor) }) else {
+                    return;
+                };
+                // Orientation quaternion (w, x, y, z) at +0x38..+0x48
+                // SAFETY: reads quaternion fields within `actor` (`+0x38..+0x48`).
+                let (rw, rx, ry, rz) = unsafe {
+                    (
+                        (actor.add(0x38) as *const f32).read_unaligned(),
+                        (actor.add(0x3c) as *const f32).read_unaligned(),
+                        (actor.add(0x40) as *const f32).read_unaligned(),
+                        (actor.add(0x44) as *const f32).read_unaligned(),
+                    )
+                };
+                let heading = heading_from_quat(rw, rx, ry, rz);
+                // SAFETY: `ctrl_ptr` was validated above.
+                let (duration, countdown) = unsafe { read_controller_timing(ctrl_ptr) };
+                let kind = match class {
+                    ModelClass::LeftTurn => SEMAPHORE_KIND_LEFT_TURN,
+                    ModelClass::Standard | ModelClass::Ignore => SEMAPHORE_KIND_STANDARD,
+                };
+                let sem = Semaphore { x: world_x, y: world_y, z: world_z, heading, state, kind, countdown, duration };
+                let tracked_item = TrackedSemaphore { model_ptr, class, semaphore: sem, last_frame: frame };
+                let is_new = match entry {
+                    Entry::Occupied(mut occ) => {
+                        *occ.get_mut() = tracked_item;
+                        false
+                    }
+                    Entry::Vacant(vac) => {
+                        vac.insert(tracked_item);
+                        true
+                    }
+                };
+                (is_new && state <= 3).then_some(sem)
+            }
+        }
     };
-    if is_new && state <= 3 {
+
+    if let Some(sem) = log_new {
         log!(
-            "semaphores: tracked active actor {actor:p} state={state} kind={kind} dur={duration:.1} cd={countdown:.1} hdg={heading:.2} pos=({world_x:.0}, {world_z:.0})"
+            "semaphores: tracked active actor {actor:p} state={} kind={} dur={:.1} cd={:.1} hdg={:.2} pos=({:.0}, {:.0})",
+            sem.state,
+            sem.kind,
+            sem.duration,
+            sem.countdown,
+            sem.heading,
+            sem.x,
+            sem.z
         );
     }
 }
@@ -290,7 +366,23 @@ unsafe fn record_actor(actor: *mut u8, frame: u64) {
 /// Publishes active semaphores around the truck to the bridge shared memory.
 pub fn publish(truck_x: f64, truck_z: f64) {
     let Some(bridge) = bridge::get() else { return };
-    let frame = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    if !bridge::host_alive() {
+        if PREV_PUBLISHED_COUNT.load(Ordering::Relaxed) != 0 {
+            let frame = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+            let empty = SemaphoresBlock { frame, count: 0, semaphores: [Semaphore::default(); SEMAPHORES_MAX] };
+            bridge.plugin.semaphores.write(&empty);
+            PREV_PUBLISHED_COUNT.store(0, Ordering::Relaxed);
+        }
+        return;
+    }
+
+    // Align publishing cadence with `detour_update`'s 4-frame sampling tick (`prev_frame % 4 == 0` is the exact
+    // frame `detour_update` just sampled).
+    let prev_frame = FRAME_COUNT.fetch_add(1, Ordering::Relaxed);
+    if !prev_frame.is_multiple_of(4) {
+        return;
+    }
+    let frame = prev_frame + 1;
 
     // Keep the top `SEMAPHORES_MAX` nearest active semaphores within 600m using a fixed stack buffer
     // (zero per-frame heap allocations).
@@ -300,12 +392,14 @@ pub fn publish(truck_x: f64, truck_z: f64) {
     {
         let mut tracked = TRACKED.lock().unwrap_or_else(|e| e.into_inner());
 
-        // Prune stale actors (not updated for > 180 frames, ~3 seconds)
-        tracked.retain(|_, item| frame.saturating_sub(item.last_frame) <= 180);
+        // Prune stale actors every 60 frames (~1 second; 60 is a multiple of 4).
+        if prev_frame.is_multiple_of(60) {
+            tracked.retain(|_, item| frame.saturating_sub(item.last_frame) <= 180);
+        }
 
         for item in tracked.values() {
-            // Only publish valid operational signals (0..3: green, yellow, red, red+amber)
-            if item.semaphore.state > 3 {
+            // Only publish valid operational intersection signals (0..3: yellow, red, red+amber, green)
+            if item.class == ModelClass::Ignore || item.semaphore.state > 3 {
                 continue;
             }
             let dx = item.semaphore.x - truck_x;
@@ -336,10 +430,17 @@ pub fn publish(truck_x: f64, truck_z: f64) {
     }
 
     static LAST_LOGGED_COUNT: AtomicUsize = AtomicUsize::new(usize::MAX);
-    let prev = LAST_LOGGED_COUNT.swap(count, Ordering::Relaxed);
-    if prev != count {
-        log!("semaphores: publishing {count} traffic lights around truck ({truck_x:.0}, {truck_z:.0})");
+    if LAST_LOGGED_COUNT.load(Ordering::Relaxed) != count {
+        let prev = LAST_LOGGED_COUNT.swap(count, Ordering::Relaxed);
+        if prev != count {
+            log!("semaphores: publishing {count} traffic lights around truck ({truck_x:.0}, {truck_z:.0})");
+        }
     }
+
+    if count == 0 && PREV_PUBLISHED_COUNT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    PREV_PUBLISHED_COUNT.store(count, Ordering::Relaxed);
 
     let mut block = SemaphoresBlock { frame, count: count as u32, semaphores: [Semaphore::default(); SEMAPHORES_MAX] };
     for (i, (_, sem)) in nearest.iter().take(count).enumerate() {

@@ -15,6 +15,7 @@ import {
   STOP_LINE_BEHIND,
   type UpcomingCorridor,
   upcomingRouteLine,
+  type ViewportSize,
 } from './corridor'
 import { toLngLat } from './projection'
 
@@ -170,6 +171,7 @@ export function syncTrafficLights(
   pool: TrafficLightPool,
   hidden = false,
   precomputed?: NearestTrafficLight | null,
+  viewport?: ViewportSize,
 ) {
   const { semaphores, telemetry, route, routeNext } = useLive.getState()
   const zoom = map.getZoom()
@@ -201,7 +203,7 @@ export function syncTrafficLights(
   }
 
   const lngLat = toLngLat(s.x, s.z)
-  if (!isPointInsideViewport(map, lngLat)) {
+  if (!isPointInsideViewport(map, lngLat, 50, viewport)) {
     clearPool()
     return
   }

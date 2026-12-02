@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import type { ClusterNotificationItem } from '../state/clusterStore'
 import { StatusKindGlyph } from './ClusterGlyphs'
 
@@ -6,7 +7,7 @@ interface Props {
   enabled: boolean
 }
 
-export function ClusterNotification({ items, enabled }: Props) {
+export const ClusterNotification = memo(function ClusterNotification({ items, enabled }: Props) {
   if (!enabled || items.length === 0) return null
   const latest = items[items.length - 1]
   return (
@@ -18,4 +19,4 @@ export function ClusterNotification({ items, enabled }: Props) {
       </div>
     </div>
   )
-}
+})

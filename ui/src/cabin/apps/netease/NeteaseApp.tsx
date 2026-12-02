@@ -1,4 +1,5 @@
 import { type CSSProperties, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { type NeteaseArtist, type NeteasePlaylist, type NeteaseRadio, type NeteaseTrack } from '../../../shared/host'
 import { useKeyboard } from '../../keyboard/store'
 import { TextField } from '../../keyboard/TextField'
@@ -187,9 +188,28 @@ export function NeteaseApp() {
     myCategory,
     discoverChartId,
     loading,
-    playback,
+    hasPlayback,
     userProfile,
-  } = useNetease()
+  } = useNetease(
+    useShallow((s) => ({
+      signedIn: s.signedIn,
+      signingIn: s.signingIn,
+      tracks: s.tracks,
+      playlists: s.playlists,
+      radios: s.radios,
+      artists: s.artists,
+      recommendedPlaylists: s.recommendedPlaylists,
+      currentPlaylist: s.currentPlaylist,
+      currentCollectionKind: s.currentCollectionKind,
+      currentCollectionSubtitle: s.currentCollectionSubtitle,
+      tab: s.tab,
+      myCategory: s.myCategory,
+      discoverChartId: s.discoverChartId,
+      loading: s.loading,
+      hasPlayback: Boolean(s.playback),
+      userProfile: s.userProfile,
+    })),
+  )
 
   const [query, setQuery] = useState('')
   const [beforeSearchTab, setBeforeSearchTab] = useState<Exclude<NeteaseTab, 'search'>>('recommend')
@@ -366,7 +386,7 @@ export function NeteaseApp() {
         </header>
 
         {/* Full-Width Scrollable Content Viewport */}
-        <div ref={scrollRef} className={`ne-scroll${playback ? ' has-mini' : ''}`}>
+        <div ref={scrollRef} className={`ne-scroll${hasPlayback ? ' has-mini' : ''}`}>
           {signingIn && (
             <div className="ne-qr-notice glass" role="status">
               <span className="ne-qr-icon" aria-hidden="true">
@@ -439,8 +459,7 @@ export function NeteaseApp() {
                   className="ne-hero-card hero-soar"
                   onClick={() =>
                     selectPlaylist(
-                      recommendedPlaylists.find((p) => p.id === '19723756') ??
-                        MOCK_RECOMMENDED_PLAYLISTS[1],
+                      recommendedPlaylists.find((p) => p.id === '19723756') ?? MOCK_RECOMMENDED_PLAYLISTS[1],
                     )
                   }
                 >
@@ -928,7 +947,11 @@ function SongListView({
   loading: boolean
   showRank?: boolean
 }) {
-  const playback = useNetease((s) => s.playback)
+  const playback = useNetease(
+    useShallow((s) =>
+      s.playback ? { trackId: s.playback.trackId, title: s.playback.title, artist: s.playback.artist } : null,
+    ),
+  )
   const playing = useNetease((s) => Boolean(s.playing))
   const likedTrackIds = useNetease((s) => s.likedTrackIds)
   const albumArt = useCabin((s) => s.albumArt)

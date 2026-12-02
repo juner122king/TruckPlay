@@ -23,9 +23,8 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
 
 use westplay_shared::{DEFAULT_INTERACTION_KEY, PointerBlock};
 use windows::Win32::Devices::HumanInterfaceDevice::{
@@ -35,11 +34,11 @@ use windows::Win32::Devices::HumanInterfaceDevice::{
     IDirectInputDevice8A, IDirectInputDevice8W,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW};
 use windows::core::{GUID, HRESULT, Interface};
 
 use crate::hooks::{guarded, hook, vtable_entry};
-use crate::{bridge, game_action, keybinds, log, typing};
+use crate::{bridge, game_action, keybinds, keyboard, log, typing};
 
 // IDirectInputDevice8 vtable slots (IUnknown = 0..2).
 const VTBL_GET_DEVICE_STATE: usize = 9;
@@ -74,6 +73,10 @@ const DATA_DETOURS: [GetDeviceDataFn; HOOK_SLOTS] =
 thread_local! {
     /// How deep this thread is in hooked DirectInput calls: only the outermost's result is looked at.
     static DIRECTINPUT_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Thread-local 256-entry `DIK -> VK` lookup table keyed by `GetKeyboardLayout(0)`, avoiding per-frame
+    /// `MapVirtualKeyW` calls while holding W/A/S/D.
+    static DIK_VK_CACHE: std::cell::RefCell<(Option<isize>, [u16; 256])> =
+        const { std::cell::RefCell::new((None, [0; 256])) };
 }
 
 /// Runs `call` (a hooked DirectInput function's original), saying whether it's the outermost on this thread.
@@ -84,10 +87,14 @@ fn outermost<T>(call: impl FnOnce() -> T) -> (T, bool) {
     (result, depth == 0)
 }
 
-/// The DirectInput keyboard's keys (by their `DIK_` code, the offset in its state) whose press the game is kept
-/// from, until their release: down while bound to WestPlay and its binding counting ([`keybinds::taken`]).
-static DIK_TAKEN: [AtomicBool; KEYBOARD_STATE_SIZE as usize] =
-    [const { AtomicBool::new(false) }; KEYBOARD_STATE_SIZE as usize];
+/// 256-bit mask of DirectInput keyboard keys (`DIK_` codes) whose press the game is kept from until their
+/// release: down while bound to WestPlay and its binding counting ([`keybinds::taken`]).
+static DIK_TAKEN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+#[inline]
+fn dik_taken_get(code: u32) -> bool {
+    code < KEYBOARD_STATE_SIZE && (DIK_TAKEN[(code >> 6) as usize].load(Ordering::Acquire) & (1u64 << (code & 63))) != 0
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DeviceKind {
@@ -115,6 +122,13 @@ enum MouseObject {
     Button(usize),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeInterface {
+    Unknown,
+    Unicode,
+    Ansi,
+}
+
 impl MouseLayout {
     /// The object at this offset of the data format, if it's one WestPlay uses.
     fn object(&self, offset: u32) -> Option<MouseObject> {
@@ -130,16 +144,21 @@ impl MouseLayout {
         }
     }
 
-    /// Asks DirectInput what the device's current data format holds at each offset.
+    /// Asks DirectInput what the device's current data format holds at each offset. Locks onto the first
+    /// succeeding COM interface (Unicode or ANSI) so empty offsets don't trigger ~500 failed fallback calls.
     ///
     /// # Safety
     /// `device` is a live DirectInput device (the game's, as its own call passed it).
     unsafe fn probe(device: *mut c_void) -> Self {
         // SAFETY: a live DirectInput device (the caller's contract).
         unsafe {
-            let objects: Vec<FormatObject> = (0..MAX_MOUSE_FORMAT_SIZE)
-                .filter_map(|offset| object_at(device, offset).map(|(kind, object_type)| (offset, kind, object_type)))
-                .collect();
+            let mut iface = ProbeInterface::Unknown;
+            let mut objects: Vec<FormatObject> = Vec::new();
+            for offset in 0..MAX_MOUSE_FORMAT_SIZE {
+                if let Some((kind, object_type)) = object_at(device, offset, &mut iface) {
+                    objects.push((offset, kind, object_type));
+                }
+            }
             log!(
                 "mouse data format: {}",
                 objects
@@ -179,43 +198,156 @@ impl MouseLayout {
 }
 
 /// The type (`GUID_XAxis`, `GUID_Button`, ...) and `dwType` of the object at `offset` of the device's data
-/// format. The Unicode and ANSI interfaces take differently sized structures; the device is one or the other.
+/// format. The Unicode and ANSI interfaces take differently sized structures; once one succeeds, `iface` pins it.
 ///
 /// # Safety
 /// As [`MouseLayout::probe`].
-unsafe fn object_at(device: *mut c_void, offset: u32) -> Option<(GUID, u32)> {
+unsafe fn object_at(device: *mut c_void, offset: u32, iface: &mut ProbeInterface) -> Option<(GUID, u32)> {
     // SAFETY: a live DirectInput device (the caller's contract); the infos are locals with their sizes set, as
     // the calls require (all zeros is valid for them).
     unsafe {
-        let unicode = IDirectInputDevice8W::from_raw_borrowed(&device)?;
-        let mut info: DIDEVICEOBJECTINSTANCEW = std::mem::zeroed();
-        info.dwSize = size_of::<DIDEVICEOBJECTINSTANCEW>() as u32;
-        if unicode.GetObjectInfo(&mut info, offset, DIPH_BYOFFSET).is_ok() {
-            return Some((info.guidType, info.dwType));
+        if *iface != ProbeInterface::Ansi {
+            let unicode = IDirectInputDevice8W::from_raw_borrowed(&device)?;
+            let mut info: DIDEVICEOBJECTINSTANCEW = std::mem::zeroed();
+            info.dwSize = size_of::<DIDEVICEOBJECTINSTANCEW>() as u32;
+            if unicode.GetObjectInfo(&mut info, offset, DIPH_BYOFFSET).is_ok() {
+                *iface = ProbeInterface::Unicode;
+                return Some((info.guidType, info.dwType));
+            }
+            if *iface == ProbeInterface::Unicode {
+                return None;
+            }
         }
         let ansi = IDirectInputDevice8A::from_raw_borrowed(&device)?;
         let mut info: DIDEVICEOBJECTINSTANCEA = std::mem::zeroed();
         info.dwSize = size_of::<DIDEVICEOBJECTINSTANCEA>() as u32;
         ansi.GetObjectInfo(&mut info, offset, DIPH_BYOFFSET).ok()?;
+        *iface = ProbeInterface::Ansi;
         Some((info.guidType, info.dwType))
     }
 }
 
+/// Packs [`DeviceKind`] into a single `u64` for lock-free inline caching (tag in bits 60..62, 6x 10-bit offsets
+/// in bits 0..60 with `0x3ff` = `None`).
+const PACK_NONE: u64 = 0x3ff;
+const PACK_TAG_OTHER: u64 = 1 << 60;
+const PACK_TAG_KEYBOARD: u64 = 2 << 60;
+const PACK_TAG_MOUSE: u64 = 3 << 60;
+
+fn pack_device_kind(kind: DeviceKind) -> u64 {
+    let enc = |opt: Option<u32>| opt.filter(|&v| v < 0x3ff).map_or(PACK_NONE, u64::from);
+    match kind {
+        DeviceKind::Other => PACK_TAG_OTHER,
+        DeviceKind::Keyboard => PACK_TAG_KEYBOARD,
+        DeviceKind::Mouse(l) => {
+            PACK_TAG_MOUSE
+                | enc(l.x)
+                | (enc(l.y) << 10)
+                | (enc(l.wheel) << 20)
+                | (enc(l.buttons[0]) << 30)
+                | (enc(l.buttons[1]) << 40)
+                | (enc(l.buttons[2]) << 50)
+        }
+    }
+}
+
+fn unpack_device_kind(packed: u64) -> DeviceKind {
+    let dec = |shift: u32| {
+        let v = (packed >> shift) & 0x3ff;
+        (v != PACK_NONE).then_some(v as u32)
+    };
+    match packed & (3 << 60) {
+        PACK_TAG_KEYBOARD => DeviceKind::Keyboard,
+        PACK_TAG_MOUSE => DeviceKind::Mouse(MouseLayout {
+            x: dec(0),
+            y: dec(10),
+            wheel: dec(20),
+            buttons: [dec(30), dec(40), dec(50)],
+        }),
+        _ => DeviceKind::Other,
+    }
+}
+
+const DEV_CACHE_SLOTS: usize = 8;
+static DEV_CACHE_ADDR: [AtomicUsize; DEV_CACHE_SLOTS] = [const { AtomicUsize::new(0) }; DEV_CACHE_SLOTS];
+static DEV_CACHE_KIND: [AtomicU64; DEV_CACHE_SLOTS] = [const { AtomicU64::new(0) }; DEV_CACHE_SLOTS];
 static DEVICE_KINDS: LazyLock<Mutex<HashMap<usize, DeviceKind>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-/// The mouse buttons each device's buffered input has told the game are down and not yet up (bits by their
-/// index in the device's [`MouseLayout`]): while the player uses the screen, their releases still reach it.
+
+/// Lock-free inline cache for `GAME_HELD` (typically 1 mouse device), with `HashMap` fallback for >4 mice.
+const MOUSE_CACHE_SLOTS: usize = 4;
+static GAME_HELD_ADDR: [AtomicUsize; MOUSE_CACHE_SLOTS] = [const { AtomicUsize::new(0) }; MOUSE_CACHE_SLOTS];
+static GAME_HELD_BITS: [AtomicU8; MOUSE_CACHE_SLOTS] = [const { AtomicU8::new(0) }; MOUSE_CACHE_SLOTS];
 static GAME_HELD: LazyLock<Mutex<HashMap<usize, u8>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// When each mouse was last read buffered for real (not peeked), by anyone: its movement and wheel are then
-/// taken from those reads alone, its immediate reads giving the screen only its buttons.
-static BUFFERED_READ: LazyLock<Mutex<HashMap<usize, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-/// How recently a buffered read leaves a mouse's immediate movement out (the game reads it every frame).
-const BUFFERED_RECENT: Duration = Duration::from_millis(500);
+
+/// When each mouse was last read buffered for real (not peeked), as a `GetTickCount64().max(1)` timestamp:
+/// its movement and wheel are then taken from those reads alone, its immediate reads giving only its buttons.
+static BUFFERED_ADDR: [AtomicUsize; MOUSE_CACHE_SLOTS] = [const { AtomicUsize::new(0) }; MOUSE_CACHE_SLOTS];
+static BUFFERED_MS: [AtomicU64; MOUSE_CACHE_SLOTS] = [const { AtomicU64::new(0) }; MOUSE_CACHE_SLOTS];
+static BUFFERED_READ: LazyLock<Mutex<HashMap<usize, u64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// How recently (ms) a buffered read leaves a mouse's immediate movement out (the game reads it every frame).
+const BUFFERED_RECENT_MS: u64 = 500;
 
 /// Whether a mouse's immediate read moves the screen's cursor: not while it's read buffered too (each way
 /// reports every movement).
-fn immediate_moves(last_buffered: Option<Instant>, now: Instant) -> bool {
-    last_buffered.is_none_or(|at| now.saturating_duration_since(at) >= BUFFERED_RECENT)
+fn immediate_moves(last_buffered_ms: Option<u64>, now_ms: u64) -> bool {
+    last_buffered_ms.is_none_or(|at| now_ms.saturating_sub(at) >= BUFFERED_RECENT_MS)
+}
+
+fn note_buffered_read(addr: usize, now_ms: u64) {
+    let ts = now_ms.max(1);
+    for i in 0..MOUSE_CACHE_SLOTS {
+        let cur = BUFFERED_ADDR[i].load(Ordering::Acquire);
+        if cur == addr {
+            BUFFERED_MS[i].store(ts, Ordering::Release);
+            return;
+        }
+        if cur == 0 && BUFFERED_ADDR[i].compare_exchange(0, addr, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            BUFFERED_MS[i].store(ts, Ordering::Release);
+            return;
+        }
+    }
+    BUFFERED_READ.lock().unwrap_or_else(|e| e.into_inner()).insert(addr, ts);
+}
+
+fn last_buffered_read(addr: usize) -> Option<u64> {
+    for i in 0..MOUSE_CACHE_SLOTS {
+        let cur = BUFFERED_ADDR[i].load(Ordering::Acquire);
+        if cur == addr {
+            let ts = BUFFERED_MS[i].load(Ordering::Acquire);
+            return (ts != 0).then_some(ts);
+        }
+        if cur == 0 {
+            return None;
+        }
+    }
+    BUFFERED_READ.lock().unwrap_or_else(|e| e.into_inner()).get(&addr).copied()
+}
+
+fn game_held_load(addr: usize) -> (Option<usize>, u8) {
+    for i in 0..MOUSE_CACHE_SLOTS {
+        let cur = GAME_HELD_ADDR[i].load(Ordering::Acquire);
+        if cur == addr {
+            return (Some(i), GAME_HELD_BITS[i].load(Ordering::Acquire));
+        }
+        if cur == 0 && GAME_HELD_ADDR[i].compare_exchange(0, addr, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            return (Some(i), GAME_HELD_BITS[i].load(Ordering::Acquire));
+        }
+    }
+    let val = *GAME_HELD.lock().unwrap_or_else(|e| e.into_inner()).entry(addr).or_default();
+    (None, val)
+}
+
+fn game_held_store(slot: Option<usize>, addr: usize, bits: u8) {
+    if let Some(i) = slot {
+        if GAME_HELD_BITS[i].load(Ordering::Relaxed) != bits {
+            GAME_HELD_BITS[i].store(bits, Ordering::Release);
+        }
+    } else {
+        GAME_HELD.lock().unwrap_or_else(|e| e.into_inner()).insert(addr, bits);
+    }
 }
 
 /// # Safety
@@ -349,45 +481,71 @@ unsafe fn on_device_state(device: *mut c_void, size: u32, state: *mut u8) {
     // (each axis and button checked against `size`).
     unsafe {
         let kind = device_kind(device);
-        if kind == DeviceKind::Keyboard && size == KEYBOARD_STATE_SIZE {
-            let typing = typing::typing();
-            for code in 0..KEYBOARD_STATE_SIZE {
-                let key = state.add(code as usize);
-                // While the player types into WestPlay, the keyboard's keys are its (but the game's own); a key
-                // bound to WestPlay is from its press to its release.
-                let typed = typing && !typing::stays_the_games_scancode(code);
-                if typed || dik_taken(code, *key & 0x80 != 0) || game_action::hides_dik(code) {
-                    *key = 0;
+        match kind {
+            DeviceKind::Keyboard => {
+                if size == KEYBOARD_STATE_SIZE {
+                    let hidden_dik = game_action::hidden_dik();
+                    if typing::typing() {
+                        for code in 0..KEYBOARD_STATE_SIZE {
+                            let key = state.add(code as usize);
+                            let typed = !typing::stays_the_games_scancode(code);
+                            if typed || dik_taken(code, *key & 0x80 != 0) || (hidden_dik != 0 && code == hidden_dik) {
+                                *key = 0;
+                            }
+                        }
+                    } else {
+                        // Fast 64-bit chunk scan: skips all 8-key groups with no pressed keys and no taken bits.
+                        for chunk in 0..32usize {
+                            let keys_word = (state.add(chunk * 8) as *const u64).read_unaligned();
+                            let taken_word = DIK_TAKEN[chunk / 8].load(Ordering::Relaxed);
+                            let taken_byte = (taken_word >> ((chunk % 8) * 8)) as u8;
+                            if (keys_word & 0x8080_8080_8080_8080) == 0 && taken_byte == 0 {
+                                continue;
+                            }
+                            let base = chunk * 8;
+                            for bit in 0..8usize {
+                                let code = (base + bit) as u32;
+                                let key = state.add(base + bit);
+                                if dik_taken(code, *key & 0x80 != 0) {
+                                    *key = 0;
+                                }
+                            }
+                        }
+                        if hidden_dik != 0 && hidden_dik < KEYBOARD_STATE_SIZE {
+                            *state.add(hidden_dik as usize) = 0;
+                        }
+                    }
+                    game_action::apply_dinput_state(std::slice::from_raw_parts_mut(state, size as usize));
                 }
             }
-            game_action::apply_dinput_state(std::slice::from_raw_parts_mut(state, size as usize));
-        }
-        if !interaction_active() {
-            return;
-        }
-        if let DeviceKind::Mouse(layout) = kind {
-            let axis = |offset: Option<u32>| match offset {
-                Some(offset) if offset + 4 <= size => (state.add(offset as usize) as *const i32).read_unaligned(),
-                _ => 0,
-            };
-            let (x, y) = (axis(layout.x), axis(layout.y));
-            let buffered = BUFFERED_READ.lock().unwrap_or_else(|e| e.into_inner()).get(&(device as usize)).copied();
-            let moves = immediate_moves(buffered, Instant::now());
-            SOURCES.state(x, y, moves);
-            if moves {
-                take_mouse(x, y, axis(layout.wheel));
-            }
-            let mut buttons = 0;
-            for (index, offset) in layout.buttons.iter().enumerate() {
-                if let Some(offset) = *offset
-                    && offset < size
-                    && *state.add(offset as usize) & 0x80 != 0
-                {
-                    buttons |= 1 << index;
+            DeviceKind::Other => {}
+            DeviceKind::Mouse(layout) => {
+                if !interaction_active() {
+                    return;
                 }
+                let axis = |offset: Option<u32>| match offset {
+                    Some(offset) if offset + 4 <= size => (state.add(offset as usize) as *const i32).read_unaligned(),
+                    _ => 0,
+                };
+                let (x, y) = (axis(layout.x), axis(layout.y));
+                let buffered = last_buffered_read(device as usize);
+                let moves = immediate_moves(buffered, bridge::tick_count_ms());
+                SOURCES.state(x, y, moves);
+                if moves {
+                    take_mouse(x, y, axis(layout.wheel));
+                }
+                let mut buttons = 0;
+                for (index, offset) in layout.buttons.iter().enumerate() {
+                    if let Some(offset) = *offset
+                        && offset < size
+                        && *state.add(offset as usize) & 0x80 != 0
+                    {
+                        buttons |= 1 << index;
+                    }
+                }
+                set_buttons(buttons);
+                std::ptr::write_bytes(state, 0, size as usize);
             }
-            set_buttons(buttons);
-            std::ptr::write_bytes(state, 0, size as usize);
         }
     }
 }
@@ -411,29 +569,26 @@ unsafe fn on_device_data(
     // (their size checked to hold an event's head); only those are read, and fewer kept.
     unsafe {
         let kind = device_kind(device);
-        if kind == DeviceKind::Other {
-            return;
-        }
-        if matches!(kind, DeviceKind::Mouse(_)) && flags & DIGDD_PEEK == 0 {
-            BUFFERED_READ.lock().unwrap_or_else(|e| e.into_inner()).insert(device as usize, Instant::now());
-        }
-        let interacting = interaction_active();
-        // No events to look at (the game counting or flushing them), or too short to read: none, while
-        // interacting.
-        if data.is_null() || (object_size as usize) < EVENT_HEAD {
-            if interacting {
-                *count = 0;
-            }
-            return;
-        }
-        let events = std::slice::from_raw_parts_mut(data as *mut u8, *count as usize * object_size as usize);
-        // A peek leaves the events in the buffer: they're taken when the game reads them for real.
         let peek = flags & DIGDD_PEEK != 0;
-        let mut kept = match kind {
+        match kind {
+            DeviceKind::Other => {}
             DeviceKind::Mouse(layout) => {
-                let mut held = GAME_HELD.lock().unwrap_or_else(|e| e.into_inner());
-                let held = held.entry(device as usize).or_default();
-                let mut now_held = *held;
+                if !peek {
+                    note_buffered_read(device as usize, bridge::tick_count_ms());
+                }
+                let interacting = interaction_active();
+                if data.is_null() || (object_size as usize) < EVENT_HEAD {
+                    if interacting {
+                        *count = 0;
+                    }
+                    return;
+                }
+                let event_count = *count as usize;
+                if event_count == 0 {
+                    return;
+                }
+                let events = std::slice::from_raw_parts_mut(data as *mut u8, event_count * object_size as usize);
+                let (slot, mut now_held) = game_held_load(device as usize);
                 if interacting && !peek {
                     SOURCES.buffered_read();
                 }
@@ -448,46 +603,53 @@ unsafe fn on_device_data(
                     game_gets(object, value & 0x80 != 0, interacting, &mut now_held)
                 });
                 if !peek {
-                    *held = now_held;
+                    game_held_store(slot, device as usize, now_held);
                 }
-                kept
+                *count = kept as u32;
             }
             DeviceKind::Keyboard => {
-                let typing = typing::typing();
-                retain_events(events, object_size as usize, |offset, value| {
-                    let typed = typing && !typing::stays_the_games_scancode(offset);
-                    // A peek is looked at again when it's read: it doesn't press or release anything yet.
-                    let taken = offset < KEYBOARD_STATE_SIZE
-                        && if peek {
-                            DIK_TAKEN[offset as usize].load(Ordering::Acquire)
-                                || (value & 0x80 != 0 && keybinds::taken(vk_of_dik(offset)))
-                        } else {
-                            dik_taken(offset, value & 0x80 != 0)
-                        };
-                    !typed && !taken && !game_action::hides_dik(offset)
-                })
-            }
-            DeviceKind::Other => return,
-        };
-        if kind == DeviceKind::Keyboard
-            && !peek
-            && capacity != u32::MAX
-            && (object_size as usize) >= size_of::<DIDEVICEOBJECTDATA>()
-            && kept < capacity as usize
-        {
-            let room = (capacity as usize) - kept;
-            let injected = game_action::drain_dinput_events(room);
-            for (dik, down, seq) in injected {
-                let dst = (data as *mut u8).add(kept * object_size as usize);
-                std::ptr::write_bytes(dst, 0, object_size as usize);
-                let ev = &mut *(dst as *mut DIDEVICEOBJECTDATA);
-                ev.dwOfs = u32::from(dik);
-                ev.dwData = if down { 0x80 } else { 0 };
-                ev.dwSequence = seq;
-                kept += 1;
+                if data.is_null() || (object_size as usize) < EVENT_HEAD {
+                    return;
+                }
+                let event_count = *count as usize;
+                let mut kept = if event_count == 0 {
+                    0
+                } else {
+                    let events = std::slice::from_raw_parts_mut(data as *mut u8, event_count * object_size as usize);
+                    let typing = typing::typing();
+                    let hidden_dik = game_action::hidden_dik();
+                    retain_events(events, object_size as usize, |offset, value| {
+                        let typed = typing && !typing::stays_the_games_scancode(offset);
+                        // A peek is looked at again when it's read: it doesn't press or release anything yet.
+                        let taken = offset < KEYBOARD_STATE_SIZE
+                            && if peek {
+                                dik_taken_get(offset) || (value & 0x80 != 0 && keybinds::taken(vk_of_dik(offset)))
+                            } else {
+                                dik_taken(offset, value & 0x80 != 0)
+                            };
+                        !typed && !taken && !(hidden_dik != 0 && offset == hidden_dik)
+                    })
+                };
+                if !peek
+                    && capacity != u32::MAX
+                    && (object_size as usize) >= size_of::<DIDEVICEOBJECTDATA>()
+                    && kept < capacity as usize
+                {
+                    let room = (capacity as usize) - kept;
+                    let injected = game_action::drain_dinput_events(room);
+                    for (dik, down, seq) in injected {
+                        let dst = (data as *mut u8).add(kept * object_size as usize);
+                        std::ptr::write_bytes(dst, 0, object_size as usize);
+                        let ev = &mut *(dst as *mut DIDEVICEOBJECTDATA);
+                        ev.dwOfs = u32::from(dik);
+                        ev.dwData = if down { 0x80 } else { 0 };
+                        ev.dwSequence = seq;
+                        kept += 1;
+                    }
+                }
+                *count = kept as u32;
             }
         }
-        *count = kept as u32;
     }
 }
 
@@ -495,23 +657,47 @@ unsafe fn on_device_data(
 /// not: a press of a key bound to WestPlay while its binding counts is WestPlay's until the key is up again, its
 /// release included (as the `keyboard` module keeps a message's whole press from the game).
 fn dik_taken(code: u32, down: bool) -> bool {
-    let Some(ours) = DIK_TAKEN.get(code as usize) else { return false };
+    if code >= KEYBOARD_STATE_SIZE {
+        return false;
+    }
+    let word = &DIK_TAKEN[(code >> 6) as usize];
+    let bit = 1u64 << (code & 63);
     if !down {
-        return ours.swap(false, Ordering::AcqRel);
+        if (word.load(Ordering::Relaxed) & bit) == 0 {
+            return false;
+        }
+        return (word.fetch_and(!bit, Ordering::AcqRel) & bit) != 0;
     }
-    if !ours.load(Ordering::Acquire) && keybinds::taken(vk_of_dik(code)) {
-        ours.store(true, Ordering::Release);
+    if (word.load(Ordering::Acquire) & bit) == 0 {
+        if keybinds::taken(vk_of_dik(code)) {
+            word.fetch_or(bit, Ordering::AcqRel);
+            return true;
+        }
+        return false;
     }
-    ours.load(Ordering::Acquire)
+    true
 }
 
 /// The virtual-key code of the DirectInput keyboard's key `code`: its scan code (`DIK_` codes are scan codes,
-/// 0x80 set for an extended key), as the keyboard layout maps it, as a key message's `wParam` has it (Shift, Ctrl
-/// and Alt by their side).
+/// 0x80 set for an extended key), cached per active thread keyboard layout (`GetKeyboardLayout(0)`).
 fn vk_of_dik(code: u32) -> u32 {
-    let scancode = (code & 0x7f) | if code & 0x80 != 0 { 0xe000 } else { 0 };
-    // SAFETY: a plain lookup, no pointers.
-    unsafe { MapVirtualKeyW(scancode, MAPVK_VSC_TO_VK_EX) }
+    if code >= KEYBOARD_STATE_SIZE {
+        return 0;
+    }
+    // SAFETY: `GetKeyboardLayout(0)` queries the calling thread's active keyboard layout handle.
+    let hkl = unsafe { GetKeyboardLayout(0) }.0 as isize;
+    DIK_VK_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.0 != Some(hkl) {
+            for dik in 0..KEYBOARD_STATE_SIZE {
+                let scancode = (dik & 0x7f) | if dik & 0x80 != 0 { 0xe000 } else { 0 };
+                // SAFETY: a plain lookup, no pointers.
+                cache.1[dik as usize] = unsafe { MapVirtualKeyW(scancode, MAPVK_VSC_TO_VK_EX) } as u16;
+            }
+            cache.0 = Some(hkl);
+        }
+        u32::from(cache.1[code as usize])
+    })
 }
 
 /// The bytes of a buffered event read: its object's offset and its value, the fields every version of the
@@ -649,7 +835,7 @@ pub fn interaction_active() -> bool {
     // Never while the game is paused: its menu and its map are used with the mouse (owner 2026-10-21: toggled
     // on, the menu couldn't be used).
     let active = bridge::screen_on() && !crate::telemetry::paused() && interaction_key_held();
-    if ACTIVE.swap(active, Ordering::AcqRel) != active {
+    if ACTIVE.load(Ordering::Relaxed) != active && ACTIVE.swap(active, Ordering::AcqRel) != active {
         log!("screen interaction {}", if active { "on" } else { "off" });
         if !active {
             SOURCES.log_and_reset();
@@ -676,8 +862,7 @@ fn interaction_key_down() -> bool {
         Some(key) if key != 0 => key,
         _ => DEFAULT_INTERACTION_KEY,
     };
-    // SAFETY: a plain query, no pointers.
-    unsafe { GetAsyncKeyState(key as i32) as u16 & 0x8000 != 0 }
+    keyboard::raw_async_key_state(key as i32) as u16 & 0x8000 != 0
 }
 
 /// Whether the interaction key is pressed once to use the screen and again to stop, rather than held.
@@ -710,7 +895,7 @@ pub fn on_frame() {
         None
     };
     if let Some(why) = off {
-        if TOGGLED.swap(false, Ordering::AcqRel) {
+        if TOGGLED.load(Ordering::Relaxed) && TOGGLED.swap(false, Ordering::AcqRel) {
             log!("screen use toggled off: {why}");
         }
         return;
@@ -725,15 +910,25 @@ pub fn on_frame() {
 /// swap skipped while it's up), the first release was never seen, and no press counted after the first
 /// (owner 2026-10-21: toggled on, the key couldn't toggle off).
 pub fn newly_down(was_down: &AtomicBool, down: bool) -> bool {
-    let before = was_down.swap(down, Ordering::AcqRel);
-    down && !before
+    let before = was_down.load(Ordering::Relaxed);
+    if before == down {
+        return false;
+    }
+    let prev = was_down.swap(down, Ordering::AcqRel);
+    down && !prev
 }
 
 fn take_mouse(dx: i32, dy: i32, wheel: i32) {
     if let Some(pointer) = pointer_block() {
-        pointer.dx.fetch_add(dx, Ordering::AcqRel);
-        pointer.dy.fetch_add(dy, Ordering::AcqRel);
-        pointer.wheel.fetch_add(wheel, Ordering::AcqRel);
+        if dx != 0 {
+            pointer.dx.fetch_add(dx, Ordering::AcqRel);
+        }
+        if dy != 0 {
+            pointer.dy.fetch_add(dy, Ordering::AcqRel);
+        }
+        if wheel != 0 {
+            pointer.wheel.fetch_add(wheel, Ordering::AcqRel);
+        }
     }
 }
 
@@ -749,15 +944,25 @@ fn pointer_block() -> Option<&'static PointerBlock> {
     bridge::get().map(|bridge| &bridge.plugin.pointer)
 }
 
-/// What kind of device this is, from its capabilities (looked up once per device).
+/// What kind of device this is, from its capabilities (looked up once per device and cached lock-free).
 ///
 /// # Safety
 /// `device` is a live DirectInput device (the game's, as its own call passed it).
 unsafe fn device_kind(device: *mut c_void) -> DeviceKind {
+    let addr = device as usize;
+    for i in 0..DEV_CACHE_SLOTS {
+        let cached = DEV_CACHE_ADDR[i].load(Ordering::Acquire);
+        if cached == addr {
+            return unpack_device_kind(DEV_CACHE_KIND[i].load(Ordering::Acquire));
+        }
+        if cached == 0 {
+            break;
+        }
+    }
     // SAFETY: a live DirectInput device (the caller's contract); `caps` is a local with its size set.
     unsafe {
         let mut kinds = DEVICE_KINDS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(kind) = kinds.get(&(device as usize)) {
+        if let Some(kind) = kinds.get(&addr) {
             return *kind;
         }
         // GetCapabilities has the same slot and signature on the ANSI and Unicode interfaces.
@@ -776,7 +981,15 @@ unsafe fn device_kind(device: *mut c_void) -> DeviceKind {
             caps.dwAxes,
             caps.dwButtons
         );
-        kinds.insert(device as usize, kind);
+        kinds.insert(addr, kind);
+        // Publish into the first free inline cache slot (kind first, then addr with Release).
+        for i in 0..DEV_CACHE_SLOTS {
+            if DEV_CACHE_ADDR[i].load(Ordering::Relaxed) == 0 {
+                DEV_CACHE_KIND[i].store(pack_device_kind(kind), Ordering::Release);
+                DEV_CACHE_ADDR[i].store(addr, Ordering::Release);
+                break;
+            }
+        }
         kind
     }
 }
@@ -800,7 +1013,7 @@ mod tests {
     fn a_directinput_press_of_westplays_is_kept_to_its_release() {
         assert!(!dik_taken(0x03, true), "not bound, not WestPlay's");
         assert!(!dik_taken(0x03, false));
-        DIK_TAKEN[0x04].store(true, Ordering::Release);
+        DIK_TAKEN[0].fetch_or(1u64 << 0x04, Ordering::AcqRel);
         assert!(dik_taken(0x04, true), "held");
         assert!(dik_taken(0x04, false), "its release kept too");
         assert!(!dik_taken(0x04, false) && !dik_taken(0x04, true), "the game's again");
@@ -817,13 +1030,13 @@ mod tests {
 
     #[test]
     fn a_mouse_read_buffered_too_moves_the_cursor_from_there_alone() {
-        let now = Instant::now();
+        let now = 10_000u64;
         // Never read buffered (a game reading it immediately only): its immediate reads move the cursor.
         assert!(immediate_moves(None, now));
         // Read buffered a frame ago (ETS2, while TruckersMP reads it immediately): left out.
-        assert!(!immediate_moves(Some(now - Duration::from_millis(16)), now));
+        assert!(!immediate_moves(Some(now - 16), now));
         // Not read buffered for a while (the game stopped reading it so): taken again.
-        assert!(immediate_moves(Some(now - BUFFERED_RECENT), now));
+        assert!(immediate_moves(Some(now - BUFFERED_RECENT_MS), now));
     }
 
     #[test]
@@ -910,5 +1123,13 @@ mod tests {
         assert_eq!(layout.object(1), Some(MouseObject::Button(1)));
         assert_eq!(layout.object(2), None);
         assert_eq!(MouseLayout::default().object(0), None);
+    }
+
+    #[test]
+    fn packs_and_unpacks_device_kinds_losslessly() {
+        let layout = MouseLayout { x: Some(0), y: Some(4), wheel: Some(8), buttons: [Some(48), Some(49), None] };
+        for kind in [DeviceKind::Other, DeviceKind::Keyboard, DeviceKind::Mouse(layout)] {
+            assert_eq!(unpack_device_kind(pack_device_kind(kind)), kind);
+        }
     }
 }

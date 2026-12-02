@@ -14,6 +14,7 @@
 //!
 //! [`set_light`]: Cursor::set_light
 
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -26,6 +27,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_MULTI_THREADED, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
     D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Bitmap1, ID2D1DeviceContext,
     ID2D1Factory1, ID2D1Geometry, ID2D1GeometrySink, ID2D1GradientStopCollection, ID2D1PathGeometry,
+    ID2D1RadialGradientBrush, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -313,8 +315,16 @@ fn shadow_at(outside: f32, sigma: f32) -> f32 {
 pub struct Painter {
     factory: ID2D1Factory1,
     context: ID2D1DeviceContext,
-    /// The shared frame as Direct2D draws on it (the context's target, held with it).
-    _target: ID2D1Bitmap1,
+    /// The shared frame as Direct2D draws on it (the context's target, held with it and shared with `Dimmer`).
+    target: ID2D1Bitmap1,
+    /// Reusable solid brush updated via `SetColor` for both dot fill and ring stroke.
+    solid_brush: ID2D1SolidColorBrush,
+    /// Precomputed unit-scale outer shadow cutout (`[-4, 4]^2 \ unit_circle`), positioned via `maskTransform`.
+    unit_outside_mask: ID2D1Geometry,
+    /// Cached radial gradient brush keyed by quantized shadow alpha (`(alpha * 1000).round() as u32`).
+    shadow_brush: RefCell<Option<(u32, ID2D1RadialGradientBrush)>>,
+    /// Cached clipped area rounded-rectangle geometry (rebuilt only when `Area` changes).
+    area_geometry: RefCell<Option<(Area, ID2D1Geometry)>>,
 }
 
 impl Painter {
@@ -338,13 +348,64 @@ impl Painter {
             };
             let target = context.CreateBitmapFromDxgiSurface(&texture.cast::<IDXGISurface>()?, Some(&properties))?;
             context.SetTarget(&target);
-            Ok(Self { factory, context, _target: target })
+            let solid_brush = context.CreateSolidColorBrush(&straight(white(1.0)), None)?;
+            // Build the unit-radius cutout mask once: outer square [-4, 4] exceeds shadow reach (~2.27r),
+            // with the unit circle excluded. Scaled and translated via `maskTransform` each frame (zero CPU tessellation).
+            let outer =
+                factory.CreateRectangleGeometry(&D2D_RECT_F { left: -4.0, top: -4.0, right: 4.0, bottom: 4.0 })?;
+            let unit_dot = factory.CreateEllipseGeometry(&D2D1_ELLIPSE {
+                point: Vector2::default(),
+                radiusX: 1.0,
+                radiusY: 1.0,
+            })?;
+            let path: ID2D1PathGeometry = factory.CreatePathGeometry()?.cast()?;
+            let sink: ID2D1GeometrySink = path.Open()?;
+            outer.CombineWithGeometry(&unit_dot, D2D1_COMBINE_MODE_EXCLUDE, None, 0.005, &sink)?;
+            sink.Close()?;
+            let unit_outside_mask: ID2D1Geometry = path.cast()?;
+            Ok(Self {
+                factory,
+                context,
+                target,
+                solid_brush,
+                unit_outside_mask,
+                shadow_brush: RefCell::new(None),
+                area_geometry: RefCell::new(None),
+            })
         }
+    }
+
+    pub fn context(&self) -> &ID2D1DeviceContext {
+        &self.context
+    }
+
+    pub fn target(&self) -> &ID2D1Bitmap1 {
+        &self.target
+    }
+
+    /// Starts a shared Direct2D draw batch (paired with [`Self::end_draw`]).
+    pub fn begin_draw(&self) {
+        // SAFETY: `self.context` is alive with its target set.
+        unsafe { self.context.BeginDraw() };
+    }
+
+    /// Finishes a shared Direct2D draw batch started by [`Self::begin_draw`].
+    pub fn end_draw(&self) -> Result<()> {
+        // SAFETY: `self.context` is alive and has an open `BeginDraw` batch.
+        unsafe { self.context.EndDraw(None, None) }
     }
 
     /// Draws `look` over what the frame holds, the page placed and squeezed as `placement` says, its colours' light
     /// scaled by `light` as the frame's is (`brightness.rs`).
     pub fn draw(&self, look: &Look, placement: Placement, light: f32) -> Result<()> {
+        self.begin_draw();
+        let drawn = self.draw_in_batch(look, placement, light);
+        let ended = self.end_draw();
+        drawn.and(ended)
+    }
+
+    /// Draws `look` inside an already-open `BeginDraw`/`EndDraw` batch on the shared context.
+    pub fn draw_in_batch(&self, look: &Look, placement: Placement, light: f32) -> Result<()> {
         let Placement { left, top, squeeze } = placement;
         let (fill, ring, shadow) = colours(look);
         let (fill, ring) = (lit(fill, light), lit(ring, light));
@@ -353,38 +414,93 @@ impl Painter {
         let sigma = SHADOW_BLUR / 2.0 * look.scale;
         let centre = Vector2 { X: look.x, Y: look.y };
         let dot = D2D1_ELLIPSE { point: centre, radiusX: radius, radiusY: radius };
-        // SAFETY: plain Direct2D calls on the live context and its target; brushes, geometries and layer
-        // parameters are locals that live through the drawing.
+        let reach = radius + down + 3.0 * sigma + 2.0;
+        let bounds =
+            D2D_RECT_F { left: look.x - reach, top: look.y - reach, right: look.x + reach, bottom: look.y + reach };
+        // Skip the outer clipping/opacity layer when fully opaque and either unclipped or strictly inside the area interior.
+        let needs_outer_layer = look.opacity < 0.999
+            || look.area.is_some_and(|area| {
+                let r = area.radius.max(0.0);
+                bounds.left < area.left + r
+                    || bounds.right > area.right - r
+                    || bounds.top < area.top + r
+                    || bounds.bottom > area.bottom - r
+            });
+        // SAFETY: plain Direct2D calls on the live context and its target inside an active `BeginDraw` batch.
         unsafe {
             let context = &self.context;
-            context.BeginDraw();
             // Page pixels: placed on the frame and squeezed down it.
             context.SetTransform(&Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: squeeze, M31: left, M32: top });
-            // The whole cursor seen as one, fading, and only within its area (under the black corners).
-            let within = match look.area {
-                Some(area) => Some(self.within(&area)?),
-                None => None,
+            let mut whole = if needs_outer_layer {
+                let within = match look.area {
+                    Some(area) => Some(self.within_cached(&area)?),
+                    None => None,
+                };
+                let params = layer(bounds, look.opacity, within, Matrix3x2::identity());
+                context.PushLayer(&params, None);
+                Some(params)
+            } else {
+                None
             };
-            let mut whole = layer(look.opacity, within);
-            context.PushLayer(&whole, None);
 
-            // Its shadow, outside it only (CSS clips an outer shadow at its element): the dot's own shape
-            // taken out of an area around it.
-            let reach = radius + down + 3.0 * sigma;
-            let around =
-                D2D_RECT_F { left: look.x - reach, top: look.y - reach, right: look.x + reach, bottom: look.y + reach };
-            let outside = self.outside(&around, &dot)?;
-            let mut clipped = layer(1.0, Some(outside));
+            // Its shadow, outside it only: reuse precomputed unit cutout mask scaled/translated to the dot.
+            let mask_transform = Matrix3x2 { M11: radius, M12: 0.0, M21: 0.0, M22: radius, M31: look.x, M32: look.y };
+            let mut clipped = layer(bounds, 1.0, Some(self.unit_outside_mask.clone()), mask_transform);
             context.PushLayer(&clipped, None);
             let edge = radius + 3.0 * sigma;
-            let stops: Vec<D2D1_GRADIENT_STOP> = (0..=12)
-                .map(|step| {
-                    let at = edge * step as f32 / 12.0;
-                    let alpha = shadow.a * shadow_at(at - radius, sigma);
-                    D2D1_GRADIENT_STOP { position: at / edge, color: straight(black(alpha)) }
-                })
-                .collect();
-            let stops = context.CreateGradientStopCollection(
+            let shadow_center = Vector2 { X: look.x, Y: look.y + down };
+            let radial_brush = self.shadow_brush_for(shadow.a, shadow_center, edge)?;
+            let spread = D2D1_ELLIPSE { point: shadow_center, radiusX: edge, radiusY: edge };
+            context.FillEllipse(&spread, &radial_brush);
+            context.PopLayer();
+            // The layer's mask is ours to let go of (the parameters hold it without dropping it).
+            drop(std::mem::ManuallyDrop::take(&mut clipped.geometricMask));
+
+            // The dot, and its ring just inside its edge (reusing the cached solid brush via `SetColor`).
+            self.solid_brush.SetColor(&straight(fill));
+            context.FillEllipse(&dot, &self.solid_brush);
+            let width = RING * look.scale;
+            let rim = D2D1_ELLIPSE { point: centre, radiusX: radius - width / 2.0, radiusY: radius - width / 2.0 };
+            self.solid_brush.SetColor(&straight(ring));
+            context.DrawEllipse(&rim, &self.solid_brush, width, None);
+
+            if let Some(mut params) = whole.take() {
+                context.PopLayer();
+                drop(std::mem::ManuallyDrop::take(&mut params.geometricMask));
+            }
+            context.SetTransform(&Matrix3x2::identity());
+            Ok(())
+        }
+    }
+
+    /// Returns a cached radial gradient brush for `shadow_alpha`, updated in-place to `(center, edge)`.
+    fn shadow_brush_for(&self, shadow_alpha: f32, center: Vector2, edge: f32) -> Result<ID2D1RadialGradientBrush> {
+        let key = (shadow_alpha * 1000.0).round() as u32;
+        let mut cache = self.shadow_brush.borrow_mut();
+        if let Some((cached_key, brush)) = cache.as_ref()
+            && *cached_key == key
+        {
+            // SAFETY: `brush` is alive on `self.context`; plain scalar updates.
+            unsafe {
+                brush.SetCenter(center);
+                brush.SetRadiusX(edge);
+                brush.SetRadiusY(edge);
+            }
+            return Ok(brush.clone());
+        }
+        // Notice `(at - radius) / sigma` is independent of `look.scale` (scale cancels out), so the normalized
+        // stop profile depends only on `shadow_alpha`.
+        let unit_sigma = SHADOW_BLUR / 2.0;
+        let unit_edge = RADIUS + 3.0 * unit_sigma;
+        let mut stops = [D2D1_GRADIENT_STOP::default(); 13];
+        for (step, stop) in stops.iter_mut().enumerate() {
+            let at = unit_edge * step as f32 / 12.0;
+            let alpha = shadow_alpha * shadow_at(at - RADIUS, unit_sigma);
+            *stop = D2D1_GRADIENT_STOP { position: at / unit_edge, color: straight(black(alpha)) };
+        }
+        // SAFETY: `self.context` is alive; `stops` and `gradient` are locals.
+        let brush = unsafe {
+            let collection = self.context.CreateGradientStopCollection(
                 &stops,
                 D2D1_COLOR_SPACE_SRGB,
                 D2D1_COLOR_SPACE_SRGB,
@@ -393,64 +509,50 @@ impl Painter {
                 D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
             )?;
             let gradient = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                center: Vector2 { X: look.x, Y: look.y + down },
+                center,
                 gradientOriginOffset: Vector2::default(),
                 radiusX: edge,
                 radiusY: edge,
             };
-            let brush =
-                context.CreateRadialGradientBrush(&gradient, None, &stops.cast::<ID2D1GradientStopCollection>()?)?;
-            let spread = D2D1_ELLIPSE { point: gradient.center, radiusX: edge, radiusY: edge };
-            context.FillEllipse(&spread, &brush);
-            context.PopLayer();
-            // The layer's mask is ours to let go of (the parameters hold it without dropping it).
-            drop(std::mem::ManuallyDrop::take(&mut clipped.geometricMask));
-
-            // The dot, and its ring just inside its edge.
-            let brush = context.CreateSolidColorBrush(&straight(fill), None)?;
-            context.FillEllipse(&dot, &brush);
-            let width = RING * look.scale;
-            let rim = D2D1_ELLIPSE { point: centre, radiusX: radius - width / 2.0, radiusY: radius - width / 2.0 };
-            let brush = context.CreateSolidColorBrush(&straight(ring), None)?;
-            context.DrawEllipse(&rim, &brush, width, None);
-
-            context.PopLayer();
-            drop(std::mem::ManuallyDrop::take(&mut whole.geometricMask));
-            context.SetTransform(&Matrix3x2::identity());
-            context.EndDraw(None, None)
-        }
+            self.context.CreateRadialGradientBrush(
+                &gradient,
+                None,
+                &collection.cast::<ID2D1GradientStopCollection>()?,
+            )?
+        };
+        *cache = Some((key, brush.clone()));
+        Ok(brush)
     }
 
-    /// `area` as a shape: its rectangle, its corners round.
-    fn within(&self, area: &Area) -> Result<ID2D1Geometry> {
+    /// `area` as a cached shape: its rectangle, its corners round.
+    fn within_cached(&self, area: &Area) -> Result<ID2D1Geometry> {
+        let mut cache = self.area_geometry.borrow_mut();
+        if let Some((cached_area, geom)) = cache.as_ref()
+            && cached_area == area
+        {
+            return Ok(geom.clone());
+        }
         let rect = D2D_RECT_F { left: area.left, top: area.top, right: area.right, bottom: area.bottom };
         let rounded = D2D1_ROUNDED_RECT { rect, radiusX: area.radius.max(0.0), radiusY: area.radius.max(0.0) };
         // SAFETY: a plain Direct2D geometry call on a local description.
-        unsafe { self.factory.CreateRoundedRectangleGeometry(&rounded)?.cast() }
-    }
-
-    /// `area` with the `dot` taken out of it.
-    fn outside(&self, area: &D2D_RECT_F, dot: &D2D1_ELLIPSE) -> Result<ID2D1Geometry> {
-        // SAFETY: plain Direct2D geometry calls; the sink is closed before the geometry is used.
-        unsafe {
-            let area = self.factory.CreateRectangleGeometry(area)?;
-            let dot = self.factory.CreateEllipseGeometry(dot)?;
-            let path: ID2D1PathGeometry = self.factory.CreatePathGeometry()?.cast()?;
-            let sink: ID2D1GeometrySink = path.Open()?;
-            area.CombineWithGeometry(&dot, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sink)?;
-            sink.Close()?;
-            path.cast()
-        }
+        let geom: ID2D1Geometry = unsafe { self.factory.CreateRoundedRectangleGeometry(&rounded)?.cast()? };
+        *cache = Some((*area, geom.clone()));
+        Ok(geom)
     }
 }
 
-/// A layer seen `opacity` times, clipped to `mask` if given.
-fn layer(opacity: f32, mask: Option<ID2D1Geometry>) -> D2D1_LAYER_PARAMETERS1 {
+/// A layer bounded to `content_bounds`, seen `opacity` times, clipped to `mask` transformed by `mask_transform`.
+fn layer(
+    content_bounds: D2D_RECT_F,
+    opacity: f32,
+    mask: Option<ID2D1Geometry>,
+    mask_transform: Matrix3x2,
+) -> D2D1_LAYER_PARAMETERS1 {
     D2D1_LAYER_PARAMETERS1 {
-        contentBounds: D2D_RECT_F { left: f32::MIN, top: f32::MIN, right: f32::MAX, bottom: f32::MAX },
+        contentBounds: content_bounds,
         geometricMask: std::mem::ManuallyDrop::new(mask),
         maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-        maskTransform: Matrix3x2::identity(),
+        maskTransform: mask_transform,
         opacity,
         opacityBrush: std::mem::ManuallyDrop::new(None),
         layerOptions: D2D1_LAYER_OPTIONS1_NONE,

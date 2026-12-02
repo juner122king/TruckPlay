@@ -27,6 +27,8 @@ use lofty::tag::Accessor;
 use westplay_setup::game::Kind;
 use westplay_setup::places;
 
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
+
 use crate::speakers::{self, Equalizer, Head, Speaker};
 use crate::webview::{self, OffscreenWebView, PageSize, Stage};
 
@@ -39,8 +41,10 @@ const AUDIO_KINDS: [&str; 8] = ["mp3", "ogg", "oga", "opus", "flac", "wav", "m4a
 /// Video formats Player plays from the `videos` folder (browser-supported containers).
 const VIDEO_KINDS: [&str; 5] = ["mp4", "m4v", "webm", "mov", "mkv"];
 
-/// How often the folders are looked at for files added, removed or changed.
+/// How often the folders are looked at for files added, removed or changed when active.
 const LOOK_EVERY: Duration = Duration::from_secs(3);
+/// Maximum polling interval when folder contents stay unchanged.
+const LOOK_IDLE_MAX: Duration = Duration::from_secs(15);
 
 /// Streaming buffer size per HTTP response write (64 KiB).
 const STREAM_CHUNK: usize = 64 * 1024;
@@ -166,44 +170,67 @@ fn look(folder: &Path, kind: MediaKind) -> Files {
             plays(&name, kind).then(|| (name, meta.len(), meta.modified().ok()))
         })
         .collect();
-    files.sort_by(|a, b| natural(&a.0, &b.0));
+    files.sort_by_cached_key(|(name, _, _)| natural_key(name));
     files
 }
 
-/// File names in the order Explorer lists them: case left aside, and numbers by their value (`2 x` before `10 x`).
-fn natural(a: &str, b: &str) -> std::cmp::Ordering {
-    let (a, b) = (a.to_lowercase(), b.to_lowercase());
-    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
-    loop {
-        match (a.peek().copied(), b.peek().copied()) {
-            (None, None) => return std::cmp::Ordering::Equal,
-            (None, _) => return std::cmp::Ordering::Less,
-            (_, None) => return std::cmp::Ordering::Greater,
-            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let number = |chars: &mut std::iter::Peekable<std::str::Chars>| {
-                    let mut digits = String::new();
-                    while let Some(c) = chars.peek().copied().filter(char::is_ascii_digit) {
-                        digits.push(c);
-                        chars.next();
-                    }
-                    digits
-                };
-                let (x, y) = (number(&mut a), number(&mut b));
-                let (x, y) = (x.trim_start_matches('0'), y.trim_start_matches('0'));
-                let order = x.len().cmp(&y.len()).then_with(|| x.cmp(y));
-                if order != std::cmp::Ordering::Equal {
-                    return order;
-                }
+/// Precomputed sort key matching Explorer natural order (case-insensitive, numbers by magnitude),
+/// avoiding O(N log N) repeated lowercasing and digit allocations during sorting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NaturalPart {
+    Text(String),
+    Number { len: usize, trimmed: String, first: char },
+}
+
+impl Ord for NaturalPart {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Text(a), Self::Text(b)) => a.cmp(b),
+            (Self::Number { len: la, trimmed: da, .. }, Self::Number { len: lb, trimmed: db, .. }) => {
+                la.cmp(lb).then_with(|| da.cmp(db))
             }
-            (Some(x), Some(y)) => {
-                if x != y {
-                    return x.cmp(&y);
-                }
-                a.next();
-                b.next();
-            }
+            (Self::Text(s), Self::Number { first, .. }) => s.chars().next().unwrap_or('\0').cmp(first),
+            (Self::Number { first, .. }, Self::Text(s)) => first.cmp(&s.chars().next().unwrap_or('\0')),
         }
     }
+}
+
+impl PartialOrd for NaturalPart {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn natural_key(name: &str) -> Vec<NaturalPart> {
+    let lower = name.to_lowercase();
+    let mut chars = lower.chars().peekable();
+    let mut parts = Vec::new();
+    while let Some(&ch) = chars.peek() {
+        if ch.is_ascii_digit() {
+            let first = ch;
+            let mut digits = String::new();
+            while let Some(c) = chars.peek().copied().filter(char::is_ascii_digit) {
+                digits.push(c);
+                chars.next();
+            }
+            let trimmed = digits.trim_start_matches('0');
+            parts.push(NaturalPart::Number { len: trimmed.len(), trimmed: trimmed.to_owned(), first });
+        } else {
+            let mut text = String::new();
+            while let Some(c) = chars.peek().copied().filter(|c| !c.is_ascii_digit()) {
+                text.push(c);
+                chars.next();
+            }
+            parts.push(NaturalPart::Text(text));
+        }
+    }
+    parts
+}
+
+/// File names in the order Explorer lists them: case left aside, and numbers by their value (`2 x` before `10 x`).
+#[cfg(test)]
+fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    natural_key(a).cmp(&natural_key(b))
 }
 
 /// A media file's tags (none that can't be read: its file's name stands), its cover kept in `covers` (named by
@@ -302,12 +329,18 @@ impl FolderWatch {
             let mut kind = Kind::Ets2;
             let mut folders = Folders::of(kind);
             let mut seen: Option<(Folders, Files, Files)> = None;
+            let mut dir_mtimes: (Option<SystemTime>, Option<SystemTime>) = (None, None);
+            let mut interval = LOOK_EVERY;
+            let mut unchanged_ticks: u32 = 0;
+            let dir_mtime = |dir: Option<&Path>| dir.and_then(|d| std::fs::metadata(d).and_then(|m| m.modified()).ok());
             loop {
+                let mut switched = false;
                 loop {
                     match game_changes.try_recv() {
                         Ok(played) if played != kind => {
                             kind = played;
                             folders = Folders::of(kind);
+                            switched = true;
                         }
                         Ok(_) => {}
                         Err(mpsc::TryRecvError::Empty) => break,
@@ -315,26 +348,52 @@ impl FolderWatch {
                         Err(mpsc::TryRecvError::Disconnected) => return,
                     }
                 }
-                let now_music = folders.music.as_deref().map(|d| look(d, MediaKind::Audio)).unwrap_or_default();
-                let now_videos = folders.videos.as_deref().map(|d| look(d, MediaKind::Video)).unwrap_or_default();
-                let snapshot = (folders.clone(), now_music, now_videos);
-                if seen.as_ref() != Some(&snapshot) {
-                    let (songs, video_items) = read_all(folders.music.as_deref(), folders.videos.as_deref(), &covers);
-                    log!(
-                        "[player] {} songs in {:?}, {} videos in {:?}",
-                        songs.len(),
-                        folders.music.as_deref().map(Path::display),
-                        video_items.len(),
-                        folders.videos.as_deref().map(Path::display),
-                    );
-                    let message =
-                        folder_message(folders.music.as_deref(), folders.videos.as_deref(), &songs, &video_items);
-                    if lists.send((folders.clone(), message)).is_err() {
-                        return;
+                let mtimes = (dir_mtime(folders.music.as_deref()), dir_mtime(folders.videos.as_deref()));
+                // On unchanged directory mtime, skip full directory+stat walk 3 out of 4 ticks, while still
+                // scanning periodically to catch in-place file edits that don't bump directory mtime.
+                let full_scan = switched || seen.is_none() || mtimes != dir_mtimes || unchanged_ticks % 4 == 0;
+                if full_scan {
+                    dir_mtimes = mtimes;
+                    let now_music = folders.music.as_deref().map(|d| look(d, MediaKind::Audio)).unwrap_or_default();
+                    let now_videos = folders.videos.as_deref().map(|d| look(d, MediaKind::Video)).unwrap_or_default();
+                    let snapshot = (folders.clone(), now_music, now_videos);
+                    if seen.as_ref() != Some(&snapshot) {
+                        let (songs, video_items) =
+                            read_all(folders.music.as_deref(), folders.videos.as_deref(), &covers);
+                        log!(
+                            "[player] {} songs in {:?}, {} videos in {:?}",
+                            songs.len(),
+                            folders.music.as_deref().map(Path::display),
+                            video_items.len(),
+                            folders.videos.as_deref().map(Path::display),
+                        );
+                        let message =
+                            folder_message(folders.music.as_deref(), folders.videos.as_deref(), &songs, &video_items);
+                        if lists.send((folders.clone(), message)).is_err() {
+                            return;
+                        }
+                        seen = Some(snapshot);
+                        interval = LOOK_EVERY;
+                        unchanged_ticks = 0;
+                    } else {
+                        unchanged_ticks = unchanged_ticks.saturating_add(1);
+                        interval = (interval * 2).min(LOOK_IDLE_MAX);
                     }
-                    seen = Some(snapshot);
+                } else {
+                    unchanged_ticks = unchanged_ticks.saturating_add(1);
+                    interval = (interval * 2).min(LOOK_IDLE_MAX);
                 }
-                std::thread::sleep(LOOK_EVERY);
+                match game_changes.recv_timeout(interval) {
+                    Ok(played) if played != kind => {
+                        kind = played;
+                        folders = Folders::of(kind);
+                        interval = LOOK_EVERY;
+                        unchanged_ticks = 0;
+                    }
+                    Ok(_) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
             }
         });
         Self { games, listed }
@@ -852,6 +911,7 @@ pub struct Player {
 impl Player {
     /// Opens the player's page in a WebView of `stage`'s frame, under the cabin page, on the cabin page's
     /// profile (`user_data`), streaming `folders` (`music/` and `videos/`) over loopback HTTP.
+    #[allow(dead_code)]
     pub fn start(
         stage: &Stage,
         width: u32,
@@ -859,8 +919,22 @@ impl Player {
         user_data: &Path,
         folders: &Folders,
     ) -> Result<Self, webview::Error> {
+        Self::from_view(stage, OffscreenWebView::new(stage, width, height, user_data)?, folders)
+    }
+
+    /// Opens the player's page reusing an already-created WebView2 environment for the same profile.
+    pub fn start_in_environment(
+        stage: &Stage,
+        width: u32,
+        height: u32,
+        environment: ICoreWebView2Environment,
+        folders: &Folders,
+    ) -> Result<Self, webview::Error> {
+        Self::from_view(stage, OffscreenWebView::in_environment(stage, width, height, environment)?, folders)
+    }
+
+    fn from_view(stage: &Stage, view: OffscreenWebView, folders: &Folders) -> Result<Self, webview::Error> {
         let server = MediaServer::start(folders.clone())?;
-        let view = OffscreenWebView::new(stage, width, height, user_data)?;
         view.log_as("player")?;
         view.show(false)?;
         stage.add(&view, false)?;

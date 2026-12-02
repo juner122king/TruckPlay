@@ -1,5 +1,5 @@
 import '@fontsource-variable/instrument-sans'
-import '@fontsource-variable/inter'
+import '../shared/inter.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './cluster-page.css'

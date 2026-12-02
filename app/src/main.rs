@@ -52,6 +52,8 @@ struct SavedBounds {
 struct WindowLifecycle {
     keep_in_tray: Arc<AtomicBool>,
     quitting: Arc<AtomicBool>,
+    /// Whether the companion window is currently visible and not minimized (read lock-free by the host STA).
+    companion_visible: Arc<AtomicBool>,
     closing: AtomicBool,
     reopen_after_destroy: AtomicBool,
     window_generation: AtomicU64,
@@ -61,10 +63,11 @@ struct WindowLifecycle {
 }
 
 impl WindowLifecycle {
-    fn new(keep_in_tray: Arc<AtomicBool>, quitting: Arc<AtomicBool>) -> Self {
+    fn new(keep_in_tray: Arc<AtomicBool>, quitting: Arc<AtomicBool>, companion_visible: Arc<AtomicBool>) -> Self {
         Self {
             keep_in_tray,
             quitting,
+            companion_visible,
             closing: AtomicBool::new(false),
             reopen_after_destroy: AtomicBool::new(false),
             window_generation: AtomicU64::new(0),
@@ -170,8 +173,8 @@ fn create_main_window(app: &AppHandle, pending: PendingShow) -> tauri::Result<()
 
     // A page that never says it's ready (it failed to load) still applies visibility.
     let fallback_app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(SHOW_ANYWAY);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(SHOW_ANYWAY).await;
         let app_handle = fallback_app.clone();
         let _ = fallback_app.run_on_main_thread(move || reveal_main_window(&app_handle, Some(generation), true));
     });
@@ -195,6 +198,7 @@ fn reveal_main_window(app: &AppHandle, generation: Option<u64>, fallback: bool) 
     };
     let pending = *lifecycle.pending_show.lock().unwrap_or_else(|e| e.into_inner());
     if pending == PendingShow::StartMinimized {
+        lifecycle.companion_visible.store(false, Ordering::Release);
         westplay_host::startup::mark("app: started minimized");
         if let Ok(hwnd) = window.hwnd() {
             westplay_host::companion_window::show_minimized_no_activate(hwnd.0 as isize);
@@ -219,6 +223,7 @@ fn reveal_main_window(app: &AppHandle, generation: Option<u64>, fallback: bool) 
             westplay_host::companion_window::force_foreground(hwnd.0 as isize);
         }
     }
+    lifecycle.companion_visible.store(true, Ordering::Release);
     emit_cached_status(app);
 }
 
@@ -250,6 +255,7 @@ fn show_main_window(app: &AppHandle) {
                 if let Ok(hwnd) = window.hwnd() {
                     westplay_host::companion_window::force_foreground(hwnd.0 as isize);
                 }
+                lifecycle.companion_visible.store(true, Ordering::Release);
                 emit_cached_status(&handle);
             }
             return;
@@ -262,6 +268,7 @@ fn show_main_window(app: &AppHandle) {
 
 #[tauri::command]
 fn window_minimize(window: WebviewWindow, lifecycle: State<WindowLifecycle>) {
+    lifecycle.companion_visible.store(false, Ordering::Release);
     if lifecycle.keep_in_tray.load(Ordering::Acquire) {
         let _ = window.close();
     } else {
@@ -574,12 +581,38 @@ fn main() {
                         if let Some(webview) = window.app_handle().get_webview_window(MAIN_WINDOW_LABEL) {
                             save_window_bounds(&webview, &lifecycle);
                         }
+                        lifecycle.companion_visible.store(false, Ordering::Release);
                         lifecycle.closing.store(true, Ordering::Release);
+                    }
+                }
+                WindowEvent::Resized(_) => {
+                    let app = window.app_handle();
+                    if let Some(lifecycle) = app.try_state::<WindowLifecycle>()
+                        && let Some(webview) = app.get_webview_window(MAIN_WINDOW_LABEL)
+                    {
+                        let visible = webview.is_visible().unwrap_or(false) && !webview.is_minimized().unwrap_or(false);
+                        let was = lifecycle.companion_visible.swap(visible, Ordering::AcqRel);
+                        if visible && !was {
+                            emit_cached_status(app);
+                        }
+                    }
+                }
+                WindowEvent::Focused(true) => {
+                    let app = window.app_handle();
+                    if let Some(lifecycle) = app.try_state::<WindowLifecycle>()
+                        && let Some(webview) = app.get_webview_window(MAIN_WINDOW_LABEL)
+                    {
+                        let visible = webview.is_visible().unwrap_or(false) && !webview.is_minimized().unwrap_or(false);
+                        let was = lifecycle.companion_visible.swap(visible, Ordering::AcqRel);
+                        if visible && !was {
+                            emit_cached_status(app);
+                        }
                     }
                 }
                 WindowEvent::Destroyed => {
                     let app = window.app_handle();
                     if let Some(lifecycle) = app.try_state::<WindowLifecycle>() {
+                        lifecycle.companion_visible.store(false, Ordering::Release);
                         lifecycle.closing.store(false, Ordering::Release);
                         let reopen = lifecycle.reopen_after_destroy.swap(false, Ordering::AcqRel);
                         let quitting = lifecycle.quitting.load(Ordering::Acquire);
@@ -602,6 +635,7 @@ fn main() {
             let shared = Arc::new(SharedSettings::new(initial_settings.clone()));
             let keep_in_tray = Arc::new(AtomicBool::new(initial_settings.window.keep_in_tray));
             let quitting = Arc::new(AtomicBool::new(false));
+            let companion_visible = Arc::new(AtomicBool::new(false));
 
             let menu = build_tray_menu(app.handle(), tray_is_zh(&initial_settings))?;
             let quit_flag = quitting.clone();
@@ -632,7 +666,7 @@ fn main() {
             let tray = tray_builder.build(app)?;
             let _ = tray.set_visible(initial_settings.window.keep_in_tray);
 
-            app.manage(WindowLifecycle::new(keep_in_tray, quitting));
+            app.manage(WindowLifecycle::new(keep_in_tray, quitting, companion_visible.clone()));
             app.manage(CachedStatus(Mutex::new(None)));
 
             let setup = SetupStore::load(&config_dir, app.handle());
@@ -648,6 +682,7 @@ fn main() {
                 shared.clone(),
                 setup.game(),
                 Looks { config_dir: config_dir.clone(), customize_changed: customize.changed.clone() },
+                companion_visible,
             )?;
             app.manage(customize);
             app.manage(SettingsStore { file, shared });
@@ -734,6 +769,7 @@ fn start_host(
     settings: Arc<SharedSettings>,
     game: Arc<SetUpGame>,
     looks: Looks,
+    companion_visible: Arc<AtomicBool>,
 ) -> Result<Host, Box<dyn std::error::Error>> {
     let content = cabin_content(app);
     let data_dir = app.path().app_local_data_dir()?;
@@ -758,6 +794,8 @@ fn start_host(
             let (open_request, settings, stop) = (open_request.clone(), settings.clone(), thread_stop.clone());
             let (accounts, game, map_builder) = (accounts.clone(), game.clone(), map_builder.clone());
             let status_events = events.clone();
+            let status_visible = companion_visible.clone();
+            let host_visible = companion_visible.clone();
             let (settings_events, settings_dir) = (events.clone(), looks.config_dir.clone());
             let customize_changed = looks.customize_changed.clone();
             let run = std::thread::Builder::new().name("westplay-host".into()).spawn(move || {
@@ -771,14 +809,14 @@ fn start_host(
                     settings,
                     game,
                     map_builder,
+                    companion_visible: host_visible,
                     on_status: Box::new(move |status| {
                         if let Some(cached) = status_events.try_state::<CachedStatus>() {
                             *cached.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(status.clone());
                         }
-                        let should_emit = status_events.get_webview_window(MAIN_WINDOW_LABEL).is_some_and(|w| {
-                            status.error.is_some()
-                                || (w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false))
-                        });
+                        let should_emit = status_visible.load(Ordering::Acquire)
+                            || (status.error.is_some()
+                                && status_events.get_webview_window(MAIN_WINDOW_LABEL).is_some());
                         if should_emit {
                             let _ = status_events.emit("host-status", status);
                         }
@@ -862,7 +900,8 @@ mod tests {
     fn tray_exit_policy_prevents_exit_only_when_closing_last_window_with_tray_enabled() {
         let keep = Arc::new(AtomicBool::new(true));
         let quitting = Arc::new(AtomicBool::new(false));
-        let lifecycle = WindowLifecycle::new(keep.clone(), quitting.clone());
+        let visible = Arc::new(AtomicBool::new(false));
+        let lifecycle = WindowLifecycle::new(keep.clone(), quitting.clone(), visible);
 
         assert!(lifecycle.stay_in_tray_on_exit(None));
         assert!(!lifecycle.stay_in_tray_on_exit(Some(0)));

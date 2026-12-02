@@ -1339,13 +1339,32 @@ pub fn are_sound(speakers: &[Speaker]) -> bool {
 /// The most speakers a vehicle may have: a coach's overhead units (28 in the longest bodies) and a few more.
 pub const MOST_SPEAKERS: usize = 32;
 
-/// Deduplicates per-tick `cab` audio configuration updates for players that consume `{"action":"cab", ...}` payloads.
+/// Deduplicates per-tick `cab` audio configuration updates for players that consume `{"action":"cab", ...}` payloads,
+/// sending the full configuration on the first sync (or after [`Self::reset`]) and minimal changed-field deltas after.
 #[derive(Default)]
 pub struct CabCache {
+    initialized: bool,
     speakers: Option<Option<Vec<Speaker>>>,
     head: Option<Head>,
     camera: Option<(bool, f32)>,
     equalizer: Option<Equalizer>,
+    spectrum: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct CabDelta<'a> {
+    action: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speakers: Option<Option<&'a [Speaker]>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    head: Option<Head>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outside: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    distance: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    equalizer: Option<Equalizer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     spectrum: Option<bool>,
 }
 
@@ -1356,6 +1375,7 @@ impl CabCache {
     }
 
     /// Returns a serialized `{"action":"cab", ...}` JSON payload only when sound state actually changed.
+    /// After the initial full payload, only the fields that changed since the previous emission are serialized.
     pub fn message_if_changed(
         &mut self,
         speakers: Option<&[Speaker]>,
@@ -1365,45 +1385,50 @@ impl CabCache {
         equalizer: Equalizer,
         spectrum: bool,
     ) -> Option<String> {
-        let mut changed = false;
+        let mut speakers_changed = false;
         if self.speakers.as_ref().map(Option::as_deref) != Some(speakers) {
             self.speakers = Some(speakers.map(<[_]>::to_vec));
-            changed = true;
+            speakers_changed = true;
         }
+        let mut head_changed = false;
         if self.head != Some(head) && head.is_sound() {
             self.head = Some(head);
-            changed = true;
+            head_changed = true;
         }
         let camera = (outside, if outside { (distance * 4.0).round() / 4.0 } else { 0.0 });
+        let mut camera_changed = false;
         if self.camera != Some(camera) && camera.1.is_finite() {
             self.camera = Some(camera);
-            changed = true;
+            camera_changed = true;
         }
+        let mut equalizer_changed = false;
         if self.equalizer != Some(equalizer) {
             self.equalizer = Some(equalizer);
-            changed = true;
+            equalizer_changed = true;
         }
+        let mut spectrum_changed = false;
         if self.spectrum != Some(spectrum) {
             self.spectrum = Some(spectrum);
-            changed = true;
+            spectrum_changed = true;
         }
-        if !changed {
+        let any_changed = speakers_changed || head_changed || camera_changed || equalizer_changed || spectrum_changed;
+        if !any_changed {
             return None;
         }
         let head_out = self.head?;
+        let full = !self.initialized;
+        self.initialized = true;
         let (outside_out, distance_out) = self.camera.unwrap_or((outside, 0.0));
-        Some(
-            serde_json::json!({
-                "action": "cab",
-                "speakers": self.speakers.as_ref().and_then(Option::as_deref),
-                "head": head_out,
-                "outside": outside_out,
-                "distance": distance_out,
-                "equalizer": self.equalizer.unwrap_or(equalizer),
-                "spectrum": self.spectrum.unwrap_or(spectrum),
-            })
-            .to_string(),
-        )
+        let delta = CabDelta {
+            action: "cab",
+            speakers: (full || speakers_changed).then(|| self.speakers.as_ref().and_then(Option::as_deref)),
+            head: (full || head_changed).then_some(head_out),
+            outside: (full || camera_changed).then_some(outside_out),
+            distance: (full || camera_changed).then_some(distance_out),
+            equalizer: (full || equalizer_changed).then_some(self.equalizer.unwrap_or(equalizer)),
+            spectrum: (full || spectrum_changed).then_some(self.spectrum.unwrap_or(spectrum)),
+        };
+        serde_json::to_string(&delta).ok()
     }
 }
 
@@ -2080,12 +2105,33 @@ mod tests {
             [Speaker { band: [0.0, 0.0], level: 0.0, channel: Channel::Left, at: [-0.9, 1.0, -1.0], delay: 0.0 }];
         let head = Head { x: -0.5, y: 1.2, z: 0.4, heading: 0.0, pitch: 0.0 };
         let eq = Equalizer::default();
-        assert!(cache.message_if_changed(Some(&speakers), head, false, 0.0, eq, false).is_some());
+        let first = cache.message_if_changed(Some(&speakers), head, false, 0.0, eq, false).unwrap();
+        let first_val: serde_json::Value = serde_json::from_str(&first).unwrap();
+        assert!(first_val.get("speakers").is_some());
+        assert!(first_val.get("head").is_some());
+        assert!(first_val.get("outside").is_some());
+        assert!(first_val.get("equalizer").is_some());
+        assert!(first_val.get("spectrum").is_some());
         assert!(cache.message_if_changed(Some(&speakers), head, false, 0.0, eq, false).is_none());
-        assert!(cache.message_if_changed(Some(&speakers), head, true, 5.0, eq, false).is_some());
-        assert!(cache.message_if_changed(Some(&speakers), head, true, 5.05, eq, false).is_none());
-        assert!(cache.message_if_changed(Some(&speakers), head, true, 5.3, eq, false).is_some());
+        let head_moved = Head { heading: 0.25, ..head };
+        let delta = cache.message_if_changed(Some(&speakers), head_moved, false, 0.0, eq, false).unwrap();
+        let delta_val: serde_json::Value = serde_json::from_str(&delta).unwrap();
+        assert_eq!(delta_val.get("action").and_then(|v| v.as_str()), Some("cab"));
+        assert!(delta_val.get("head").is_some());
+        assert!(delta_val.get("speakers").is_none());
+        assert!(delta_val.get("outside").is_none());
+        assert!(delta_val.get("equalizer").is_none());
+        assert!(delta_val.get("spectrum").is_none());
+        let cam = cache.message_if_changed(Some(&speakers), head_moved, true, 5.0, eq, false).unwrap();
+        let cam_val: serde_json::Value = serde_json::from_str(&cam).unwrap();
+        assert_eq!(cam_val.get("outside").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(cam_val.get("distance").and_then(|v| v.as_f64()), Some(5.0));
+        assert!(cam_val.get("speakers").is_none());
+        assert!(cache.message_if_changed(Some(&speakers), head_moved, true, 5.05, eq, false).is_none());
+        assert!(cache.message_if_changed(Some(&speakers), head_moved, true, 5.3, eq, false).is_some());
         cache.reset();
-        assert!(cache.message_if_changed(Some(&speakers), head, true, 5.3, eq, false).is_some());
+        let reset_msg = cache.message_if_changed(Some(&speakers), head_moved, true, 5.3, eq, false).unwrap();
+        let reset_val: serde_json::Value = serde_json::from_str(&reset_msg).unwrap();
+        assert!(reset_val.get("speakers").is_some() && reset_val.get("head").is_some());
     }
 }

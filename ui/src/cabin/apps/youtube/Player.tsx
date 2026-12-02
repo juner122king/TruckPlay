@@ -15,7 +15,7 @@ import {
   SettingsGlyph,
   VolumeGlyph,
 } from './glyphs'
-import { Thumbnail } from './YouTubeApp'
+import { Thumbnail } from './Thumbnail'
 import {
   closePlayer,
   comingUp,
@@ -219,7 +219,7 @@ function OpenPlayer() {
 
       {queue ? (
         <div className="yt-upnext">
-          <Progress />
+          <Progress active={controls} />
           <h4>{playlist ? playlist.title : text.youtube.upNext}</h4>
           <div className="yt-upnext-cards">
             {[current, ...coming.slice(0, 3)].map((video, index) => (
@@ -241,7 +241,7 @@ function OpenPlayer() {
         </div>
       ) : (
         <div className="yt-player-bottom">
-          <Progress />
+          <Progress active={controls} />
           <div className="yt-controls">
             <button
               type="button"
@@ -283,7 +283,11 @@ function OpenPlayer() {
             </button>
             <Volume onTouch={touch} />
             <div className="yt-glass yt-pill yt-time">
-              {current.live || state?.live ? <span className="yt-badge live">{text.youtube.live}</span> : <Time />}
+              {current.live || state?.live ? (
+                <span className="yt-badge live">{text.youtube.live}</span>
+              ) : (
+                <Time active={controls} />
+              )}
             </div>
             <span className="yt-spacer" />
             <button
@@ -338,30 +342,29 @@ function OpenPlayer() {
   )
 }
 
-/** Where the video is, between YouTube's reports: run on by the clock while it plays. */
-function usePosition(): { time: number; duration: number } {
+/** Where the video is, between YouTube's reports: run on by the clock only while controls are visible & playing. */
+function usePosition(active: boolean, intervalMs: number): { time: number; duration: number } {
   const state = useYouTube((store) => store.state)
   const at = useYouTube((store) => store.stateAt)
   const [now, setNow] = useState(() => performance.now())
   const playing = state?.state === 1
   useEffect(() => {
-    if (!playing) return
-    let frame = requestAnimationFrame(function tick() {
-      setNow(performance.now())
-      frame = requestAnimationFrame(tick)
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [playing])
+    if (!active || !playing) return
+    setNow(performance.now())
+    const timer = setInterval(() => setNow(performance.now()), intervalMs)
+    return () => clearInterval(timer)
+  }, [active, playing, intervalMs])
   if (!state) return { time: 0, duration: 0 }
   const run = playing ? Math.max(0, (now - at) / 1000) : 0
   return { time: Math.min(state.time + run, state.duration || Infinity), duration: state.duration }
 }
 
 /** The red bar: what's played, with its dot; a press seeks there. */
-function Progress() {
-  const { time, duration } = usePosition()
+function Progress({ active }: { active: boolean }) {
+  const { time, duration } = usePosition(active, 100)
   const live = useYouTube((store) => store.state?.live ?? false)
-  const played = duration > 0 && !live ? (time / duration) * 100 : live ? 100 : 0
+  const ratio = duration > 0 && !live ? Math.min(1, Math.max(0, time / duration)) : live ? 1 : 0
+  const played = ratio * 100
   return (
     <div
       className="yt-bar"
@@ -372,14 +375,17 @@ function Progress() {
         command({ action: 'seek', seconds: at * duration })
       }}
     >
-      <span className="yt-bar-played" style={{ width: `${played}%` }} />
+      <span
+        className="yt-bar-played"
+        style={{ width: '100%', transformOrigin: 'left center', transform: `scaleX(${ratio})` }}
+      />
       <span className="yt-bar-dot" style={{ left: `${played}%` }} />
     </div>
   )
 }
 
-function Time() {
-  const { time, duration } = usePosition()
+function Time({ active }: { active: boolean }) {
+  const { time, duration } = usePosition(active, 1000)
   return (
     <span>
       {formatClock(time)} / {formatClock(duration)}

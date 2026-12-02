@@ -311,7 +311,9 @@ unsafe impl Plain for TrafficBlock {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CAB_MARK_HEIGHT, CAB_MARK_WIDTH, PARKING_MARK_HEIGHT, PARKING_MARK_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH};
+    use crate::{
+        CAB_MARK_HEIGHT, CAB_MARK_WIDTH, PARKING_MARK_HEIGHT, PARKING_MARK_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH,
+    };
 
     #[test]
     fn cluster_texture_dimensions_never_overlap_center_screens_or_marks() {

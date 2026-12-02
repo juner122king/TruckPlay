@@ -78,6 +78,8 @@ pub enum Profile {
 
 /// What the host knows each second while the game runs.
 pub struct Sample {
+    /// Whether the game is actively connected (when false, skip PDH GPU 3D counters and `westplayReport` JS eval).
+    pub game_connected: bool,
     /// The game's frames presented so far (the plugin's heartbeat).
     pub game_frames: u64,
     /// Whether the game drew WestPlay's screen lately.
@@ -95,12 +97,12 @@ pub struct Sample {
 pub struct PerformanceSnapshot {
     pub game_fps: f64,
     pub gpu_busy_percent: Option<f64>,
-    pub low_end_gpu: bool,
 }
 
 enum WorkerCommand {
     Begin {
         ours: u32,
+        collect_gpu: bool,
     },
     Finish {
         seconds: f64,
@@ -114,6 +116,7 @@ enum WorkerCommand {
         browsers: Vec<u32>,
         renderer: String,
         resource_summary: String,
+        collect_gpu: bool,
     },
     Reset,
 }
@@ -123,6 +126,7 @@ struct CompletedLine {
     seconds: f64,
     game_fps: f64,
     gpu_busy_percent: Option<f64>,
+    ask_page_report: bool,
 }
 
 struct WorkerBaseline {
@@ -158,6 +162,7 @@ struct Window {
     waited: u64,
     seconds: u32,
     in_view: u32,
+    had_game: bool,
 }
 
 impl Meter {
@@ -202,21 +207,22 @@ impl Meter {
         // Drain any completed off-thread performance lines and pair them with the page's frame report.
         while let Ok(done) = self.worker_rx.try_recv() {
             self.finishing = false;
-            self.latest = Some(PerformanceSnapshot {
-                game_fps: done.game_fps,
-                gpu_busy_percent: done.gpu_busy_percent,
-                low_end_gpu: self.low_end_renderer(),
-            });
+            self.latest =
+                Some(PerformanceSnapshot { game_fps: done.game_fps, gpu_busy_percent: done.gpu_busy_percent });
             let seconds = done.seconds;
             let line = done.line;
-            let asked = cab.run_script("window.westplayReport?.() ?? null", {
-                let line = line.clone();
-                move |json| {
-                    let report = serde_json::from_str::<PageReport>(&json).ok();
-                    crate::log!("{}", with_page(&line, report.as_ref(), seconds));
+            if done.ask_page_report {
+                let asked = cab.run_script("window.westplayReport?.() ?? null", {
+                    let line = line.clone();
+                    move |json| {
+                        let report = serde_json::from_str::<PageReport>(&json).ok();
+                        crate::log!("{}", with_page(&line, report.as_ref(), seconds));
+                    }
+                });
+                if asked.is_err() {
+                    crate::log!("{}", with_page(&line, None, seconds));
                 }
-            });
-            if asked.is_err() {
+            } else {
                 crate::log!("{}", with_page(&line, None, seconds));
             }
         }
@@ -239,6 +245,7 @@ impl Meter {
         };
         window.seconds += 1;
         window.in_view += u32::from(sample.in_view);
+        window.had_game |= sample.game_connected;
         if now.duration_since(window.started) >= WINDOW && !self.finishing {
             let seconds = now.duration_since(window.started).as_secs_f64().max(1e-3);
             let game = sample.game_frames.saturating_sub(window.game_frames) as f64 / seconds;
@@ -246,6 +253,7 @@ impl Meter {
             let captured = sample.captured.saturating_sub(window.captured) as f64 / seconds;
             let waited = sample.waited.saturating_sub(window.waited) as f64 / seconds;
             let in_view = 100 * window.in_view / window.seconds.max(1);
+            let collect_gpu = window.had_game;
             let parts = self.parts.borrow().clone();
             let browsers = crate::webview::host_browsers();
             let renderer = self.renderer.borrow().clone().unwrap_or_else(|| "not known yet".into());
@@ -263,6 +271,7 @@ impl Meter {
                 browsers,
                 renderer,
                 resource_summary,
+                collect_gpu,
             });
             // Worker rolls its fresh snapshot directly into the next baseline, so no separate `Begin` command.
             self.begin(now, &sample, profiles, false);
@@ -277,7 +286,9 @@ impl Meter {
         notify_worker: bool,
     ) {
         if notify_worker {
-            let _ = self.worker_tx.send(WorkerCommand::Begin { ours: std::process::id() });
+            let _ = self
+                .worker_tx
+                .send(WorkerCommand::Begin { ours: std::process::id(), collect_gpu: sample.game_connected });
         }
         self.window = Some(Window {
             started: now,
@@ -287,9 +298,17 @@ impl Meter {
             waited: sample.waited,
             seconds: 0,
             in_view: 0,
+            had_game: sample.game_connected,
         });
         self.parts.borrow_mut().clear();
+        // Deduplicate profiles sharing the same `ICoreWebView2Environment` COM object so we query each environment once.
+        let mut seen_envs: Vec<*mut core::ffi::c_void> = Vec::with_capacity(profiles.len());
         for &(profile, environment) in profiles {
+            let raw = environment.as_raw();
+            if seen_envs.contains(&raw) {
+                continue;
+            }
+            seen_envs.push(raw);
             self.ask_parts(profile, environment);
         }
     }
@@ -342,15 +361,17 @@ fn run_worker(commands: Receiver<WorkerCommand>, results: Sender<CompletedLine>)
             WorkerCommand::Reset => {
                 baseline = None;
             }
-            WorkerCommand::Begin { ours } => {
-                if !gpu_tried {
-                    gpu_tried = true;
-                    gpu = GpuUse::open();
-                    if gpu.is_none() {
-                        crate::log!("the graphics card's use can't be read here (Windows' GPU counters)");
+            WorkerCommand::Begin { ours, collect_gpu } => {
+                if collect_gpu {
+                    if !gpu_tried {
+                        gpu_tried = true;
+                        gpu = GpuUse::open();
+                        if gpu.is_none() {
+                            crate::log!("the graphics card's use can't be read here (Windows' GPU counters)");
+                        }
+                    } else if let Some(gpu) = &gpu {
+                        gpu.collect();
                     }
-                } else if let Some(gpu) = &gpu {
-                    gpu.collect();
                 }
                 let snap = snapshot_processes(ours);
                 baseline = Some(WorkerBaseline {
@@ -371,6 +392,7 @@ fn run_worker(commands: Receiver<WorkerCommand>, results: Sender<CompletedLine>)
                 browsers,
                 renderer,
                 resource_summary,
+                collect_gpu,
             } => {
                 let snap = snapshot_processes(ours);
                 let system_now = system_times();
@@ -413,10 +435,21 @@ fn run_worker(commands: Receiver<WorkerCommand>, results: Sender<CompletedLine>)
                 };
 
                 let mut gpu_busy_percent = None;
-                let gpu_text = gpu.as_ref().and_then(|gpu| gpu.read()).map_or(String::new(), |used| {
-                    gpu_busy_percent = Some(used.values().sum::<f64>().min(100.0));
-                    gpu_said(&used, &snap.game_pids, &snap.our_pids)
-                });
+                let gpu_text = if collect_gpu {
+                    if !gpu_tried {
+                        gpu_tried = true;
+                        gpu = GpuUse::open();
+                        if gpu.is_none() {
+                            crate::log!("the graphics card's use can't be read here (Windows' GPU counters)");
+                        }
+                    }
+                    gpu.as_ref().and_then(|gpu| gpu.read()).map_or(String::new(), |used| {
+                        gpu_busy_percent = Some(used.values().sum::<f64>().min(100.0));
+                        gpu_said(&used, &snap.game_pids, &snap.our_pids)
+                    })
+                } else {
+                    String::new()
+                };
 
                 let line = format!(
                     "performance, the last {seconds:.0} s: the game {game:.0} fps; WestPlay's screen in view {in_view}% of \
@@ -429,7 +462,16 @@ fn run_worker(commands: Receiver<WorkerCommand>, results: Sender<CompletedLine>)
                 // Roll this snapshot forward as the next window's baseline (zero duplicate syscalls).
                 baseline = Some(WorkerBaseline { cpu: snap.our_cpu, system: system_now, game_cpu: game_now });
 
-                if results.send(CompletedLine { line, seconds, game_fps: game, gpu_busy_percent }).is_err() {
+                if results
+                    .send(CompletedLine {
+                        line,
+                        seconds,
+                        game_fps: game,
+                        gpu_busy_percent,
+                        ask_page_report: collect_gpu,
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }

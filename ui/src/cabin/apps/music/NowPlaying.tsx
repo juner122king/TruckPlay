@@ -41,7 +41,7 @@ import {
   SpeakerGlyph,
   StarGlyph,
 } from './glyphs'
-import { useBackdropLight, useCoverLook, wordsClass } from './contrast'
+import { useBackdropLight, useCoverLook, useSidebarWords, wordsClass } from './contrast'
 import { clock, trackCover } from './look'
 import { Cover, Explicit, Failed, Loading } from './parts'
 
@@ -55,10 +55,10 @@ export function MiniPlayer({ folded, aside, style }: { folded: boolean; aside: b
   const { appearance } = useLook()
   const playback = useAppleMusic((state) => state.playback)
   const open = useAppleMusic((state) => state.nowPlaying)
-  const now = useNow(playback?.playing ?? false)
+  const away = open || aside
+  const now = useNow(Boolean(playback?.playing && !away))
   const track = currentTrack(playback)
   const bar = useRef<HTMLDivElement>(null)
-  const away = open || aside
   // Over something light, its words go dark; over something dark, light (smoothly, appleMusic.css).
   const light = useBackdropLight(bar, !away, appearance === 'light')
   const hasTrack = Boolean(playback && track)
@@ -142,6 +142,7 @@ export function NowPlaying() {
   const track = currentTrack(playback)
   const cover = albumArt && track ? track.image : null
   const ink = useCoverLook(cover, track?.color ?? '#2c2c2e')
+  useSidebarWords('now', open && playback && track ? wordsClass(ink) : null)
   if (!playback || !track) return null
   const close = () => useAppleMusic.setState({ nowPlaying: false })
   const words = text.appleMusic
@@ -234,7 +235,7 @@ export function NowPlaying() {
           ) : showLyrics ? (
             // Keyed apart from the time bar beside it: siblings sharing a key (the song's id, both) weren't told
             // apart, and each song's words stayed on the page under the next's (owner 2026-10-21).
-            <Words key={`words:${track.id}`} playback={playback} track={track} />
+            <Words key={`words:${track.id}`} playback={playback} track={track} active={open} />
           ) : (
             <Crossfade
               value={cover}
@@ -251,7 +252,7 @@ export function NowPlaying() {
             />
           )}
 
-          <Progress key={`progress:${track.id}`} playback={playback} />
+          <Progress key={`progress:${track.id}`} playback={playback} active={open} />
 
           <div className="am-now-bottom">
             {playback.volume !== null && <Volume volume={playback.volume} />}
@@ -365,8 +366,8 @@ function Volume({ volume }: { volume: number }) {
 }
 
 /** The song's time: thick pill bar (dragged, it seeks; let go, it plays from there) between elapsed and remaining. */
-function Progress({ playback }: { playback: Playback }) {
-  const now = useNow(playback.playing)
+function Progress({ playback, active }: { playback: Playback; active: boolean }) {
+  const now = useNow(active && playback.playing)
   const bar = useRef<HTMLDivElement>(null)
   const [dragged, setDragged] = useState<number | null>(null)
   const length = playback.duration
@@ -407,10 +408,10 @@ function Progress({ playback }: { playback: Playback }) {
 
 /** The song's words, in the cover's place (Apple Music's Lyrics): big and bold, the line sung bright, a line
  * pressed played from; who wrote them under. */
-function Words({ playback, track }: { playback: Playback; track: AppleMusicTrack }) {
+function Words({ playback, track, active }: { playback: Playback; track: AppleMusicTrack; active: boolean }) {
   const text = useText()
   const asked = useAsked({ ask: 'lyrics', id: track.id })
-  const now = useNow(playback.playing)
+  const now = useNow(active && playback.playing)
   const lyrics = asked.answer
   if (asked.failed) {
     return (

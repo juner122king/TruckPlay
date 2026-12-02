@@ -22,14 +22,15 @@
 //! address, its offsets read from its instructions, and checked; anything not found, or a route not as
 //! described, and nothing is done.
 
-use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
+use std::sync::{Mutex, OnceLock};
+use std::thread::JoinHandle;
 
 use westplay_shared::navigator::{SET_TARGETS, Targets, read_set_targets};
 use westplay_shared::{RouteAction, RouteAnswer};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
-use crate::{bridge, log};
+use crate::{bridge, hooks, log};
 
 /// The game's limit on waypoints.
 const MAX_WAYPOINTS: u64 = 10;
@@ -68,6 +69,35 @@ unsafe impl Send for Game {}
 unsafe impl Sync for Game {}
 
 static GAME: OnceLock<Option<Game>> = OnceLock::new();
+static PREWARM_THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+/// Starts locating the waypoint code on a background thread during plugin initialization so the first route
+/// request never stalls the game's main thread. Safe because PE `.text`/`.rdata` sections are immutable for
+/// the process's lifetime, and [`GAME`] synchronizes publication with [`serve`].
+pub fn prewarm() {
+    if GAME.get().is_some() {
+        return;
+    }
+    let mut slot = PREWARM_THREAD.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_some() {
+        return;
+    }
+    if let Ok(handle) = std::thread::Builder::new().name("westplay-nav-scan".into()).spawn(|| {
+        hooks::contained("navigation prewarm", (), || {
+            // SAFETY: PE `.text`/`.rdata` are immutable for the process's life; `locate` only reads them.
+            let _ = GAME.get_or_init(|| unsafe { locate() });
+        });
+    }) {
+        *slot = Some(handle);
+    }
+}
+
+/// Waits for any in-flight [`prewarm`] thread before the plugin DLL unloads.
+pub fn join_prewarm() {
+    if let Some(handle) = PREWARM_THREAD.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = handle.join();
+    }
+}
 
 /// Answers the app's route request, if there's a new one.
 ///
@@ -140,9 +170,7 @@ unsafe fn change(game: &Game, action: RouteAction, uid: u64, vias: &[u64]) -> Ro
                     let at = node_of(target) as *const i32;
                     [at.read_unaligned() as f32 / 256.0, at.add(2).read_unaligned() as f32 / 256.0]
                 };
-                let truck = bridge::get()
-                    .and_then(|bridge| bridge.plugin.telemetry.read())
-                    .map_or([0.0; 2], |telemetry| [telemetry.x as f32, telemetry.z as f32]);
+                let truck = crate::telemetry::truck_position();
                 plan(action, mode, &route, &waypoints, node, &place, truck)
             }
         };
@@ -481,12 +509,48 @@ impl Image {
         unsafe { std::slice::from_raw_parts(self.rdata.0 as *const u8, self.rdata.1) }
     }
 
+    /// Picks a rare fixed byte in `pattern` to drive vectorized `position()` scanning before full verification.
+    fn pick_anchor(pattern: &[Option<u8>]) -> Option<(usize, u8)> {
+        // Frequent x86-64 opcode / prefix / padding bytes to skip when selecting an anchor.
+        const COMMON: &[u8] = &[0x00, 0x48, 0x4c, 0x89, 0x8b, 0x83, 0x85, 0x24, 0xff, 0xcc, 0x90];
+        pattern
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| b.map(|v| (i, v)))
+            .find(|&(_, v)| !COMMON.contains(&v))
+            .or_else(|| pattern.iter().enumerate().find_map(|(i, b)| b.map(|v| (i, v))))
+    }
+
     /// Where `pattern` starts in the code, if exactly once (`None` in it: any byte).
     pub(crate) fn unique_masked(&self, pattern: &[Option<u8>]) -> Option<usize> {
-        let fits = |window: &[u8]| window.iter().zip(pattern).all(|(byte, wanted)| wanted.is_none_or(|w| *byte == w));
-        let mut found = self.code().windows(pattern.len()).enumerate().filter(|(_, w)| fits(w));
-        let (at, _) = found.next()?;
-        found.next().is_none().then_some(self.text.0 + at)
+        let code = self.code();
+        let len = pattern.len();
+        if len == 0 || code.len() < len {
+            return None;
+        }
+        let Some((anchor_off, anchor_byte)) = Self::pick_anchor(pattern) else {
+            return (code.len() == len).then_some(self.text.0);
+        };
+        let search_end = code.len() - len;
+        let mut pos = 0usize;
+        let mut hit: Option<usize> = None;
+        while pos <= search_end {
+            let Some(rel) = code[pos + anchor_off..=search_end + anchor_off].iter().position(|&b| b == anchor_byte)
+            else {
+                break;
+            };
+            let cand = pos + rel;
+            let matches =
+                code[cand..cand + len].iter().zip(pattern).all(|(byte, wanted)| wanted.is_none_or(|w| *byte == w));
+            if matches {
+                if hit.is_some() {
+                    return None;
+                }
+                hit = Some(self.text.0 + cand);
+            }
+            pos = cand + 1;
+        }
+        hit
     }
 
     /// Where a RIP-relative lea at `at` (an address in the code) points.
@@ -497,17 +561,63 @@ impl Image {
         rip_relative.then(|| (at + 7).wrapping_add_signed(i32::from_le_bytes(b[3..7].try_into().unwrap()) as isize))
     }
 
+    /// Scans `.text` for RIP-relative `lea` instructions (`48/4c 8d [modrm & 0xc7 == 0x05] disp32`) targeting
+    /// `target`, using fast `0x8d` byte scanning. Stops early when `on_hit` returns `false`.
+    fn scan_lea_targets(&self, target: usize, mut on_hit: impl FnMut(usize) -> bool) {
+        let code = self.code();
+        if code.len() < 7 {
+            return;
+        }
+        let mut i = 1usize;
+        let limit = code.len() - 5;
+        while i < limit {
+            let Some(rel) = code[i..limit].iter().position(|&b| b == 0x8d) else { break };
+            let op = i + rel;
+            let rex = code[op - 1];
+            if (rex == 0x48 || rex == 0x4c) && (code[op + 1] & 0xc7) == 0x05 {
+                let at = self.text.0 + op - 1;
+                let disp = i32::from_le_bytes([code[op + 2], code[op + 3], code[op + 4], code[op + 5]]);
+                if (at + 7).wrapping_add_signed(disp as isize) == target && !on_hit(at) {
+                    return;
+                }
+            }
+            i = op + 1;
+        }
+    }
+
     pub(crate) fn constant(&self, text: &[u8]) -> Option<usize> {
-        self.constants().windows(text.len()).position(|w| w == text).map(|at| self.rdata.0 + at)
+        let hay = self.constants();
+        let len = text.len();
+        if len == 0 || hay.len() < len {
+            return None;
+        }
+        let first = text[0];
+        let search_end = hay.len() - len;
+        let mut pos = 0usize;
+        while pos <= search_end {
+            let Some(rel) = hay[pos..=search_end].iter().position(|&b| b == first) else { break };
+            let cand = pos + rel;
+            if &hay[cand..cand + len] == text {
+                return Some(self.rdata.0 + cand);
+            }
+            pos = cand + 1;
+        }
+        None
     }
 
     /// The code loading the address `target` (a RIP-relative lea), if exactly one place does.
     pub(crate) fn unique_load(&self, target: usize) -> Option<usize> {
-        let mut found = (0..self.code().len().saturating_sub(7))
-            .map(|i| self.text.0 + i)
-            .filter(|&at| self.lea_target(at) == Some(target));
-        let at = found.next()?;
-        found.next().is_none().then_some(at)
+        let mut found: Option<usize> = None;
+        let mut duplicate = false;
+        self.scan_lea_targets(target, |at| {
+            if found.is_some() {
+                duplicate = true;
+                return false;
+            }
+            found = Some(at);
+            true
+        });
+        (!duplicate).then_some(found).flatten()
     }
 
     /// The game's node lookup: of the lookups shaped like it, the one that names the node table
@@ -515,14 +625,34 @@ impl Image {
     fn find_node(&self) -> Option<usize> {
         let name = self.constant(b"??A?$array_t@PEAVnode_item_t@prism@@@prism@@QEAAAEAPEAVnode_item_t@1@_K@Z\0")?;
         let code = self.code();
-        let mut found =
-            code.windows(FIND_IN_TABLE_38.len()).enumerate().filter(|(_, w)| *w == FIND_IN_TABLE_38).filter(
-                |&(at, _)| {
-                    (at..(at + 0x80).min(code.len() - 7)).any(|i| self.lea_target(self.text.0 + i) == Some(name))
-                },
-            );
-        let (at, _) = found.next()?;
-        found.next().is_none().then_some(self.text.0 + at)
+        let len = FIND_IN_TABLE_38.len();
+        if code.len() < len {
+            return None;
+        }
+        // Byte 8 (`0xec` in `sub rsp, 40h`) is far rarer than byte 0 (`0x48`).
+        const ANCHOR_OFF: usize = 8;
+        const ANCHOR_BYTE: u8 = FIND_IN_TABLE_38[ANCHOR_OFF];
+        let search_end = code.len() - len;
+        let mut pos = 0usize;
+        let mut hit: Option<usize> = None;
+        while pos <= search_end {
+            let Some(rel) = code[pos + ANCHOR_OFF..=search_end + ANCHOR_OFF].iter().position(|&b| b == ANCHOR_BYTE)
+            else {
+                break;
+            };
+            let at = pos + rel;
+            if &code[at..at + len] == FIND_IN_TABLE_38 {
+                let end = (at + 0x80).min(code.len().saturating_sub(7));
+                if (at..end).any(|i| self.lea_target(self.text.0 + i) == Some(name)) {
+                    if hit.is_some() {
+                        return None;
+                    }
+                    hit = Some(self.text.0 + at);
+                }
+            }
+            pos = at + 1;
+        }
+        hit
     }
 
     /// The global holding the core object and the navigator's offset in it, from the telemetry getter for
@@ -531,7 +661,8 @@ impl Image {
     fn navigator(&self) -> Option<(usize, usize)> {
         let name = self.constant(b"truck.navigation.distance\0")?;
         let code = self.code();
-        for site in (0..code.len() - 7).map(|i| self.text.0 + i).filter(|&at| self.lea_target(at) == Some(name)) {
+        let mut result = None;
+        self.scan_lea_targets(name, |site| {
             for back in 1..=64 {
                 let Some(getter) = self.lea_target(site - back) else { continue };
                 let Some(b) = getter.checked_sub(self.text.0).and_then(|start| code.get(start..start + 48)) else {
@@ -542,11 +673,14 @@ impl Image {
                 }
                 let global =
                     (getter + 11).wrapping_add_signed(i32::from_le_bytes(b[7..11].try_into().unwrap()) as isize);
-                let at = (11..41).find(|&i| b[i..i + 3] == [0x48, 0x8d, 0x88])?;
-                return Some((global, u32::from_le_bytes(b[at + 3..at + 7].try_into().unwrap()) as usize));
+                if let Some(at) = (11..41).find(|&i| b[i..i + 3] == [0x48, 0x8d, 0x88]) {
+                    result = Some((global, u32::from_le_bytes(b[at + 3..at + 7].try_into().unwrap()) as usize));
+                    return false;
+                }
             }
-        }
-        None
+            true
+        });
+        result
     }
 }
 

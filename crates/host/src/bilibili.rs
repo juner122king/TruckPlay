@@ -3,6 +3,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::rc::Rc;
+
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 
 use crate::signin::{self, Progress, SignInWindow};
 use crate::speakers::{self, CabCache, Equalizer, Head, Speaker};
@@ -425,14 +428,27 @@ pub struct Bilibili {
     view: OffscreenWebView,
     frame: PageSize,
     sign_in: RefCell<Option<SignInWindow>>,
-    pending: RefCell<Vec<Report>>,
+    pending: Rc<RefCell<Vec<Report>>>,
     checked_initial_cookie: Cell<bool>,
     told: RefCell<CabCache>,
 }
 
 impl Bilibili {
+    #[allow(dead_code)]
     pub fn start(stage: &Stage, width: u32, height: u32, user_data: &Path) -> Result<Self, webview::Error> {
-        let view = OffscreenWebView::new(stage, width, height, user_data)?;
+        Self::from_view(stage, OffscreenWebView::new(stage, width, height, user_data)?)
+    }
+
+    pub fn start_in_environment(
+        stage: &Stage,
+        width: u32,
+        height: u32,
+        environment: ICoreWebView2Environment,
+    ) -> Result<Self, webview::Error> {
+        Self::from_view(stage, OffscreenWebView::in_environment(stage, width, height, environment)?)
+    }
+
+    fn from_view(stage: &Stage, view: OffscreenWebView) -> Result<Self, webview::Error> {
         view.log_as("bilibili")?;
         view.show(false)?;
         stage.add(&view, false)?;
@@ -443,7 +459,7 @@ impl Bilibili {
             view,
             frame,
             sign_in: RefCell::new(None),
-            pending: RefCell::new(Vec::new()),
+            pending: Rc::new(RefCell::new(Vec::new())),
             checked_initial_cookie: Cell::new(false),
             told: RefCell::default(),
         })
@@ -504,7 +520,7 @@ impl Bilibili {
 
     fn pass(&self, command: &Command) -> windows::core::Result<()> {
         if let Ok(json) = serde_json::to_string(command) {
-            self.view.post_json(&json)?;
+            self.view.post_raw(&json)?;
         }
         Ok(())
     }
@@ -532,10 +548,16 @@ impl Bilibili {
 
         if !self.checked_initial_cookie.get() {
             self.checked_initial_cookie.set(true);
-            let signed_in = self.view.has_cookie(HOME, &["DedeUserID", "bili_jct", "SESSDATA"]);
-            if signed_in {
-                reports.push(Report::State(State { signed_in: true, playing: false, ..Default::default() }));
-            }
+            let pending = Rc::clone(&self.pending);
+            self.view.check_cookie(HOME, &["DedeUserID", "bili_jct", "SESSDATA"], move |signed_in| {
+                if signed_in {
+                    pending.borrow_mut().push(Report::State(State {
+                        signed_in: true,
+                        playing: false,
+                        ..Default::default()
+                    }));
+                }
+            });
         }
 
         let progress = self.sign_in.borrow().as_ref().map(SignInWindow::progress);
@@ -544,9 +566,14 @@ impl Bilibili {
             reports.push(Report::SignInWindow(false));
             self.told.borrow_mut().reset();
             let _ = self.view.navigate(HOME);
-            let signed_in =
-                p == Progress::SignedIn || self.view.has_cookie(HOME, &["DedeUserID", "bili_jct", "SESSDATA"]);
-            reports.push(Report::State(State { signed_in, playing: false, ..Default::default() }));
+            if p == Progress::SignedIn {
+                reports.push(Report::State(State { signed_in: true, playing: false, ..Default::default() }));
+            } else {
+                let pending = Rc::clone(&self.pending);
+                self.view.check_cookie(HOME, &["DedeUserID", "bili_jct", "SESSDATA"], move |signed_in| {
+                    pending.borrow_mut().push(Report::State(State { signed_in, playing: false, ..Default::default() }));
+                });
+            }
         }
 
         for message in self.view.take_page_messages() {
@@ -608,7 +635,7 @@ impl Bilibili {
         if let Some(message) =
             self.told.borrow_mut().message_if_changed(speakers, head, outside, distance, equalizer, spectrum)
         {
-            self.view.post_json(&message)?;
+            self.view.post_raw(&message)?;
         }
         Ok(())
     }

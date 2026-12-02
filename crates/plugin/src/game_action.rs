@@ -6,7 +6,7 @@
 //! hooks) and DirectInput keyboard hooks (`input.rs`), so both `sys.keyboard` and `di8.keyboard` profiles work.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -129,14 +129,26 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static SYNTHETIC_VK: AtomicU32 = AtomicU32::new(0);
 static SYNTHETIC_DIK: AtomicU8 = AtomicU8::new(0);
 static PENDING_DIK: LazyLock<Mutex<VecDeque<(u8, bool)>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
+static PENDING_DIK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static DIK_SEQ: AtomicU32 = AtomicU32::new(1);
 
 /// Called once per rendered frame from `d3d::on_present`. Accepts new bridge requests and advances any active
-/// synthetic key sequence.
+/// synthetic key sequence. Idle frames skip `Instant::now()` and `RUNNER.lock()` entirely.
 pub fn on_frame() {
+    let has_request = bridge::get().is_some_and(|b| {
+        b.game_action.request.load(Ordering::Acquire) != b.game_action.answered.load(Ordering::Relaxed)
+    });
+    let active = ACTIVE.load(Ordering::Acquire);
+    if !has_request && !active {
+        return;
+    }
     let now = Instant::now();
-    poll_bridge(now);
-    advance(now);
+    if has_request {
+        poll_bridge(now);
+    }
+    if active || ACTIVE.load(Ordering::Acquire) {
+        advance(now);
+    }
 }
 
 fn poll_bridge(now: Instant) {
@@ -194,7 +206,9 @@ fn advance(now: Instant) {
             SYNTHETIC_VK.store(vk, Ordering::Release);
             SYNTHETIC_DIK.store(dik, Ordering::Release);
             if dik != 0 {
-                PENDING_DIK.lock().unwrap_or_else(|e| e.into_inner()).push_back((dik, true));
+                let mut queue = PENDING_DIK.lock().unwrap_or_else(|e| e.into_inner());
+                queue.push_back((dik, true));
+                PENDING_DIK_COUNT.store(queue.len(), Ordering::Release);
             }
             post_key(vk, true);
         }
@@ -202,7 +216,9 @@ fn advance(now: Instant) {
             SYNTHETIC_VK.store(0, Ordering::Release);
             SYNTHETIC_DIK.store(0, Ordering::Release);
             if dik != 0 {
-                PENDING_DIK.lock().unwrap_or_else(|e| e.into_inner()).push_back((dik, false));
+                let mut queue = PENDING_DIK.lock().unwrap_or_else(|e| e.into_inner());
+                queue.push_back((dik, false));
+                PENDING_DIK_COUNT.store(queue.len(), Ordering::Release);
             }
             post_key(vk, false);
         }
@@ -289,13 +305,12 @@ pub fn hides_vk(vk: u32) -> bool {
     vk == interaction || matches!((interaction, vk), (0xA4 | 0xA5, 0x12) | (0xA0 | 0xA1, 0x10) | (0xA2 | 0xA3, 0x11))
 }
 
-/// Whether a DirectInput keyboard `dik` scan code should be hidden while a synthetic sequence runs.
-pub fn hides_dik(dik: u32) -> bool {
+/// Returns the DirectInput keyboard `dik` scan code to hide while a synthetic sequence runs, or `0` when none.
+pub fn hidden_dik() -> u32 {
     if !is_active() {
-        return false;
+        return 0;
     }
-    let interaction_dik = u32::from(vk_to_dik(interaction_vk()));
-    interaction_dik != 0 && dik == interaction_dik
+    u32::from(vk_to_dik(interaction_vk()))
 }
 
 /// Applies the currently held synthetic key to a 256-byte DirectInput keyboard state array.
@@ -308,7 +323,7 @@ pub fn apply_dinput_state(state: &mut [u8]) {
 
 /// Drains up to `max_events` queued DirectInput keyboard events `(dik, down, seq)`.
 pub fn drain_dinput_events(max_events: usize) -> Vec<(u8, bool, u32)> {
-    if max_events == 0 {
+    if max_events == 0 || PENDING_DIK_COUNT.load(Ordering::Acquire) == 0 {
         return Vec::new();
     }
     let mut queue = PENDING_DIK.lock().unwrap_or_else(|e| e.into_inner());
@@ -318,6 +333,7 @@ pub fn drain_dinput_events(max_events: usize) -> Vec<(u8, bool, u32)> {
         let seq = DIK_SEQ.fetch_add(1, Ordering::Relaxed);
         out.push((dik, down, seq));
     }
+    PENDING_DIK_COUNT.store(queue.len(), Ordering::Release);
     out
 }
 

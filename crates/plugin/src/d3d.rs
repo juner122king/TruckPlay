@@ -13,7 +13,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-use windows::Win32::Foundation::{HMODULE, HWND, RECT};
+use windows::Win32::Foundation::{HANDLE, HMODULE, HWND, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
@@ -25,6 +25,7 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIDevice, IDXGISwapChain,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible, WINDOW_EX_STYLE,
     WS_OVERLAPPEDWINDOW,
@@ -101,6 +102,18 @@ static FIRST_PRESENT_LOGGED: AtomicBool = AtomicBool::new(false);
 /// [`window_mode`]'s).
 const WINDOW_EVERY_FRAMES: u64 = 120;
 static WINDOW_MODE: AtomicU8 = AtomicU8::new(0);
+/// Cached monitor-coverage check for [`log_window_mode`] so `GetContainingOutput` is only queried when the
+/// swap chain, window handle, or window rectangle actually changes.
+#[derive(Clone, Copy)]
+struct WindowCoversCache {
+    swapchain: usize,
+    hwnd: isize,
+    rect: [i32; 4],
+    covers: bool,
+}
+
+static WINDOW_COVERS_CACHE: Mutex<Option<WindowCoversCache>> = Mutex::new(None);
+
 /// The game's window (its swap chain's), as last looked at (0: not yet).
 static GAME_WINDOW: AtomicIsize = AtomicIsize::new(0);
 static TEXTURES_DIRTY: AtomicBool = AtomicBool::new(false);
@@ -294,13 +307,17 @@ pub unsafe fn note_present_code() {
 /// nowhere near the vtable's hook and the truck's screen stayed black, owner 2026-11-08), ours is made again in
 /// front of it. At most [`HOOKED_AGAIN_MOST`] times a function.
 pub fn keep_present_hooked() {
-    let game_frames = GAME_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     let presented = FRAME.load(Ordering::Relaxed);
-    if presented != PRESENT_FRAME_SEEN.swap(presented, Ordering::Relaxed) {
-        GAME_FRAMES.store(0, Ordering::Relaxed);
+    if presented != PRESENT_FRAME_SEEN.load(Ordering::Relaxed) {
+        PRESENT_FRAME_SEEN.store(presented, Ordering::Relaxed);
+        if GAME_FRAMES.load(Ordering::Relaxed) != 0 {
+            GAME_FRAMES.store(0, Ordering::Relaxed);
+        }
         return;
     }
+    let game_frames = GAME_FRAMES.load(Ordering::Relaxed) + 1;
     if game_frames < FRAMES_WITHOUT_PRESENT {
+        GAME_FRAMES.store(game_frames, Ordering::Relaxed);
         return;
     }
     GAME_FRAMES.store(0, Ordering::Relaxed);
@@ -328,7 +345,9 @@ pub fn keep_present_hooked() {
 
 /// Diagnostics on unload (the hooks themselves are removed by `hooks::remove_all`).
 pub fn on_unload() {
-    dump_textures();
+    if !TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        dump_textures();
+    }
     screens::log_stats();
 }
 
@@ -383,17 +402,16 @@ fn probe_at(path: &std::path::Path) -> Result<DummyFunctions, String> {
         text
     });
     let started = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < PROBE_WAIT => std::thread::sleep(std::time::Duration::from_millis(10)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("it took over {} s", PROBE_WAIT.as_secs()));
-            }
-            Err(e) => return Err(format!("it couldn't be waited for: {e}")),
-        }
+    use std::os::windows::io::AsRawHandle;
+    let handle = HANDLE(child.as_raw_handle());
+    // SAFETY: `handle` is the live Win32 process handle owned by `child`.
+    let wait = unsafe { WaitForSingleObject(handle, PROBE_WAIT.as_millis() as u32) };
+    let status = if wait == WAIT_OBJECT_0 {
+        child.wait().map_err(|e| format!("it couldn't be waited for: {e}"))?
+    } else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("it took over {} s", PROBE_WAIT.as_secs()));
     };
     let output = reading.join().unwrap_or_default();
     if !status.success() {
@@ -569,7 +587,9 @@ unsafe extern "system" fn ps_set_shader_resources_hook(
     // the trampoline was stored before the hooks were switched on (`install`, then `enable_all`), so it's
     // the original function, called with the game's arguments as they came.
     unsafe {
-        guarded(|| screens::on_set_shader_resources(this, count, views));
+        if !views.is_null() && count > 0 && count <= 128 && screens::wants_srv_hook() {
+            guarded(|| screens::on_set_shader_resources(this, count, views));
+        }
         let original: PSSetShaderResourcesFn =
             std::mem::transmute(ORIG_PS_SET_SHADER_RESOURCES.load(Ordering::Acquire));
         original(this, start_slot, count, views)
@@ -584,11 +604,16 @@ unsafe extern "system" fn om_set_render_targets_hook(
     views: *const *mut c_void,
     depth_stencil: *mut c_void,
 ) {
-    // SAFETY: the game's own arguments, looked at first (`on_set_render_targets`); then
+    // SAFETY: the game's own arguments, looked at first (`on_set_render_target`); then
     // the trampoline was stored before the hooks were switched on (`install`, then `enable_all`), so it's
     // the original function, called with the game's arguments as they came.
     unsafe {
-        guarded(|| screens::on_set_render_targets(count, views));
+        if views.is_null() || count == 0 || count > 8 || (*views).is_null() {
+            screens::clear_render_target();
+        } else {
+            let first = *views;
+            guarded(|| screens::on_set_render_target(first));
+        }
         let original: OMSetRenderTargetsFn = std::mem::transmute(ORIG_OM_SET_RENDER_TARGETS.load(Ordering::Acquire));
         original(this, count, views, depth_stencil)
     }
@@ -613,7 +638,12 @@ unsafe extern "system" fn om_set_render_targets_and_uavs_hook(
     unsafe {
         // D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL leaves the current targets bound.
         if rtv_count != u32::MAX {
-            guarded(|| screens::on_set_render_targets(rtv_count, views));
+            if views.is_null() || rtv_count == 0 || rtv_count > 8 || (*views).is_null() {
+                screens::clear_render_target();
+            } else {
+                let first = *views;
+                guarded(|| screens::on_set_render_target(first));
+            }
         }
         let original: OMSetRenderTargetsAndUavsFn =
             std::mem::transmute(ORIG_OM_SET_RENDER_TARGETS_AND_UAVS.load(Ordering::Acquire));
@@ -780,10 +810,11 @@ unsafe fn on_present(swapchain: *mut c_void) {
     // SAFETY: the game's live swap chain (the caller's contract).
     unsafe {
         let frame = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
-        screens::on_frame(frame);
+        let shown = game_shown();
+        screens::on_frame(frame, shown);
         // The interaction key's toggle, then the keybinds (which may need it), then synthetic phone actions.
         crate::input::on_frame();
-        crate::keybinds::on_frame();
+        crate::keybinds::on_frame(shown);
         crate::game_action::on_frame();
         if let Some(bridge) = bridge::get() {
             bridge.plugin.heartbeat.store(frame, Ordering::Release);
@@ -815,21 +846,37 @@ unsafe fn log_window_mode(swapchain: *mut c_void) {
     // SAFETY: the game's live swap chain (the caller's contract), only asked about itself; the window and output
     // it names are asked about, not changed.
     unsafe {
+        let swapchain_addr = swapchain as usize;
         let Some(swapchain) = IDXGISwapChain::from_raw_borrowed(&swapchain) else { return };
         let mut fullscreen = BOOL::default();
         let exclusive = swapchain.GetFullscreenState(Some(&mut fullscreen), None).is_ok() && fullscreen.as_bool();
         let Ok(desc) = swapchain.GetDesc() else { return };
-        GAME_WINDOW.store(desc.OutputWindow.0 as isize, Ordering::Relaxed);
+        let hwnd = desc.OutputWindow.0 as isize;
+        GAME_WINDOW.store(hwnd, Ordering::Relaxed);
         let mut rect = RECT::default();
-        let covers = !exclusive
-            && GetWindowRect(desc.OutputWindow, &mut rect).is_ok()
-            && swapchain.GetContainingOutput().and_then(|output| output.GetDesc()).is_ok_and(|said| {
-                let monitor = said.DesktopCoordinates;
-                rect.left <= monitor.left
-                    && rect.top <= monitor.top
-                    && rect.right >= monitor.right
-                    && rect.bottom >= monitor.bottom
-            });
+        let covers = if !exclusive && GetWindowRect(desc.OutputWindow, &mut rect).is_ok() {
+            let rect_arr = [rect.left, rect.top, rect.right, rect.bottom];
+            let mut cache = WINDOW_COVERS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = *cache
+                && entry.swapchain == swapchain_addr
+                && entry.hwnd == hwnd
+                && entry.rect == rect_arr
+            {
+                entry.covers
+            } else {
+                let covers = swapchain.GetContainingOutput().and_then(|output| output.GetDesc()).is_ok_and(|said| {
+                    let monitor = said.DesktopCoordinates;
+                    rect.left <= monitor.left
+                        && rect.top <= monitor.top
+                        && rect.right >= monitor.right
+                        && rect.bottom >= monitor.bottom
+                });
+                *cache = Some(WindowCoversCache { swapchain: swapchain_addr, hwnd, rect: rect_arr, covers });
+                covers
+            }
+        } else {
+            false
+        };
         let behind = GetForegroundWindow() != desc.OutputWindow;
         let mode = window_mode(exclusive, covers, behind);
         if WINDOW_MODE.swap(mode, Ordering::Relaxed) != mode {

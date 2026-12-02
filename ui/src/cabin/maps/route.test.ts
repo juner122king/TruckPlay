@@ -118,6 +118,97 @@ describe('progress', () => {
   it('has no progress without a route', () => {
     expect(progressOf([], 0, [0, 0])).toBeNull()
   })
+
+  it('matches the reference geometric progressOf exactly across straight, curved, multi-span, and boundary cases', () => {
+    const referenceProgressOf = (spans: Point[][], next: number, truck: Point, facing?: Point) => {
+      if (spans.length === 0) return null
+      const first = Math.min(Math.max(next - 1, 0), spans.length - 1)
+      const last = Math.min(first + 3, spans.length - 1)
+      let along: { span: number; index: number; at: Point; distance: number } | null = null
+      let any: { span: number; index: number; at: Point; distance: number } | null = null
+      for (let span = first; span <= last; span++) {
+        const points = spans[span]
+        for (let index = 0; index < points.length - 1; index++) {
+          const a = points[index]
+          const b = points[index + 1]
+          const ab: Point = [b[0] - a[0], b[1] - a[1]]
+          const len2 = ab[0] * ab[0] + ab[1] * ab[1]
+          const t =
+            len2 === 0 ? 0 : Math.min(1, Math.max(0, ((truck[0] - a[0]) * ab[0] + (truck[1] - a[1]) * ab[1]) / len2))
+          const at: Point = [a[0] + ab[0] * t, a[1] + ab[1] * t]
+          const distance = Math.hypot(at[0] - truck[0], at[1] - truck[1])
+          const candidate = { span, index, at, distance }
+          if (!any || distance <= any.distance) any = candidate
+          const segLen = Math.hypot(ab[0], ab[1])
+          const u: Point = segLen === 0 ? [0, 0] : [ab[0] / segLen, ab[1] / segLen]
+          const against = facing !== undefined && u[0] * facing[0] + u[1] * facing[1] < -0.5
+          if (!against && (!along || distance <= along.distance)) along = candidate
+        }
+      }
+      return along ?? any
+    }
+
+    const curved = routeSpans([
+      node(0, 0, 1, 0),
+      node(60, 40, 0, 1),
+      node(20, 110, -1, 0),
+      node(-40, 80, 0, -1),
+      node(0, 0, 1, 0),
+    ])
+    const uTurn = routeSpans([
+      node(0, 0, 1, 0),
+      node(40, 0, 1, 0),
+      node(60, -10, 0, -1),
+      node(40, 0, -1, 0),
+      node(0, 0, -1, 0),
+    ])
+    const degenerate: Point[][] = [
+      [[10, 10]], // single point (0 segments)
+      [
+        [10, 10],
+        [10, 10], // zero-length segment
+        [30, 10],
+      ],
+      [
+        [30, 10],
+        [30, 30],
+      ],
+    ]
+
+    const cases: { spans: Point[][]; next: number; truck: Point; facing?: Point }[] = [
+      // Straight road: before start, exact vertex tie, midpoint, past end
+      { spans, next: 0, truck: [-15, 0] },
+      { spans, next: 1, truck: [0, 0], facing: [1, 0] },
+      { spans, next: 1, truck: [80, 0], facing: [1, 0] },
+      { spans, next: 1, truck: [80, 0] },
+      { spans, next: 2, truck: [120, -7.5], facing: [1, 0] },
+      { spans, next: 10, truck: [300, 12], facing: [1, 0] },
+      // Curved multi-span: various positions and facings (including turning round so all segments are against)
+      { spans: curved, next: 0, truck: [35, 18], facing: [0.7071, 0.7071] },
+      { spans: curved, next: 1, truck: [58, 70], facing: [0, 1] },
+      { spans: curved, next: 2, truck: [10, 105], facing: [-1, 0] },
+      { spans: curved, next: 2, truck: [10, 105], facing: [1, 0] },
+      { spans: curved, next: 3, truck: [-38, 82], facing: [0, -1] },
+      { spans: curved, next: 4, truck: [-12, 20], facing: [0.5, -0.866] },
+      // U-turn & facing fallback
+      { spans: uTurn, next: 1, truck: [20, 0], facing: [1, 0] },
+      { spans: uTurn, next: 1, truck: [20, 0], facing: [-1, 0] },
+      { spans: uTurn, next: 1, truck: [20, 3], facing: [-0.5, 0.8660254] },
+      { spans: uTurn, next: 1, truck: [20, 3], facing: [-0.5001, 0.8659] },
+      // Boundary & degenerate cases
+      { spans: [[[0, 0]]], next: 0, truck: [0, 0], facing: [1, 0] },
+      { spans: degenerate, next: 0, truck: [10, 10], facing: [1, 0] },
+      { spans: degenerate, next: 1, truck: [20, 12], facing: [-1, 0] },
+      { spans: degenerate, next: 1, truck: [30, 10], facing: [0, 1] },
+      { spans: degenerate, next: 2, truck: [30, 25], facing: [0, -1] },
+    ]
+
+    for (const c of cases) {
+      expect(progressOf(c.spans, c.next, c.truck, c.facing)).toEqual(
+        referenceProgressOf(c.spans, c.next, c.truck, c.facing),
+      )
+    }
+  })
 })
 
 describe('snapToRoute', () => {

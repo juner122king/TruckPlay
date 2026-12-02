@@ -603,6 +603,8 @@ function simOptions(): SuppressOptions {
 }
 
 function receiveHostMessage(now: () => number): (message: HostMessage) => void {
+  let lastSimEvalAt = -Infinity
+  let lastSimJobRef: JobInfo | null = null
   return (message) => {
     switch (message.type) {
       case 'mediaResource':
@@ -611,7 +613,8 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
       case 'telemetry': {
         const previous = useLive.getState().telemetry
         useLive.setState({ telemetry: message.data })
-        if (previous?.electricEnabled !== message.data.electricEnabled) {
+        const electricsChanged = previous?.electricEnabled !== message.data.electricEnabled
+        if (electricsChanged) {
           // The tablet isn't the truck's screen: no brand as it starts.
           const truckScreen = useLive.getState().screenLayout !== 'tablet'
           useCabin
@@ -619,21 +622,34 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
             .powerEvent({ type: 'electrics', on: message.data.electricEnabled, at: now(), truckScreen })
         }
         const live = useLive.getState()
-        const strings = simStrings()
-        useSimulation
-          .getState()
-          .ingestTelemetry(message.data, live.job, live.clockShift, live.mph, strings, simOptions())
-        usePhone
-          .getState()
-          .evaluateIncomingCalls(
-            message.data,
-            live.job,
-            live.truck,
-            live.clockShift,
-            live.mph,
-            useSimulation.getState().dnd,
-            strings,
-          )
+        const t = now()
+        const stateEdge =
+          !previous ||
+          electricsChanged ||
+          previous.engineEnabled !== message.data.engineEnabled ||
+          previous.paused !== message.data.paused ||
+          previous.brakeAirPressureWarning !== message.data.brakeAirPressureWarning ||
+          previous.cargoDamage !== message.data.cargoDamage ||
+          live.job !== lastSimJobRef
+        if (stateEdge || t - lastSimEvalAt >= 500) {
+          lastSimEvalAt = t
+          lastSimJobRef = live.job
+          const strings = simStrings()
+          useSimulation
+            .getState()
+            .ingestTelemetry(message.data, live.job, live.clockShift, live.mph, strings, simOptions())
+          usePhone
+            .getState()
+            .evaluateIncomingCalls(
+              message.data,
+              live.job,
+              live.truck,
+              live.clockShift,
+              live.mph,
+              useSimulation.getState().dnd,
+              strings,
+            )
+        }
         break
       }
       case 'truck':

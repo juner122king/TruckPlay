@@ -1,4 +1,4 @@
-import { type CSSProperties, useMemo, useState } from 'react'
+import { type CSSProperties, useEffect, useMemo, useState } from 'react'
 import {
   CLUSTER_BACKGROUNDS,
   CLUSTER_DESIGNS,
@@ -48,17 +48,64 @@ const DESIGN_META: Record<ClusterDesign, { zh: string; en: string }> = {
 
 const BG_META: Record<ClusterBackground, { zh: string; en: string; swatch: string }> = {
   none: { zh: '纯黑', en: 'Black', swatch: '#000000' },
-  glow: { zh: '微光', en: 'Glow', swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(56,189,248,0.42), #020305 74%)' },
-  aurora: { zh: '极光', en: 'Aurora', swatch: 'radial-gradient(circle at 25% 95%, rgba(48,209,88,0.42), transparent 65%), radial-gradient(circle at 78% 95%, rgba(10,132,255,0.42), #020305 72%)' },
-  sunset: { zh: '日落', en: 'Sunset', swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(255,149,0,0.45), #020305 74%)' },
-  ocean: { zh: '深海', en: 'Ocean', swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(10,132,255,0.48), #020305 74%)' },
-  forest: { zh: '森林', en: 'Forest', swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(48,209,88,0.42), #020305 74%)' },
-  midnight: { zh: '午夜', en: 'Midnight', swatch: 'radial-gradient(ellipse 85% 65% at 50% 0%, rgba(94,92,230,0.45), #020305 74%)' },
-  ember: { zh: '余烬', en: 'Ember', swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(255,69,58,0.46), #020305 74%)' },
-  carbon: { zh: '碳纤', en: 'Carbon', swatch: 'repeating-linear-gradient(45deg, rgba(255,255,255,0.08) 0 2px, transparent 2px 5px), #07080b' },
-  mesh: { zh: '流体', en: 'Mesh', swatch: 'radial-gradient(circle at 22% 85%, rgba(56,189,248,0.42), transparent 62%), radial-gradient(circle at 78% 20%, rgba(94,92,230,0.36), #020305 72%)' },
-  grid: { zh: '网格', en: 'Grid', swatch: 'linear-gradient(rgba(255,255,255,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.12) 1px, transparent 1px), #030407' },
-  horizon: { zh: '地平线', en: 'Horizon', swatch: 'linear-gradient(180deg, #020305 46%, rgba(56,189,248,0.65) 50%, #020305 54%)' },
+  glow: {
+    zh: '微光',
+    en: 'Glow',
+    swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(56,189,248,0.42), #020305 74%)',
+  },
+  aurora: {
+    zh: '极光',
+    en: 'Aurora',
+    swatch:
+      'radial-gradient(circle at 25% 95%, rgba(48,209,88,0.42), transparent 65%), radial-gradient(circle at 78% 95%, rgba(10,132,255,0.42), #020305 72%)',
+  },
+  sunset: {
+    zh: '日落',
+    en: 'Sunset',
+    swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(255,149,0,0.45), #020305 74%)',
+  },
+  ocean: {
+    zh: '深海',
+    en: 'Ocean',
+    swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(10,132,255,0.48), #020305 74%)',
+  },
+  forest: {
+    zh: '森林',
+    en: 'Forest',
+    swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(48,209,88,0.42), #020305 74%)',
+  },
+  midnight: {
+    zh: '午夜',
+    en: 'Midnight',
+    swatch: 'radial-gradient(ellipse 85% 65% at 50% 0%, rgba(94,92,230,0.45), #020305 74%)',
+  },
+  ember: {
+    zh: '余烬',
+    en: 'Ember',
+    swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(255,69,58,0.46), #020305 74%)',
+  },
+  carbon: {
+    zh: '碳纤',
+    en: 'Carbon',
+    swatch: 'repeating-linear-gradient(45deg, rgba(255,255,255,0.08) 0 2px, transparent 2px 5px), #07080b',
+  },
+  mesh: {
+    zh: '流体',
+    en: 'Mesh',
+    swatch:
+      'radial-gradient(circle at 22% 85%, rgba(56,189,248,0.42), transparent 62%), radial-gradient(circle at 78% 20%, rgba(94,92,230,0.36), #020305 72%)',
+  },
+  grid: {
+    zh: '网格',
+    en: 'Grid',
+    swatch:
+      'linear-gradient(rgba(255,255,255,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.12) 1px, transparent 1px), #030407',
+  },
+  horizon: {
+    zh: '地平线',
+    en: 'Horizon',
+    swatch: 'linear-gradient(180deg, #020305 46%, rgba(56,189,248,0.65) 50%, #020305 54%)',
+  },
 }
 
 const CENTER_META: Record<ClusterCenter, { zh: string; en: string }> = {
@@ -80,6 +127,69 @@ const GAUGE_META: Record<ClusterGaugeStyle, { zh: string; en: string }> = {
   ring: { zh: '光环', en: 'Ring' },
 }
 
+const PREVIEW_THROTTLE_MS = 200
+
+function ClusterLivePreview({ lang, settings }: { lang: string; settings: ClusterSettings }) {
+  const [liveSnap, setLiveSnap] = useState(() => {
+    const s = useLive.getState()
+    return { telemetry: s.telemetry, truck: s.truck, job: s.job, weather: s.weather, mph: s.mph }
+  })
+
+  useEffect(() => {
+    let last = performance.now()
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const flush = () => {
+      timer = null
+      last = performance.now()
+      const s = useLive.getState()
+      setLiveSnap({ telemetry: s.telemetry, truck: s.truck, job: s.job, weather: s.weather, mph: s.mph })
+    }
+    const unsub = useLive.subscribe((s, p) => {
+      if (
+        s.telemetry === p.telemetry &&
+        s.truck === p.truck &&
+        s.job === p.job &&
+        s.weather === p.weather &&
+        s.mph === p.mph
+      ) {
+        return
+      }
+      const elapsed = performance.now() - last
+      if (elapsed >= PREVIEW_THROTTLE_MS) {
+        if (timer !== null) clearTimeout(timer)
+        flush()
+      } else if (timer === null) {
+        timer = setTimeout(flush, PREVIEW_THROTTLE_MS - elapsed)
+      }
+    })
+    return () => {
+      unsub()
+      if (timer !== null) clearTimeout(timer)
+    }
+  }, [])
+
+  const previewState = useMemo(() => {
+    const demo = createDemoState({
+      language: lang,
+      mph: liveSnap.mph ?? false,
+      settings,
+    })
+    if (liveSnap.telemetry && liveSnap.telemetry.electricEnabled) {
+      return {
+        ...demo,
+        telemetry: liveSnap.telemetry,
+        truck: liveSnap.truck ?? demo.truck,
+        job: liveSnap.job ?? demo.job,
+        weather: liveSnap.weather ?? demo.weather,
+        settings,
+      }
+    }
+    return demo
+  }, [lang, settings, liveSnap])
+
+  return <ClusterRenderer state={previewState} settingsOverride={settings} preview />
+}
+
 export function ClusterApp() {
   const lang = useLanguage()
   const zh = isZhLang(lang)
@@ -87,11 +197,6 @@ export function ClusterApp() {
   const setClusterSettings = useCabin((s) => s.setClusterSettings)
   const cycleClusterDesign = useCabin((s) => s.cycleClusterDesign)
   const clusterStatus = useLive((s) => s.clusterStatus)
-  const telemetry = useLive((s) => s.telemetry)
-  const truck = useLive((s) => s.truck)
-  const job = useLive((s) => s.job)
-  const weather = useLive((s) => s.weather)
-  const mph = useLive((s) => s.mph)
 
   const [tab, setTab] = useState<'look' | 'settings'>('look')
 
@@ -102,33 +207,12 @@ export function ClusterApp() {
   const toggleDesignInCycle = (design: ClusterDesign) => {
     const exists = settings.enabledDesigns.includes(design)
     if (exists && settings.enabledDesigns.length <= 1) return
-    const next = exists
-      ? settings.enabledDesigns.filter((d) => d !== design)
-      : [...settings.enabledDesigns, design]
+    const next = exists ? settings.enabledDesigns.filter((d) => d !== design) : [...settings.enabledDesigns, design]
     patch({
       enabledDesigns: next,
       activeDesign: next.includes(settings.activeDesign) ? settings.activeDesign : next[0],
     })
   }
-
-  const previewState = useMemo(() => {
-    const demo = createDemoState({
-      language: lang,
-      mph: mph ?? false,
-      settings,
-    })
-    if (telemetry && telemetry.electricEnabled) {
-      return {
-        ...demo,
-        telemetry,
-        truck: truck ?? demo.truck,
-        job: job ?? demo.job,
-        weather: weather ?? demo.weather,
-        settings,
-      }
-    }
-    return demo
-  }, [lang, mph, settings, telemetry, truck, job, weather])
 
   const statusText = (() => {
     if (!settings.enabled) return zh ? '已关闭' : 'Off'
@@ -211,7 +295,7 @@ export function ClusterApp() {
               onClick={() => cycleClusterDesign()}
               title={zh ? '点击预览切换视图' : 'Tap preview to cycle views'}
             >
-              <ClusterRenderer state={previewState} settingsOverride={settings} preview />
+              <ClusterLivePreview lang={lang} settings={settings} />
               <span className="clapp-preview-hint">
                 {zh ? '点击切换 · 游戏中按 I 键' : 'Tap to cycle · Press I in-game'}
               </span>

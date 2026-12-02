@@ -9,7 +9,7 @@ use westplay_shared::cluster::{CLUSTER_HEIGHT, CLUSTER_WIDTH, cluster_texture_na
 use westplay_shared::{FRAME_KEY, HostBlock, SCREEN_HEIGHT, SCREEN_WIDTH, frame_texture_name};
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11Device1,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11Device1,
     ID3D11DeviceContext, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -80,9 +80,9 @@ impl FrameSource {
         Self { kind, ..Self::default() }
     }
 
-    /// Picks up a new frame if the app published one. Returns the latest frame (B8G8R8A8, typeless) and a
-    /// version that changes with every new frame, or `None` when the app is not running or has not
-    /// delivered a frame yet.
+    /// Picks up a new frame if the app published one. Returns a borrow of the latest local frame (B8G8R8A8,
+    /// typeless) and a version that changes with every new frame, or `None` when the app is not running or has
+    /// not delivered a frame yet.
     ///
     /// # Safety
     /// On the game's render thread, with its live device and immediate context.
@@ -90,7 +90,7 @@ impl FrameSource {
         &mut self,
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
-    ) -> Option<(ID3D11Texture2D, u64)> {
+    ) -> Option<(&ID3D11Texture2D, u64)> {
         // SAFETY: the device and context are the game's, alive through its frame (the caller's contract); the
         // shared texture is copied only while its keyed mutex is held, and released at once.
         unsafe {
@@ -121,7 +121,7 @@ impl FrameSource {
                     self.has_frame = true;
                 }
             }
-            self.has_frame.then(|| (local.clone(), self.last_sequence))
+            self.has_frame.then_some((local, self.last_sequence))
         }
     }
 
@@ -157,7 +157,9 @@ impl FrameSource {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             shared.GetDesc(&mut desc);
             let (expected_w, expected_h) = self.kind.expected_size();
-            if let Err(problem) = frame_fits(desc.Width, desc.Height, expected_w, expected_h, desc.Format, desc.SampleDesc.Count) {
+            if let Err(problem) =
+                frame_fits(desc.Width, desc.Height, expected_w, expected_h, desc.Format, desc.SampleDesc.Count)
+            {
                 return Err(windows::core::Error::new(E_INVALIDARG, format!("refused: {problem}")));
             }
 
@@ -180,6 +182,93 @@ impl FrameSource {
             self.shared = Some((shared, mutex));
             self.local = Some(local);
             Ok(())
+        }
+    }
+}
+
+/// Copies a `width x base_height` source texture into a `width x dst_height` destination texture, repeating
+/// the source's bottom row into `base_height..dst_height`. For `extra > 4`, uses a small `TYPELESS` scratch
+/// strip to ping-pong exponentially (`dst <-> strip`, never copying a subresource onto itself), cutting GPU
+/// `CopySubresourceRegion` calls from up to 63 down to at most 11 with bit-identical output.
+///
+/// # Safety
+/// `context`, `device`, `dst`, and `src` are live D3D11 objects on the same device (render thread), `src` is
+/// `width x base_height`, `dst` is `width x dst_height` with `dst_height >= base_height >= 1`, and any cached
+/// `strip` belongs to `device` with width `width` and height `strip_max_rows`.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn copy_with_bottom_repeat(
+    context: &ID3D11DeviceContext,
+    device: &ID3D11Device,
+    dst: &ID3D11Texture2D,
+    src: &ID3D11Texture2D,
+    width: u32,
+    base_height: u32,
+    dst_height: u32,
+    strip: &mut Option<ID3D11Texture2D>,
+    strip_max_rows: u32,
+) {
+    // SAFETY: caller guarantees live same-device resources and valid bounds.
+    unsafe {
+        context.CopySubresourceRegion(dst, 0, 0, 0, 0, src, 0, None);
+        let extra = dst_height.saturating_sub(base_height);
+        if extra == 0 {
+            return;
+        }
+        let bottom_row =
+            D3D11_BOX { left: 0, top: base_height - 1, front: 0, right: width, bottom: base_height, back: 1 };
+        if extra <= 4 {
+            for row in base_height..dst_height {
+                context.CopySubresourceRegion(dst, 0, 0, row, 0, src, 0, Some(&bottom_row));
+            }
+            return;
+        }
+        if strip.is_none() {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: strip_max_rows.max(1),
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_TYPELESS,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut tex = None;
+            if device.CreateTexture2D(&desc, None, Some(&mut tex)).is_ok() {
+                *strip = tex;
+            }
+        }
+        let Some(strip_tex) = strip.as_ref() else {
+            for row in base_height..dst_height {
+                context.CopySubresourceRegion(dst, 0, 0, row, 0, src, 0, Some(&bottom_row));
+            }
+            return;
+        };
+
+        // Seed row `base_height`, so `dst` now holds 2 identical bottom rows (`base_height - 1 ..= base_height`).
+        context.CopySubresourceRegion(dst, 0, 0, base_height, 0, src, 0, Some(&bottom_row));
+        let mut filled = 1u32;
+        while filled < extra {
+            let remaining = extra - filled;
+            if remaining == 1 {
+                context.CopySubresourceRegion(dst, 0, 0, base_height + filled, 0, src, 0, Some(&bottom_row));
+                break;
+            }
+            let batch = (filled + 1).min(remaining).min(strip_max_rows);
+            let dst_src_box = D3D11_BOX {
+                left: 0,
+                top: base_height - 1,
+                front: 0,
+                right: width,
+                bottom: base_height - 1 + batch,
+                back: 1,
+            };
+            context.CopySubresourceRegion(strip_tex, 0, 0, 0, 0, dst, 0, Some(&dst_src_box));
+            let strip_box = D3D11_BOX { left: 0, top: 0, front: 0, right: width, bottom: batch, back: 1 };
+            context.CopySubresourceRegion(dst, 0, 0, base_height + filled, 0, strip_tex, 0, Some(&strip_box));
+            filled += batch;
         }
     }
 }
@@ -217,7 +306,10 @@ mod tests {
         assert_eq!(frame_fits(CLUSTER_WIDTH, CLUSTER_HEIGHT, CLUSTER_WIDTH, CLUSTER_HEIGHT, format, 1), Ok(()));
         assert!(frame_fits(1920, 1080, SCREEN_WIDTH, SCREEN_HEIGHT, format, 1).is_err());
         assert!(frame_fits(SCREEN_WIDTH, SCREEN_HEIGHT, CLUSTER_WIDTH, CLUSTER_HEIGHT, format, 1).is_err());
-        assert!(frame_fits(SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH, SCREEN_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, 1).is_err());
+        assert!(
+            frame_fits(SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH, SCREEN_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, 1)
+                .is_err()
+        );
         assert!(frame_fits(SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH, SCREEN_HEIGHT, format, 4).is_err());
     }
 }

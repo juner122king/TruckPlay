@@ -121,22 +121,68 @@ export function progressOf(spans: Spans, next: number, truck: Point, facing?: Po
   if (spans.length === 0) return null
   const first = Math.min(Math.max(next - 1, 0), spans.length - 1)
   const last = Math.min(first + SPANS_AHEAD, spans.length - 1)
-  let along: Progress | null = null
-  let any: Progress | null = null
+  const tx = truck[0]
+  const tz = truck[1]
+  const hasFacing = facing !== undefined
+  const fx = hasFacing ? facing[0] : 0
+  const fz = hasFacing ? facing[1] : 0
+  let anySpan = -1
+  let anyIndex = 0
+  let anyX = 0
+  let anyZ = 0
+  let anyDist = Infinity
+  let alongSpan = -1
+  let alongIndex = 0
+  let alongX = 0
+  let alongZ = 0
+  let alongDist = Infinity
   for (let span = first; span <= last; span++) {
     const points = spans[span]
-    for (let index = 0; index < points.length - 1; index++) {
-      const [a, b] = [points[index], points[index + 1]]
-      const at = closestOnSegment(a, b, truck)
-      const distance = Math.hypot(at[0] - truck[0], at[1] - truck[1])
-      const candidate = { span, index, at, distance }
+    const segCount = points.length - 1
+    for (let index = 0; index < segCount; index++) {
+      const a = points[index]
+      const b = points[index + 1]
+      const ax = a[0]
+      const az = a[1]
+      const abx = b[0] - ax
+      const abz = b[1] - az
+      const length2 = abx * abx + abz * abz
+      let t = 0
+      if (length2 !== 0) {
+        const rawT = ((tx - ax) * abx + (tz - az) * abz) / length2
+        t = rawT < 0 ? 0 : rawT > 1 ? 1 : rawT
+      }
+      const atX = ax + abx * t
+      const atZ = az + abz * t
+      const distance = Math.hypot(atX - tx, atZ - tz)
       // A tie goes to the later point: the truck is past a node it stands on.
-      if (!any || distance <= any.distance) any = candidate
-      const against = facing !== undefined && dot(unit(sub(b, a)), facing) < AGAINST
-      if (!against && (!along || distance <= along.distance)) along = candidate
+      if (anySpan < 0 || distance <= anyDist) {
+        anySpan = span
+        anyIndex = index
+        anyX = atX
+        anyZ = atZ
+        anyDist = distance
+      }
+      if (hasFacing && (alongSpan < 0 || distance <= alongDist)) {
+        const segLen = Math.hypot(abx, abz)
+        const segDot = segLen === 0 ? 0 : (abx / segLen) * fx + (abz / segLen) * fz
+        if (!(segDot < AGAINST)) {
+          alongSpan = span
+          alongIndex = index
+          alongX = atX
+          alongZ = atZ
+          alongDist = distance
+        }
+      }
     }
   }
-  return along ?? any
+  if (hasFacing && alongSpan >= 0) {
+    return { span: alongSpan, index: alongIndex, at: [alongX, alongZ], distance: alongDist }
+  }
+  if (anySpan >= 0) {
+    return { span: anySpan, index: anyIndex, at: [anyX, anyZ], distance: anyDist }
+  }
+  return null
 }
 
 /** Within this distance of the route (metres), the truck is shown on it; beyond `SNAP_NONE`, where it
@@ -286,13 +332,6 @@ export function routeAhead(spans: Spans, span: number, metres: number): Point[] 
     left -= length
   }
   return ahead
-}
-
-function closestOnSegment(a: Point, b: Point, p: Point): Point {
-  const ab = sub(b, a)
-  const length2 = dot(ab, ab)
-  const t = length2 === 0 ? 0 : Math.min(1, Math.max(0, dot(sub(p, a), ab) / length2))
-  return [a[0] + ab[0] * t, a[1] + ab[1] * t]
 }
 
 function add(a: Point, b: Point): Point {

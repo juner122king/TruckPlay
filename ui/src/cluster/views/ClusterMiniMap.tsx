@@ -1,19 +1,23 @@
-import 'maplibre-gl/dist/maplibre-gl.css'
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-csp-worker.js?url'
 import type { GeoJSONSource, Map as MapLibreMap, Marker } from 'maplibre-gl'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { bearingOf, zoomForSpeed } from '../../cabin/maps/camera'
 import { toLngLat } from '../../cabin/maps/projection'
-import { routeSpans, type Spans } from '../../cabin/maps/route'
+import { type Point, progressOf, routeSpans, type Spans } from '../../cabin/maps/route'
 import { addSeaProtocol } from '../../cabin/maps/seaTiles'
 import { isInHost } from '../../shared/host'
+import { idleDisposal, RESOURCE_IDLE_MS } from '../../shared/idleResources'
 import type { ClusterState } from '../state/clusterStore'
 import {
   buildClusterMapStyle,
-  buildClusterRouteGeoJson,
+  buildClusterRouteHeadGeoJson,
+  buildClusterRouteRestGeoJson,
   CLUSTER_ROUTE_FILL_LAYER,
-  CLUSTER_ROUTE_SOURCE,
+  CLUSTER_ROUTE_HEAD_FILL_LAYER,
+  CLUSTER_ROUTE_HEAD_SOURCE,
+  CLUSTER_ROUTE_REST_SOURCE,
   type ClusterMapManifest,
+  EMPTY_ROUTE_GEOJSON,
   loadClusterMapManifest,
 } from './clusterMapStyle'
 
@@ -23,35 +27,130 @@ interface Props {
   compact?: boolean
 }
 
+interface RouteSyncState {
+  spans: Spans | null
+  restSpan: number | null
+  headX: number
+  headZ: number
+  routeNext: number
+}
+
+interface PooledClusterMap {
+  manifestKey: string
+  map: MapLibreMap
+  element: HTMLDivElement
+  marker: Marker
+  puckEl: HTMLDivElement
+  styleLoaded: boolean
+  accentColor: string
+  compact: boolean
+  lastRouteSync: RouteSyncState | null
+}
+
+const ROUTE_HEAD_STEP_M = 2.5
+
 let workerConfigured = false
+let pooledMap: PooledClusterMap | null = null
+let activeOwner: symbol | null = null
+
+function disposePooledMap() {
+  if (!pooledMap) return
+  const doomed = pooledMap
+  pooledMap = null
+  activeOwner = null
+  doomed.marker.remove()
+  doomed.map.remove()
+  doomed.element.remove()
+}
+
+const poolDisposal = idleDisposal(disposePooledMap, RESOURCE_IDLE_MS)
 
 function clusterZoom(speedMs: number, compact: boolean): number {
   return zoomForSpeed(speedMs) - (compact ? 0.85 : 0.35)
 }
 
-function cameraPadding(el: HTMLElement | null, compact: boolean) {
-  const h = el?.clientHeight ?? (compact ? 220 : 500)
+function paddingFromHeight(height: number, compact: boolean) {
+  const h = height > 0 ? height : compact ? 220 : 500
   return { top: Math.round(h * (compact ? 0.24 : 0.28)), bottom: 0, left: 0, right: 0 }
 }
 
 function createPuckElement(compact: boolean): HTMLDivElement {
   const el = document.createElement('div')
   el.className = compact ? 'cl-map-puck cl-map-puck-compact' : 'cl-map-puck'
+  // Outer glow is baked directly into an SVG radialGradient to avoid CSS filter: drop-shadow rasterization.
   el.innerHTML =
-    '<svg viewBox="0 0 36 36" fill="none" aria-hidden="true">' +
+    '<svg viewBox="-6 -6 48 48" fill="none" aria-hidden="true">' +
+    '<defs>' +
+    '<radialGradient id="cl-puck-glow" cx="50%" cy="50%" r="50%">' +
+    '<stop offset="56%" stop-color="#ffffff" stop-opacity="0.24" />' +
+    '<stop offset="100%" stop-color="#ffffff" stop-opacity="0" />' +
+    '</radialGradient>' +
+    '</defs>' +
+    '<circle cx="18" cy="18" r="22" fill="url(#cl-puck-glow)" />' +
     '<circle cx="18" cy="18" r="13.5" fill="#0c0f15" stroke="#ffffff" stroke-width="2.4" />' +
     '<path d="M18 9.2L24.2 23.6L18 20.1L11.8 23.6Z" fill="var(--cl-accent, #0a84ff)" />' +
     '</svg>'
   return el
 }
 
+function syncRouteAccent(map: MapLibreMap, accentColor: string) {
+  if (map.getLayer(CLUSTER_ROUTE_FILL_LAYER)) {
+    map.setPaintProperty(CLUSTER_ROUTE_FILL_LAYER, 'line-color', accentColor)
+  }
+  if (map.getLayer(CLUSTER_ROUTE_HEAD_FILL_LAYER)) {
+    map.setPaintProperty(CLUSTER_ROUTE_HEAD_FILL_LAYER, 'line-color', accentColor)
+  }
+}
+
+function syncSplitRoute(
+  pool: PooledClusterMap,
+  spans: Spans,
+  routeNext: number,
+  x: number,
+  z: number,
+  heading: number,
+) {
+  if (!pool.styleLoaded) return
+  const restSource = pool.map.getSource(CLUSTER_ROUTE_REST_SOURCE) as GeoJSONSource | undefined
+  const headSource = pool.map.getSource(CLUSTER_ROUTE_HEAD_SOURCE) as GeoJSONSource | undefined
+  if (!restSource || !headSource) return
+
+  const last = pool.lastRouteSync
+  if (spans.length === 0) {
+    if (!last || last.restSpan !== -1) {
+      restSource.setData(EMPTY_ROUTE_GEOJSON)
+      headSource.setData(EMPTY_ROUTE_GEOJSON)
+      pool.lastRouteSync = { spans, restSpan: -1, headX: x, headZ: z, routeNext }
+    }
+    return
+  }
+
+  const rad = heading * Math.PI * 2
+  const facing: Point = [-Math.sin(rad), -Math.cos(rad)]
+  const truck: Point = [x, z]
+  const progress = progressOf(spans, routeNext, truck, facing)
+  const restSpan = progress ? progress.span + 1 : Math.min(Math.max(routeNext - 1, 0), spans.length - 1)
+
+  const restChanged = !last || last.spans !== spans || last.restSpan !== restSpan
+  if (restChanged) {
+    restSource.setData(buildClusterRouteRestGeoJson(spans, restSpan))
+  }
+
+  const headMovedEnough =
+    restChanged || last.routeNext !== routeNext || Math.hypot(x - last.headX, z - last.headZ) >= ROUTE_HEAD_STEP_M
+  if (headMovedEnough) {
+    headSource.setData(buildClusterRouteHeadGeoJson(spans, progress, truck, facing))
+    pool.lastRouteSync = { spans, restSpan, headX: x, headZ: z, routeNext }
+  }
+}
+
 /**
  * Apple Maps Dark Mode navigation viewport for `map`, `mapDials`, and `dials` (center=map).
  * - In `preview` mode (inside `cabin.html` Cluster app) or when no exported game map is active,
  *   renders a lightweight Apple Maps dark vector canvas.
- * - In live in-game `cluster.html` when `mapFolder` is ready, loads `map.json` (including versioned
- *   tile folders, `westplay-sea://` tiles, and road surfaces), configures MapLibre's CSP worker, and
- *   renders the real game roads, active GPS route polyline, and CarPlay Ultra truck navigation puck.
+ * - In live in-game `cluster.html` when `mapFolder` is ready, reuses a single pooled MapLibre
+ *   instance across view switches (disposing after 30 s idle on non-map views), splits the GPS
+ *   route into static Rest + 2.5 m Head GeoJSON sources, and dynamically loads MapLibre JS + CSS.
  */
 export function ClusterMiniMap({ state, preview = false, compact = false }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -93,10 +192,16 @@ export function ClusterMiniMap({ state, preview = false, compact = false }: Prop
     return routeSpans(nodes, state.routePaths, state.routeShifts)
   }, [state.routeNodes, state.routePaths, state.routeShifts])
 
-  const mapRef = useRef<MapLibreMap | null>(null)
-  const markerRef = useRef<Marker | null>(null)
-  const styleLoadedRef = useRef(false)
-  const lastRouteSyncRef = useRef<{ spans: Spans | null; routeNext: number; x: number; z: number } | null>(null)
+  const paddingRef = useRef(paddingFromHeight(0, compact))
+  const canvasSizeRef = useRef<{ width: number; height: number } | null>(null)
+  const canvasGradCacheRef = useRef<{
+    ctx: CanvasRenderingContext2D
+    vw: number
+    vh: number
+    compact: boolean
+    bg: CanvasGradient
+    halo: CanvasGradient
+  } | null>(null)
 
   const latestRef = useRef({
     x: state.telemetry.x,
@@ -121,16 +226,91 @@ export function ClusterMiniMap({ state, preview = false, compact = false }: Prop
     }
   })
 
-  // Mount MapLibre once the manifest for the current map build is ready.
+  // Acquire or reparent the single pooled MapLibre instance once the manifest is ready.
   useEffect(() => {
     if (!useLiveMapLibre || !activeManifest || !manifestKey || !containerRef.current) return
+    const container = containerRef.current
     let cancelled = false
     let observer: ResizeObserver | null = null
+    let loadHandler: (() => void) | null = null
+    let attachedMap: MapLibreMap | null = null
+    const owner = Symbol('cluster-minimap-owner')
+
+    poolDisposal.cancel()
+    activeOwner = owner
+    paddingRef.current = paddingFromHeight(container.clientHeight, compact)
+
+    const attachResizeObserver = (pool: PooledClusterMap) => {
+      if (typeof ResizeObserver === 'undefined') return
+      observer = new ResizeObserver((entries) => {
+        if (cancelled || activeOwner !== owner || pooledMap !== pool) return
+        const h = entries[0]?.contentRect.height ?? 0
+        if (h > 0) {
+          paddingRef.current = paddingFromHeight(h, latestRef.current.compact)
+        }
+        pool.map.resize()
+        const cur = latestRef.current
+        pool.map.jumpTo({
+          center: toLngLat(cur.x, cur.z),
+          bearing: bearingOf(cur.heading),
+          zoom: clusterZoom(cur.speed, cur.compact),
+          pitch: cur.compact ? 42 : 52,
+          padding: paddingRef.current,
+        })
+      })
+      observer.observe(container)
+    }
+
+    const syncLoaded = (pool: PooledClusterMap) => {
+      if (cancelled || activeOwner !== owner || pooledMap !== pool) return
+      pool.styleLoaded = true
+      setMapReadyKey(manifestKey)
+      const cur = latestRef.current
+      const pos = toLngLat(cur.x, cur.z)
+      pool.marker.setLngLat(pos)
+      pool.map.resize()
+      pool.map.jumpTo({
+        center: pos,
+        bearing: bearingOf(cur.heading),
+        zoom: clusterZoom(cur.speed, cur.compact),
+        pitch: cur.compact ? 42 : 52,
+        padding: paddingRef.current,
+      })
+      if (pool.accentColor !== cur.accentColor) {
+        pool.accentColor = cur.accentColor
+      }
+      syncRouteAccent(pool.map, cur.accentColor)
+      syncSplitRoute(pool, cur.spans, cur.routeNext, cur.x, cur.z, cur.heading)
+    }
 
     const init = async () => {
       try {
-        const maplibregl = (await import('maplibre-gl')).default
-        if (cancelled || !containerRef.current) return
+        // Reuse existing pooled instance if same map build (reparent across map / mapDials / dials center=map).
+        if (pooledMap && pooledMap.manifestKey === manifestKey) {
+          const pool = pooledMap
+          pool.compact = compact
+          pool.puckEl.className = compact ? 'cl-map-puck cl-map-puck-compact' : 'cl-map-puck'
+          if (pool.element.parentNode !== container) {
+            container.appendChild(pool.element)
+          }
+          attachedMap = pool.map
+          attachResizeObserver(pool)
+          if (pool.styleLoaded) {
+            syncLoaded(pool)
+          } else {
+            loadHandler = () => syncLoaded(pool)
+            pool.map.on('load', loadHandler)
+          }
+          return
+        }
+
+        // Different map build: dispose previous pooled instance before creating a fresh one.
+        disposePooledMap()
+        activeOwner = owner
+
+        const [maplibreMod] = await Promise.all([import('maplibre-gl'), import('maplibre-gl/dist/maplibre-gl.css')])
+        if (cancelled || activeOwner !== owner || !containerRef.current) return
+        const maplibregl = maplibreMod.default
 
         if (!workerConfigured) {
           maplibregl.setWorkerUrl(workerUrl)
@@ -138,23 +318,31 @@ export function ClusterMiniMap({ state, preview = false, compact = false }: Prop
         }
         addSeaProtocol(maplibregl)
 
+        const element = document.createElement('div')
+        element.style.width = '100%'
+        element.style.height = '100%'
+        container.appendChild(element)
+
         const latest = latestRef.current
         const center = toLngLat(latest.x, latest.z)
         const map = new maplibregl.Map({
-          container: containerRef.current,
+          container: element,
           interactive: false,
           attributionControl: false,
           fadeDuration: 0,
+          pixelRatio: Math.min(1.5, window.devicePixelRatio || 1),
+          maxTileCacheSize: 28,
           center,
           zoom: clusterZoom(latest.speed, latest.compact),
           pitch: latest.compact ? 42 : 52,
           bearing: bearingOf(latest.heading),
           style: buildClusterMapStyle(activeManifest, latest.accentColor),
         })
-        map.setPadding(cameraPadding(containerRef.current, latest.compact))
+        map.setPadding(paddingRef.current)
 
+        const puckEl = createPuckElement(latest.compact)
         const marker = new maplibregl.Marker({
-          element: createPuckElement(latest.compact),
+          element: puckEl,
           anchor: 'center',
           pitchAlignment: 'viewport',
           rotationAlignment: 'viewport',
@@ -162,55 +350,27 @@ export function ClusterMiniMap({ state, preview = false, compact = false }: Prop
           .setLngLat(center)
           .addTo(map)
 
-        styleLoadedRef.current = false
-        lastRouteSyncRef.current = null
-        mapRef.current = map
-        markerRef.current = marker
-
-        const syncLoadedState = () => {
-          if (cancelled || mapRef.current !== map) return
-          styleLoadedRef.current = true
-          setMapReadyKey(manifestKey)
-          const cur = latestRef.current
-          const pos = toLngLat(cur.x, cur.z)
-          marker.setLngLat(pos)
-          map.jumpTo({
-            center: pos,
-            bearing: bearingOf(cur.heading),
-            zoom: clusterZoom(cur.speed, cur.compact),
-            pitch: cur.compact ? 42 : 52,
-            padding: cameraPadding(containerRef.current, cur.compact),
-          })
-          const routeSource = map.getSource(CLUSTER_ROUTE_SOURCE) as GeoJSONSource | undefined
-          if (routeSource) {
-            routeSource.setData(buildClusterRouteGeoJson(cur.spans, cur.routeNext, cur.x, cur.z, cur.heading))
-            lastRouteSyncRef.current = { spans: cur.spans, routeNext: cur.routeNext, x: cur.x, z: cur.z }
-          }
-          if (map.getLayer(CLUSTER_ROUTE_FILL_LAYER)) {
-            map.setPaintProperty(CLUSTER_ROUTE_FILL_LAYER, 'line-color', cur.accentColor)
-          }
+        const pool: PooledClusterMap = {
+          manifestKey,
+          map,
+          element,
+          marker,
+          puckEl,
+          styleLoaded: false,
+          accentColor: latest.accentColor,
+          compact: latest.compact,
+          lastRouteSync: null,
         }
+        pooledMap = pool
+        attachedMap = map
 
-        map.on('load', syncLoadedState)
+        loadHandler = () => syncLoaded(pool)
+        map.on('load', loadHandler)
         map.on('error', (ev) => {
           console.warn('cluster minimap error:', ev.error?.message ?? ev)
         })
 
-        if (typeof ResizeObserver !== 'undefined') {
-          observer = new ResizeObserver(() => {
-            if (cancelled || mapRef.current !== map) return
-            map.resize()
-            const cur = latestRef.current
-            map.jumpTo({
-              center: toLngLat(cur.x, cur.z),
-              bearing: bearingOf(cur.heading),
-              zoom: clusterZoom(cur.speed, cur.compact),
-              pitch: cur.compact ? 42 : 52,
-              padding: cameraPadding(containerRef.current, cur.compact),
-            })
-          })
-          observer.observe(containerRef.current)
-        }
+        attachResizeObserver(pool)
       } catch (err) {
         console.warn('cluster minimap WebGL init failed, falling back to 2D canvas:', err)
         if (!cancelled) setMapFailedKey(manifestKey)
@@ -221,60 +381,72 @@ export function ClusterMiniMap({ state, preview = false, compact = false }: Prop
     return () => {
       cancelled = true
       observer?.disconnect()
-      styleLoadedRef.current = false
-      lastRouteSyncRef.current = null
-      markerRef.current?.remove()
-      markerRef.current = null
-      mapRef.current?.remove()
-      mapRef.current = null
+      if (attachedMap && loadHandler) {
+        attachedMap.off('load', loadHandler)
+      }
+      if (activeOwner === owner) {
+        activeOwner = null
+        if (pooledMap && pooledMap.element.parentNode === container) {
+          container.removeChild(pooledMap.element)
+        }
+        // Keep the WebGL map warm for 30 s across view switches, then dispose if unused.
+        poolDisposal.idle()
+      }
     }
   }, [useLiveMapLibre, activeManifest, manifestKey, compact])
 
-  // Follow truck position, heading, speed-adaptive zoom, and active GPS route live.
+  // Follow truck position, heading, speed-adaptive zoom, and Head/Rest GPS route live (zero layout reads).
   useEffect(() => {
-    const map = mapRef.current
-    if (!map) return
+    const pool = pooledMap
+    if (!pool || !useLiveMapLibre || pool.manifestKey !== manifestKey) return
     const pos = toLngLat(state.telemetry.x, state.telemetry.z)
-    markerRef.current?.setLngLat(pos)
-    map.jumpTo({
+    pool.marker.setLngLat(pos)
+    pool.map.jumpTo({
       center: pos,
       bearing: bearingOf(state.telemetry.heading),
       zoom: clusterZoom(state.telemetry.speed, compact),
       pitch: compact ? 42 : 52,
-      padding: cameraPadding(containerRef.current, compact),
+      padding: paddingRef.current,
     })
 
-    if (!styleLoadedRef.current) return
-    const last = lastRouteSyncRef.current
-    const movedEnough =
-      !last ||
-      last.spans !== spans ||
-      last.routeNext !== state.routeNext ||
-      (spans.length > 0 && Math.hypot(state.telemetry.x - last.x, state.telemetry.z - last.z) >= 1.5)
-    if (movedEnough) {
-      const routeSource = map.getSource(CLUSTER_ROUTE_SOURCE) as GeoJSONSource | undefined
-      if (routeSource) {
-        routeSource.setData(
-          buildClusterRouteGeoJson(spans, state.routeNext, state.telemetry.x, state.telemetry.z, state.telemetry.heading),
-        )
-        lastRouteSyncRef.current = {
-          spans,
-          routeNext: state.routeNext,
-          x: state.telemetry.x,
-          z: state.telemetry.z,
-        }
-      }
-    }
-  }, [state.telemetry.x, state.telemetry.z, state.telemetry.heading, state.telemetry.speed, compact, spans, state.routeNext])
+    syncSplitRoute(pool, spans, state.routeNext, state.telemetry.x, state.telemetry.z, state.telemetry.heading)
+  }, [
+    useLiveMapLibre,
+    manifestKey,
+    state.telemetry.x,
+    state.telemetry.z,
+    state.telemetry.heading,
+    state.telemetry.speed,
+    compact,
+    spans,
+    state.routeNext,
+  ])
 
-  // Keep route color synced with cluster accent color.
+  // Keep route color synced with cluster accent color on both Rest and Head layers.
   useEffect(() => {
-    const map = mapRef.current
-    if (!map || !styleLoadedRef.current) return
-    if (map.getLayer(CLUSTER_ROUTE_FILL_LAYER)) {
-      map.setPaintProperty(CLUSTER_ROUTE_FILL_LAYER, 'line-color', state.settings.accentColor || '#0A84FF')
+    const pool = pooledMap
+    if (!pool || !pool.styleLoaded) return
+    const accent = state.settings.accentColor || '#0A84FF'
+    if (pool.accentColor !== accent) {
+      pool.accentColor = accent
+      syncRouteAccent(pool.map, accent)
     }
   }, [state.settings.accentColor])
+
+  // Observe 2D fallback canvas size via ResizeObserver to avoid per-frame getBoundingClientRect().
+  useEffect(() => {
+    if (liveMapReady) return
+    const canvas = canvasRef.current
+    if (!canvas || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect
+      if (rect && rect.width > 0 && rect.height > 0) {
+        canvasSizeRef.current = { width: rect.width, height: rect.height }
+      }
+    })
+    ro.observe(canvas)
+    return () => ro.disconnect()
+  }, [liveMapReady])
 
   // Clean Apple Maps Dark Mode vector canvas fallback (cabin preview, demo mode, loading, or no map built).
   useEffect(() => {
@@ -284,40 +456,61 @@ export function ClusterMiniMap({ state, preview = false, compact = false }: Prop
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
-    const rect = canvas.getBoundingClientRect()
-    const dpr = Math.min(2, window.devicePixelRatio || 1)
-    const w = Math.max(240, Math.round((rect.width || (compact ? 420 : 1200)) * dpr))
-    const h = Math.max(160, Math.round((rect.height || (compact ? 260 : 540)) * dpr))
+    let cssW = canvasSizeRef.current?.width ?? 0
+    let cssH = canvasSizeRef.current?.height ?? 0
+    if (cssW <= 0 || cssH <= 0) {
+      const rect = canvas.getBoundingClientRect()
+      cssW = rect.width || (compact ? 420 : 1200)
+      cssH = rect.height || (compact ? 260 : 540)
+      canvasSizeRef.current = { width: cssW, height: cssH }
+    }
+
+    const dpr = Math.min(1.5, window.devicePixelRatio || 1)
+    const w = Math.max(240, Math.round(cssW * dpr))
+    const h = Math.max(160, Math.round(cssH * dpr))
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w
       canvas.height = h
+      canvasGradCacheRef.current = null
     }
 
     ctx.save()
     ctx.scale(dpr, dpr)
     const vw = w / dpr
     const vh = h / dpr
+    const cx = vw * 0.5
+    const cy = vh * 0.72
+    const r = compact ? 13 : 18
 
-    const bg = ctx.createLinearGradient(0, 0, 0, vh)
-    bg.addColorStop(0, '#06080c')
-    bg.addColorStop(0.45, '#0b0f16')
-    bg.addColorStop(1, '#07090e')
-    ctx.fillStyle = bg
+    let grads = canvasGradCacheRef.current
+    if (!grads || grads.ctx !== ctx || grads.vw !== vw || grads.vh !== vh || grads.compact !== compact) {
+      const bg = ctx.createLinearGradient(0, 0, 0, vh)
+      bg.addColorStop(0, '#06080c')
+      bg.addColorStop(0.45, '#0b0f16')
+      bg.addColorStop(1, '#07090e')
+
+      const halo = ctx.createRadialGradient(cx, cy, r * 0.4, cx, cy, r * 2.1)
+      halo.addColorStop(0, 'rgba(255, 255, 255, 0.16)')
+      halo.addColorStop(1, 'rgba(255, 255, 255, 0)')
+
+      grads = { ctx, vw, vh, compact, bg, halo }
+      canvasGradCacheRef.current = grads
+    }
+
+    ctx.fillStyle = grads.bg
     ctx.fillRect(0, 0, vw, vh)
 
     const drawRoad = (fn: () => void, width: number, fill: string) => {
       ctx.save()
       ctx.lineCap = 'round'
       ctx.lineJoin = 'round'
-      ctx.strokeStyle = '#040609'
-      ctx.lineWidth = width + 3
       ctx.beginPath()
       fn()
+      ctx.strokeStyle = '#040609'
+      ctx.lineWidth = width + 3
       ctx.stroke()
       ctx.strokeStyle = fill
       ctx.lineWidth = width
-      ctx.beginPath()
-      fn()
       ctx.stroke()
       ctx.restore()
     }
@@ -360,64 +553,54 @@ export function ClusterMiniMap({ state, preview = false, compact = false }: Prop
     )
 
     const accent = state.settings.accentColor || '#0A84FF'
-    const traceRoute = () => {
-      if (spans.length > 0) {
-        const rad = state.telemetry.heading * Math.PI * 2
-        const fx = -Math.sin(rad)
-        const fz = -Math.cos(rad)
-        const rx = Math.cos(rad)
-        const rz = -Math.sin(rad)
-        const scale = compact ? 0.52 : 0.78
-        const startSpan = Math.min(Math.max(state.routeNext - 1, 0), spans.length - 1)
-        const endSpan = Math.min(spans.length, startSpan + 24)
-        let started = false
-        for (let s = startSpan; s < endSpan; s++) {
-          for (const pt of spans[s]) {
-            const dx = pt[0] - state.telemetry.x
-            const dz = pt[1] - state.telemetry.z
-            const right = dx * rx + dz * rz
-            const forward = dx * fx + dz * fz
-            const sx = vw * 0.5 + right * scale
-            const sy = vh * 0.72 - forward * scale
-            if (!started) {
-              ctx.moveTo(sx, sy)
-              started = true
-            } else {
-              ctx.lineTo(sx, sy)
-            }
-          }
-        }
-      } else {
-        ctx.moveTo(vw * 0.5, vh * 1.04)
-        ctx.lineTo(vw * 0.5, vh * 0.5)
-        ctx.quadraticCurveTo(vw * 0.5, vh * 0.3, vw * 0.66, vh * 0.08)
-      }
-    }
-
     ctx.save()
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
+    ctx.beginPath()
+    if (spans.length > 0) {
+      const rad = state.telemetry.heading * Math.PI * 2
+      const fx = -Math.sin(rad)
+      const fz = -Math.cos(rad)
+      const rx = Math.cos(rad)
+      const rz = -Math.sin(rad)
+      const scale = compact ? 0.52 : 0.78
+      const startSpan = Math.min(Math.max(state.routeNext - 1, 0), spans.length - 1)
+      const endSpan = Math.min(spans.length, startSpan + 24)
+      let started = false
+      for (let s = startSpan; s < endSpan; s++) {
+        for (const pt of spans[s]) {
+          const dx = pt[0] - state.telemetry.x
+          const dz = pt[1] - state.telemetry.z
+          const right = dx * rx + dz * rz
+          const forward = dx * fx + dz * fz
+          const sx = cx + right * scale
+          const sy = cy - forward * scale
+          if (!started) {
+            ctx.moveTo(sx, sy)
+            started = true
+          } else {
+            ctx.lineTo(sx, sy)
+          }
+        }
+      }
+    } else {
+      ctx.moveTo(cx, vh * 1.04)
+      ctx.lineTo(cx, vh * 0.5)
+      ctx.quadraticCurveTo(cx, vh * 0.3, vw * 0.66, vh * 0.08)
+    }
+
+    // Stroke casing and accent fill on the same traced route path (single traversal).
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.76)'
     ctx.lineWidth = compact ? 9 : 13
-    ctx.beginPath()
-    traceRoute()
     ctx.stroke()
 
     ctx.strokeStyle = accent
     ctx.lineWidth = compact ? 5.5 : 8.5
-    ctx.beginPath()
-    traceRoute()
     ctx.stroke()
     ctx.restore()
 
-    const cx = vw * 0.5
-    const cy = vh * 0.72
-    const r = compact ? 13 : 18
     ctx.save()
-    const halo = ctx.createRadialGradient(cx, cy, r * 0.4, cx, cy, r * 2.1)
-    halo.addColorStop(0, 'rgba(255, 255, 255, 0.16)')
-    halo.addColorStop(1, 'rgba(255, 255, 255, 0)')
-    ctx.fillStyle = halo
+    ctx.fillStyle = grads.halo
     ctx.beginPath()
     ctx.arc(cx, cy, r * 2.1, 0, Math.PI * 2)
     ctx.fill()
@@ -441,16 +624,22 @@ export function ClusterMiniMap({ state, preview = false, compact = false }: Prop
     ctx.fill()
     ctx.restore()
     ctx.restore()
-  }, [liveMapReady, compact, state.telemetry.x, state.telemetry.z, state.telemetry.heading, spans, state.routeNext, state.settings.accentColor])
+  }, [
+    liveMapReady,
+    compact,
+    state.telemetry.x,
+    state.telemetry.z,
+    state.telemetry.heading,
+    spans,
+    state.routeNext,
+    state.settings.accentColor,
+  ])
 
   return (
     <div className="cl-minimap">
       {!liveMapReady && <canvas ref={canvasRef} className="cl-minimap-canvas" />}
       {useLiveMapLibre && (
-        <div
-          ref={containerRef}
-          className={`cl-minimap-gl ${liveMapReady ? 'cl-minimap-gl-ready' : ''}`}
-        />
+        <div ref={containerRef} className={`cl-minimap-gl ${liveMapReady ? 'cl-minimap-gl-ready' : ''}`} />
       )}
     </div>
   )

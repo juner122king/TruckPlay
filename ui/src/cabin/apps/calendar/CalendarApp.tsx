@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { cabClock, IS_DEMO, isInHost } from '../../../shared/host'
 import { useMapData } from '../../maps/mapData'
 import { nameOf, usePlaces } from '../../maps/places'
@@ -13,6 +14,26 @@ import { buildDaySchedule, buildWeekDays, summarizePeriod } from './schedule'
 import './calendar.css'
 
 const A_MONDAY = new Date(2024, 0, 1)
+const weekdayFormatters = new Map<string, Intl.DateTimeFormat>()
+const monthDayFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function formatWeekdayLong(locale: string, date: Date): string {
+  let fmt = weekdayFormatters.get(locale)
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(locale, { weekday: 'long' })
+    weekdayFormatters.set(locale, fmt)
+  }
+  return fmt.format(date)
+}
+
+function formatMonthDayLong(locale: string, date: Date): string {
+  let fmt = monthDayFormatters.get(locale)
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long' })
+    monthDayFormatters.set(locale, fmt)
+  }
+  return fmt.format(date)
+}
 
 interface StopFeedback {
   status: 'loading' | 'ok' | 'error'
@@ -33,14 +54,36 @@ export function CalendarApp() {
   const places = usePlaces()
   const labels = useMapData()?.labels
 
-  const rawTelemetry = useLive((state) => state.telemetry)
+  const telKey = useLive(
+    useShallow((state) => {
+      const t = state.telemetry
+      if (!t) return null
+      return {
+        gameTime: t.gameTime,
+        mpOffset: t.multiplayerTimeOffset,
+        navMin: Math.ceil(Math.max(0, t.navigationTime) / 60),
+        navKm: Math.round(t.navigationDistance / 1000),
+        fuelKm: Math.round(t.fuelRange / 10) * 10,
+        restMin: t.nextRestStop !== undefined ? Math.round(t.nextRestStop / 5) * 5 : undefined,
+        maxWearPct: Math.round(
+          Math.max(
+            t.wearEngine ?? 0,
+            t.wearTransmission ?? 0,
+            t.wearCabin ?? 0,
+            t.wearChassis ?? 0,
+            t.wearWheels ?? 0,
+          ) * 100,
+        ),
+        electric: t.electricEnabled,
+      }
+    }),
+  )
+  const rawTelemetry = useMemo(() => (telKey ? useLive.getState().telemetry : null), [telKey])
   const rawJob = useLive((state) => state.job)
   const weather = useLive((state) => state.weather)
   const clockShift = useLive((state) => state.clockShift)
   const mph = useLive((state) => state.mph)
-  const route = useLive((state) => state.route)
-  const routeNext = useLive((state) => state.routeNext)
-  const routeStops = useLive((state) => state.routeStops)
+  const routeStopsCount = useLive((state) => state.routeStops.length)
 
   const storeLogbook = useSimulation((state) => state.logbook)
   const storeMessages = useSimulation((state) => state.messages)
@@ -73,11 +116,11 @@ export function CalendarApp() {
       weather,
       clockShift,
       mph,
-      routeStopsCount: routeStops.length,
+      routeStopsCount,
       labels,
       hasOverdueHosAlert,
     }),
-    [telemetry, job, weather, clockShift, mph, routeStops.length, labels, hasOverdueHosAlert],
+    [telemetry, job, weather, clockShift, mph, routeStopsCount, labels, hasOverdueHosAlert],
   )
 
   const weekDays = useMemo(
@@ -103,8 +146,8 @@ export function CalendarApp() {
 
   const weekdayIndex = selectedSlot?.weekdayIndex ?? ((selectedDay % 7) + 7) % 7
   const weekdayDate = new Date(A_MONDAY.getFullYear(), A_MONDAY.getMonth(), A_MONDAY.getDate() + weekdayIndex)
-  const weekdayName = new Intl.DateTimeFormat(text.locale, { weekday: 'long' }).format(weekdayDate)
-  const dateLabel = new Intl.DateTimeFormat(text.locale, { day: 'numeric', month: 'long' }).format(displayDate)
+  const weekdayName = formatWeekdayLong(text.locale, weekdayDate)
+  const dateLabel = formatMonthDayLong(text.locale, displayDate)
 
   const relativeTag =
     selectedDay === anchorDay
@@ -133,11 +176,12 @@ export function CalendarApp() {
       }))
       return
     }
+    const liveNow = useLive.getState()
     const result = await addNearestStop(places, stopType, {
-      telemetry: rawTelemetry,
-      route,
-      routeNext,
-      job: rawJob,
+      telemetry: liveNow.telemetry,
+      route: liveNow.route,
+      routeNext: liveNow.routeNext,
+      job: liveNow.job,
     })
     if (result.status === 'added' && result.place) {
       const generic = text.destinations.kinds[result.place.kind]

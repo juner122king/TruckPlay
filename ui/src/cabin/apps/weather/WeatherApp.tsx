@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useRef } from 'react'
 import { formatGameTime, formatTripTime } from '../../../shared/format'
 import { nearestCity } from '../../dashboard/destination'
 import { isNight, nextChange, roads, weatherView } from '../../dashboard/weather'
@@ -21,6 +21,8 @@ const SKIES: readonly Sky[] = ['day', 'night', 'rain-day', 'rain-night']
  * what's to come: when it changes its weather next (game time), and how wet the roads are. The game has no
  * temperature, so its weather's symbol stands where Apple's app has the temperature.
  */
+const WEATHER_APP_CITY_MOVE_SQ = 500 * 500
+
 export function WeatherApp() {
   const text = useText()
   const clock = useClockStyle()
@@ -28,9 +30,24 @@ export function WeatherApp() {
   // Changes once a game minute: the clock of the next change, and night or day.
   const gameTime = useLive((state) => (state.telemetry ? cabClock(state.telemetry, state.clockShift) : null))
   const labels = useMapData()?.labels
+  const cachedCity = useRef<{
+    labels: typeof labels
+    x: number
+    z: number
+    place: ReturnType<typeof nearestCity>
+  } | null>(null)
   const place = useLive((state) => {
     const t = state.telemetry
-    return t && labels ? nearestCity([t.x, t.z], labels) : null
+    if (!t || !labels) return null
+    const prev = cachedCity.current
+    if (prev && prev.labels === labels) {
+      const dx = t.x - prev.x
+      const dz = t.z - prev.z
+      if (dx * dx + dz * dz < WEATHER_APP_CITY_MOVE_SQ) return prev.place
+    }
+    const found = nearestCity([t.x, t.z], labels)
+    cachedCity.current = { labels, x: t.x, z: t.z, place: found }
+    return found
   })
 
   if (!weather || gameTime === null) {

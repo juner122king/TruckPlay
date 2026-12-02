@@ -34,12 +34,21 @@ export function useDestinationView() {
 /** No destination (one object, so the store's shallow comparison sees "still nothing"). */
 export const EMPTY = { kicker: '', title: '', subtitle: null, detail: '', late: false }
 
+/** Lightweight boolean check for whether the destination widget has anything to display (no city scan/formatting). */
+export function useHasDestination(): boolean {
+  return useLive(
+    (state) =>
+      state.job !== null ||
+      Boolean(state.route && state.route.nodes.length > 0 && state.telemetry && state.telemetry.navigationDistance > 0),
+  )
+}
+
 /** Whether the column has a widget to show: turn-by-turn, or one turned on in Settings with something to
  * show (Now Playing always has). */
 export function useAnyWidget(): boolean {
   const widgets = useCabin((state) => state.dashboardWidgets)
   const guided = useGuided()
-  const destination = useDestinationView() !== EMPTY
+  const destination = useHasDestination()
   const weather = useLive((state) => state.weather !== null)
   return guided || widgets.nowPlaying || (widgets.destination && destination) || (widgets.weather && weather)
 }

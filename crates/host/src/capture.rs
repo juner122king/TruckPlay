@@ -69,6 +69,7 @@ pub struct Capture {
     /// The page's last frame as captured, without the cursor: what the cursor is drawn over, again as it moves.
     clean: ID3D11Texture2D,
     has_clean: Cell<bool>,
+    clean_seq: Cell<u64>,
     /// Draws the cursor (`None`: Direct2D couldn't be had here, and the page draws its own).
     painter: Option<Painter>,
     /// The cursor as last drawn into the shared frame, and when; whether drawing it failed (said once).
@@ -80,6 +81,8 @@ pub struct Capture {
     /// Copies the page's frame out with its light scaled (`None`: Direct2D couldn't be had here, and the frame goes
     /// out at full light).
     dimmer: Option<Dimmer>,
+    /// True when `dimmer` and `painter` share the same Direct2D context and can batch into one `BeginDraw`/`EndDraw`.
+    shared_d2d: bool,
     /// The screen's light (0 to 1 of full: `brightness.rs`), and as the frame out was last made with it.
     light: Cell<f32>,
     drawn_light: Cell<f32>,
@@ -114,18 +117,28 @@ impl Capture {
         }))?;
         session.StartCapture()?;
         let clean = clean_texture(gpu, &shared)?;
-        let dimmer = match Dimmer::new(gpu, &clean, &shared.texture) {
-            Ok(dimmer) => Some(dimmer),
-            Err(e) => {
-                crate::log!("brightness: the screen stays at full light, Direct2D couldn't be had here: {e}");
-                None
-            }
-        };
         let painter = match Painter::new(gpu, &shared.texture) {
             Ok(painter) => Some(painter),
             Err(e) => {
                 crate::log!("cursor: drawn by the page, Direct2D couldn't be had here: {e}");
                 None
+            }
+        };
+        let (dimmer, shared_d2d) = if let Some(painter) = &painter {
+            match Dimmer::with_context(painter.context().clone(), &clean, painter.target().clone()) {
+                Ok(dimmer) => (Some(dimmer), true),
+                Err(e) => {
+                    crate::log!("brightness: the screen stays at full light, Direct2D couldn't be had here: {e}");
+                    (None, false)
+                }
+            }
+        } else {
+            match Dimmer::new(gpu, &clean, &shared.texture) {
+                Ok(dimmer) => (Some(dimmer), false),
+                Err(e) => {
+                    crate::log!("brightness: the screen stays at full light, Direct2D couldn't be had here: {e}");
+                    (None, false)
+                }
             }
         };
         Ok(Self {
@@ -141,12 +154,14 @@ impl Capture {
             abandoned: AtomicBool::new(false),
             clean,
             has_clean: Cell::new(false),
+            clean_seq: Cell::new(0),
             painter,
             drawn: Cell::new(None),
             cursor_at: Cell::new(Instant::now()),
             draw_failed: Cell::new(false),
             under: UnderCursor::new(&gpu.device).ok(),
             dimmer,
+            shared_d2d,
             light: Cell::new(1.0),
             drawn_light: Cell::new(1.0),
             dim_failed: Cell::new(false),
@@ -180,15 +195,25 @@ impl Capture {
         self.abandoned.load(Ordering::Relaxed)
     }
 
+    /// Returns when the next queued capture frame or pending cursor redraw is due (for event-driven STA waits).
+    pub fn next_deadline(&self, cursor: Option<Look>) -> Option<Instant> {
+        let mut earliest = self.mailbox.next_due();
+        let cursor = cursor.filter(|_| self.painter.is_some());
+        if self.has_clean.get() && (cursor != self.drawn.get() || self.light.get() != self.drawn_light.get()) {
+            let cursor_due = self.cursor_at.get() + CURSOR_INTERVAL;
+            earliest = Some(earliest.map_or(cursor_due, |d| d.min(cursor_due)));
+        }
+        earliest
+    }
+
     /// Publishes the newest frame if it's waiting and due, with the `cursor` drawn over it where it is now (the
     /// page placed and squeezed in `placement`); else, the cursor moved or changed, the page's last frame again
     /// with it (called every turn of the host's loop).
-    pub fn flush(&self, cursor: Option<Look>, placement: Placement) {
+    pub fn flush(&self, cursor: Option<Look>, placement: Placement, now: Instant) {
         if self.broken() {
             return;
         }
         let cursor = cursor.filter(|_| self.painter.is_some());
-        let now = Instant::now();
         let sent = flush(&self.mailbox, now, |frame| {
             let texture: Result<ID3D11Texture2D> = frame
                 .Surface()
@@ -218,7 +243,7 @@ impl Capture {
             && self.has_clean.get()
         {
             let (fx, fy) = placement.frame_point(look.x, look.y);
-            under.step(&self.context, &self.clean, fx, fy, now);
+            under.step(&self.context, &self.clean, fx, fy, self.clean_seq.get(), now);
         }
         // The cursor moved or changed, or the screen's light, and no new frame of the page's to take it: the last one
         // again, with it.
@@ -236,14 +261,11 @@ impl Capture {
         }
     }
 
-    /// Samples the already-composited frame when viewers are attached and content has changed.
-    pub fn mirror(&self, tap: &crate::lan::Tap) {
+    /// Samples the latest clean frame directly when LAN viewers are attached (no second DXGI KeyedMutex acquisition).
+    pub fn mirror(&self, tap: &crate::lan::Tap, now: Instant) {
         let frames = self.frames.load(Ordering::Relaxed);
-        if !self.broken()
-            && frames != 0
-            && tap.try_capture(&self.context, &self.shared, frames) == Some(Lock::Abandoned)
-        {
-            self.abandoned.store(true, Ordering::Relaxed);
+        if !self.broken() && self.has_clean.get() && frames != 0 {
+            tap.try_capture(&self.context, &self.clean, frames, now);
         }
     }
 
@@ -274,6 +296,7 @@ impl Capture {
             self.context.CopySubresourceRegion(&self.clean, 0, 0, 0, 0, frame, 0, Some(&region));
         }
         self.has_clean.set(true);
+        self.clean_seq.set(self.clean_seq.get().wrapping_add(1));
         self.compose(cursor, placement)
     }
 
@@ -284,8 +307,40 @@ impl Capture {
         if lock != Lock::Held {
             return lock;
         }
-        // At less than full light, copied with its light scaled; at full light (or should that fail), as it is.
         let light = self.light.get();
+        // Fast path: when dimming and cursor share one D2D context, compose both in a single BeginDraw/EndDraw pass.
+        if light < 1.0
+            && self.shared_d2d
+            && let (Some(dimmer), Some(painter), Some(look)) = (&self.dimmer, &self.painter, cursor)
+        {
+            painter.begin_draw();
+            let dim_res = dimmer.draw_in_batch(light);
+            if let Err(e) = dim_res {
+                let _ = painter.end_draw();
+                if !self.dim_failed.replace(true) {
+                    crate::log!("brightness: couldn't be applied: {e}");
+                }
+                // SAFETY: both textures are alive and the same size and format; the shared one is locked (above).
+                unsafe { self.context.CopyResource(&self.shared.texture, &self.clean) };
+                if let Err(e) = painter.draw(&look, placement, 1.0)
+                    && !self.draw_failed.replace(true)
+                {
+                    crate::log!("cursor: couldn't be drawn: {e}");
+                }
+            } else {
+                let cursor_res = painter.draw_in_batch(&look, placement, light);
+                let end_res = painter.end_draw();
+                if let Err(e) = cursor_res.and(end_res)
+                    && !self.draw_failed.replace(true)
+                {
+                    crate::log!("cursor: couldn't be drawn: {e}");
+                }
+            }
+            self.shared.unlock();
+            return Lock::Held;
+        }
+
+        // At less than full light, copied with its light scaled; at full light (or should that fail), as it is.
         let dimmed = light < 1.0
             && self.dimmer.as_ref().is_some_and(|dimmer| match dimmer.draw(light) {
                 Ok(()) => true,
@@ -331,6 +386,10 @@ struct UnderCursor {
     waiting: Cell<Option<(u32, u32)>>,
     at: Cell<Option<Instant>>,
     light: Cell<Option<bool>>,
+    /// `(frame_seq, left, top)` of the last copy submitted: when unchanged, skip GPU `CopySubresourceRegion`/`Flush`.
+    last_sampled: Cell<Option<(u64, u32, u32)>>,
+    /// Cached `(width, height)` of the source texture so `GetDesc` is called once.
+    frame_size: Cell<Option<(u32, u32)>>,
 }
 
 impl UnderCursor {
@@ -355,6 +414,8 @@ impl UnderCursor {
             waiting: Cell::new(None),
             at: Cell::new(None),
             light: Cell::new(None),
+            last_sampled: Cell::new(None),
+            frame_size: Cell::new(None),
         })
     }
 
@@ -363,8 +424,16 @@ impl UnderCursor {
     }
 
     /// Reads the patch copied before, if the GPU is done with it; then, nothing left to read, copies the one round
-    /// `(x, y)` (the frame's pixels) of `frame`. At most every [`UNDER_EVERY`].
-    fn step(&self, context: &ID3D11DeviceContext, frame: &ID3D11Texture2D, x: f32, y: f32, now: Instant) {
+    /// `(x, y)` (the frame's pixels) of `frame` when either `frame_seq` or cursor pixel coordinates changed.
+    fn step(
+        &self,
+        context: &ID3D11DeviceContext,
+        frame: &ID3D11Texture2D,
+        x: f32,
+        y: f32,
+        frame_seq: u64,
+        now: Instant,
+    ) {
         if self.at.get().is_some_and(|at| now.saturating_duration_since(at) < UNDER_EVERY) {
             return;
         }
@@ -398,15 +467,26 @@ impl UnderCursor {
                 let was = self.light.get() == Some(true);
                 self.light.set(Some(if was { light > LIGHT_OFF } else { light > LIGHT_ON }));
             }
+            self.waiting.set(None);
         }
-        // The patch round the cursor now, within the frame, handed to the GPU at once.
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: the frame is alive; the description is a local.
-        unsafe { frame.GetDesc(&mut desc) };
+        let (fw, fh) = match self.frame_size.get() {
+            Some(size) => size,
+            None => {
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                // SAFETY: the frame is alive; the description is a local.
+                unsafe { frame.GetDesc(&mut desc) };
+                let size = (desc.Width, desc.Height);
+                self.frame_size.set(Some(size));
+                size
+            }
+        };
         let half = UNDER_SIDE as f32 / 2.0;
-        let left = (x - half).max(0.0).min(desc.Width.saturating_sub(UNDER_SIDE) as f32) as u32;
-        let top = (y - half).max(0.0).min(desc.Height.saturating_sub(UNDER_SIDE) as f32) as u32;
-        let (width, height) = (UNDER_SIDE.min(desc.Width), UNDER_SIDE.min(desc.Height));
+        let left = (x - half).max(0.0).min(fw.saturating_sub(UNDER_SIDE) as f32) as u32;
+        let top = (y - half).max(0.0).min(fh.saturating_sub(UNDER_SIDE) as f32) as u32;
+        if self.last_sampled.get() == Some((frame_seq, left, top)) {
+            return;
+        }
+        let (width, height) = (UNDER_SIDE.min(fw), UNDER_SIDE.min(fh));
         let region = D3D11_BOX { left, top, front: 0, right: left + width, bottom: top + height, back: 1 };
         // SAFETY: both textures are alive; the region lies within the frame and fits the readable texture, which isn't
         // mapped.
@@ -414,6 +494,7 @@ impl UnderCursor {
             context.CopySubresourceRegion(&self.staging, 0, 0, 0, 0, frame, 0, Some(&region));
             context.Flush();
         }
+        self.last_sampled.set(Some((frame_seq, left, top)));
         self.waiting.set(Some((width, height)));
     }
 }
@@ -455,6 +536,7 @@ impl Drop for Capture {
 /// schedule (comparing against "time since the last frame" instead would halve a 75 Hz stream to 37.5
 /// fps). Its lock is only ever held to swap a frame in or out, never across GPU work (see the module).
 struct Mailbox<F> {
+    has_frame: AtomicBool,
     slot: Mutex<Slot<F>>,
 }
 
@@ -466,7 +548,10 @@ struct Slot<F> {
 
 impl<F> Mailbox<F> {
     fn new(now: Instant) -> Self {
-        Self { slot: Mutex::new(Slot { frame: None, due: now, interval: FRAME_INTERVAL }) }
+        Self {
+            has_frame: AtomicBool::new(false),
+            slot: Mutex::new(Slot { frame: None, due: now, interval: FRAME_INTERVAL }),
+        }
     }
 
     fn slot(&self) -> std::sync::MutexGuard<'_, Slot<F>> {
@@ -479,16 +564,33 @@ impl<F> Mailbox<F> {
 
     /// Leaves a new frame, returning the one it replaces (to let go of after the mailbox).
     fn put(&self, frame: F) -> Option<F> {
-        self.slot().frame.replace(frame)
+        let mut slot = self.slot();
+        let old = slot.frame.replace(frame);
+        self.has_frame.store(true, Ordering::Release);
+        old
     }
 
-    /// The waiting frame, if its turn has come.
+    /// Returns when a waiting frame becomes due, or `None` if no frame is queued.
+    fn next_due(&self) -> Option<Instant> {
+        if !self.has_frame.load(Ordering::Acquire) {
+            return None;
+        }
+        let slot = self.slot();
+        slot.frame.is_some().then_some(slot.due)
+    }
+
+    /// The waiting frame, if its turn has come. Fast-paths without locking when empty.
     fn take_due(&self, now: Instant) -> Option<F> {
+        if !self.has_frame.load(Ordering::Acquire) {
+            return None;
+        }
         let mut slot = self.slot();
         if now + FRAME_JITTER < slot.due {
             return None;
         }
-        slot.frame.take()
+        let frame = slot.frame.take();
+        self.has_frame.store(false, Ordering::Release);
+        frame
     }
 
     /// The frame taken went out: the next is due an interval on, staying on schedule; or, after an idle
@@ -508,6 +610,7 @@ impl<F> Mailbox<F> {
             return Some(frame);
         }
         slot.frame = Some(frame);
+        self.has_frame.store(true, Ordering::Release);
         None
     }
 }
@@ -633,7 +736,7 @@ mod tests {
         // A turn every UNDER_EVERY, as the host's, for half a second at each place.
         let over = |x: f32| {
             for _ in 0..10 {
-                under.step(&gpu.context, &frame, x, 80.0, Instant::now());
+                under.step(&gpu.context, &frame, x, 80.0, 1, Instant::now());
                 std::thread::sleep(UNDER_EVERY);
             }
             under.light()

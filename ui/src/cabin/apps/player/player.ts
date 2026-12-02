@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import {
   isInHost,
   type PlayerCommand,
@@ -415,34 +416,45 @@ export function resumeNow(): void {
 
 /** What Player plays, as the Dashboard's Now Playing takes music/video, and its cover; `null` while nothing does. */
 export function usePlayerSource(): { source: MediaSource; artwork: string | null; isVideo: boolean } | null {
-  const playback = usePlayer((state) => state.playback)
-  const songs = usePlayer((state) => state.songs)
-  const videos = usePlayer((state) => state.videos)
-  const posters = usePlayer((state) => state.posters)
+  const display = usePlayer(
+    useShallow((state) => {
+      const playback = state.playback
+      const song = currentSong(state)
+      if (!playback || !song) return null
+      return {
+        title: nameOf(song),
+        artist: song.artist ?? '',
+        artwork: coverOf(song, state.posters),
+        playing: playback.playing,
+        duration: playback.duration || song.seconds,
+        shuffle: playback.shuffle,
+        repeat: playback.repeat,
+        isVideo: isVideoPlayback(playback),
+      }
+    }),
+  )
   return useMemo(() => {
-    const song = currentSong({ songs, videos, playback })
-    if (!playback || !song) return null
-    const video = isVideoPlayback(playback)
+    if (!display) return null
     return {
       source: {
         id: 'westplay-player',
         service: 'player',
-        title: nameOf(song),
-        artist: song.artist ?? '',
+        title: display.title,
+        artist: display.artist,
         album: '',
         artwork: null,
-        status: playback.playing ? 'playing' : 'paused',
-        positionMs: playback.position * 1000,
-        positionAt: Math.round(performance.timeOrigin + playback.at),
-        durationMs: (playback.duration || song.seconds) * 1000,
+        status: display.playing ? 'playing' : 'paused',
+        positionMs: 0,
+        positionAt: 0,
+        durationMs: display.duration * 1000,
         controls: { playPause: true, next: true, previous: true, shuffle: true, repeat: true },
-        shuffle: playback.shuffle,
-        repeat: playback.repeat === 'one' ? 'track' : playback.repeat === 'all' ? 'list' : 'off',
+        shuffle: display.shuffle,
+        repeat: display.repeat === 'one' ? 'track' : display.repeat === 'all' ? 'list' : 'off',
       },
-      artwork: coverOf(song, posters),
-      isVideo: video,
+      artwork: display.artwork,
+      isVideo: display.isVideo,
     }
-  }, [playback, songs, videos, posters])
+  }, [display])
 }
 
 /** Release session data while keeping folders, library listings and the player's preferences. */

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button, Note, Panel } from '../room/parts'
-import { n, useWords } from '../room/room'
+import { getNumberFormat, n, useWords } from '../room/room'
 import { GLOW, ON_SCREEN, useScreenAt, useTour } from '../room/screen'
 import { finishSetup } from '../setup'
 import type { CompanionWords, SectionId } from './words'
@@ -74,7 +74,7 @@ export function Launch({ done }: { done(): void }) {
         {words.launch.steps.map((step, at) => (
           <li key={at}>
             <b>
-              <i>{new Intl.NumberFormat(words.locale).format(at + 1)}</i>
+              <i>{getNumberFormat(words.locale).format(at + 1)}</i>
               {step.title}
             </b>
             {step.text}

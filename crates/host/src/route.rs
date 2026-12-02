@@ -46,8 +46,10 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
 
-/// How often the route is read.
+/// How often the route is read while a game is running.
 const READ_EVERY: Duration = Duration::from_millis(500);
+/// Poll interval while no game is running (`pid == 0`).
+const IDLE_EVERY: Duration = Duration::from_secs(2);
 
 const NAVIGATOR_ROUTE_ID: usize = 0x10;
 const NAVIGATOR_HOLDER: usize = 0x28;
@@ -226,7 +228,7 @@ impl RouteWatch {
                     log!("{line}");
                     distances_said = Some(Instant::now());
                 }
-                std::thread::sleep(READ_EVERY);
+                ended.sleep(if pid == 0 { IDLE_EVERY } else { READ_EVERY });
             }
         });
         Self { updates, jobs: offered_jobs, _ending: ending }
@@ -320,12 +322,17 @@ type RouteKey = (u32, usize, usize);
 
 impl RouteReader {
     /// What changed since the last poll, read from the navigator (`layout.navigator` bytes into the object the
-    /// global at `global` points to).
+    /// global at `global` points to). Reads the navigator block in a single `ReadProcessMemory` call when possible.
     fn poll(&mut self, memory: &impl Memory, global: usize, layout: &Layout) -> Vec<RouteUpdate> {
-        let Some(header) = read_header(memory, global, layout) else { return self.lost() };
+        let Some(owner) = memory.u64_at(global).map(|v| v as usize) else { return self.lost() };
+        if owner == 0 {
+            return self.lost();
+        }
+        let Some(navigator) = owner.checked_add(layout.navigator) else { return self.lost() };
+        let Some((header, on_job, targets)) = read_navigator_snapshot(memory, navigator, layout) else {
+            return self.lost();
+        };
         let key = (header.id, header.array, header.count);
-        let on_job = read_mode(memory, global, layout).is_some_and(|mode| matches!(mode, 1..=4 | 6 | 7));
-        let targets = read_targets(memory, global, layout);
         let targets_key = targets.as_ref().map(|list| (on_job, list.iter().map(|t| t.uid).collect::<Vec<u64>>()));
         let route_changed = self.route.as_ref().map(|(seen, _, _)| *seen) != Some(key);
         let targets_changed = targets_key.is_some() && self.targets_key != targets_key;
@@ -390,55 +397,77 @@ struct Header {
     node_size: usize,
 }
 
-fn read_header(memory: &impl Memory, global: usize, layout: &Layout) -> Option<Header> {
-    let owner = memory.u64_at(global)? as usize;
-    if owner == 0 {
-        return None;
-    }
-    let navigator = owner.checked_add(layout.navigator)?;
-    let id = memory.u64_at(navigator.checked_add(NAVIGATOR_ROUTE_ID)?)? as u32;
-    let holder = memory.u64_at(navigator.checked_add(NAVIGATOR_HOLDER)?)? as usize;
+fn read_navigator_snapshot(
+    memory: &impl Memory,
+    navigator: usize,
+    layout: &Layout,
+) -> Option<(Header, bool, Option<Vec<RouteTarget>>)> {
+    let header_end = layout.next.id.max(layout.next.node).checked_add(8)?;
+    let full_end = header_end.max(layout.targets.mode.checked_add(4)?).max(layout.targets.route.checked_add(0x18)?);
+    let read_u64 = |buf: &[u8], off: usize| -> Option<u64> {
+        let start = off.checked_sub(NAVIGATOR_ROUTE_ID)?;
+        Some(u64::from_le_bytes(buf.get(start..start + 8)?.try_into().ok()?))
+    };
+    let read_u32 = |buf: &[u8], off: usize| -> Option<u32> {
+        let start = off.checked_sub(NAVIGATOR_ROUTE_ID)?;
+        Some(u32::from_le_bytes(buf.get(start..start + 4)?.try_into().ok()?))
+    };
+    let mut full_buf = vec![0u8; full_end.checked_sub(NAVIGATOR_ROUTE_ID)?];
+    let (have_full, buf) = if memory.read(navigator.checked_add(NAVIGATOR_ROUTE_ID)?, &mut full_buf) {
+        (true, full_buf)
+    } else {
+        let mut hdr_buf = vec![0u8; header_end.checked_sub(NAVIGATOR_ROUTE_ID)?];
+        if !memory.read(navigator.checked_add(NAVIGATOR_ROUTE_ID)?, &mut hdr_buf) {
+            return None;
+        }
+        (false, hdr_buf)
+    };
+    let id = read_u64(&buf, NAVIGATOR_ROUTE_ID)? as u32;
+    let holder = read_u64(&buf, NAVIGATOR_HOLDER)? as usize;
     if holder == 0 {
         return None;
     }
     let route = holder.checked_add(HOLDER_ROUTE)?;
-    let array = memory.u64_at(route.checked_add(8)?)? as usize;
-    let count = memory.u64_at(route.checked_add(0x10)?)? as usize;
+    let mut route_hdr = [0u8; 16];
+    if !memory.read(route.checked_add(8)?, &mut route_hdr) {
+        return None;
+    }
+    let array = u64::from_le_bytes(route_hdr[0..8].try_into().unwrap()) as usize;
+    let count = u64::from_le_bytes(route_hdr[8..16].try_into().unwrap()) as usize;
     if array == 0 || count == 0 || count > MAX_NODES {
         return None;
     }
     let size = layout.node_size;
     let end = array.checked_add(count.checked_mul(size)?)?;
-    let next_id = memory.u64_at(navigator.checked_add(layout.next.id)?)? as u32;
-    let next = memory.u64_at(navigator.checked_add(layout.next.node)?)? as usize;
-    // The next node ahead: a node of this route (the pointer may still be an old route's).
+    let next_id = read_u64(&buf, layout.next.id)? as u32;
+    let next = read_u64(&buf, layout.next.node)? as usize;
     let in_route = next >= array && next < end && (next - array).is_multiple_of(size);
     let next_index = if next_id == id && in_route { (next - array) / size } else { 0 };
-    Some(Header { id, array, count, next_index, node_size: size })
+    let header = Header { id, array, count, next_index, node_size: size };
+
+    let (on_job, targets) = if have_full {
+        let on_job = read_u32(&buf, layout.targets.mode).is_some_and(|mode| matches!(mode, 1..=4 | 6 | 7));
+        let targets = read_target_entries_from_slice(memory, &buf, layout.targets.route);
+        (on_job, targets)
+    } else {
+        let on_job = read_mode_from(memory, navigator, layout).is_some_and(|mode| matches!(mode, 1..=4 | 6 | 7));
+        let targets = read_target_list_from(memory, navigator, layout.targets.route);
+        (on_job, targets)
+    };
+    Some((header, on_job, targets))
 }
 
-/// The navigator's routing mode (`0` none, `5` free-roam waypoints, `1..=4 | 6 | 7` job).
-fn read_mode(memory: &impl Memory, global: usize, layout: &Layout) -> Option<u32> {
-    let owner = memory.u64_at(global)? as usize;
-    let mode_addr = owner.checked_add(layout.navigator)?.checked_add(layout.targets.mode)?;
-    let mut raw = [0u8; 4];
-    memory.read(mode_addr, &mut raw).then(|| u32::from_le_bytes(raw))
+fn read_target_entries_from_slice(memory: &impl Memory, buf: &[u8], list_offset: usize) -> Option<Vec<RouteTarget>> {
+    let start = list_offset.checked_sub(NAVIGATOR_ROUTE_ID)?;
+    let array = u64::from_le_bytes(buf.get(start + 8..start + 16)?.try_into().ok()?) as usize;
+    let count = u64::from_le_bytes(buf.get(start + 0x10..start + 0x18)?.try_into().ok()?) as usize;
+    read_target_entries(memory, array, count)
 }
 
-/// Reads a navigator `array_t` of 0x18-byte targets at `list_offset` into `RouteTarget`s (uid + position).
-fn read_target_list(
-    memory: &impl Memory,
-    global: usize,
-    layout: &Layout,
-    list_offset: usize,
-) -> Option<Vec<RouteTarget>> {
-    let owner = memory.u64_at(global)? as usize;
-    let list = owner.checked_add(layout.navigator)?.checked_add(list_offset)?;
-    let count = memory.u64_at(list.checked_add(0x10)?)? as usize;
+fn read_target_entries(memory: &impl Memory, array: usize, count: usize) -> Option<Vec<RouteTarget>> {
     if count == 0 {
         return Some(Vec::new());
     }
-    let array = memory.u64_at(list.checked_add(8)?)? as usize;
     if array == 0 || count > MAX_WAYPOINTS {
         return None;
     }
@@ -458,16 +487,42 @@ fn read_target_list(
         .collect()
 }
 
+#[cfg(test)]
+fn read_header(memory: &impl Memory, global: usize, layout: &Layout) -> Option<Header> {
+    let owner = memory.u64_at(global)? as usize;
+    if owner == 0 {
+        return None;
+    }
+    let navigator = owner.checked_add(layout.navigator)?;
+    read_navigator_snapshot(memory, navigator, layout).map(|(header, _, _)| header)
+}
+
+/// The navigator's routing mode (`0` none, `5` free-roam waypoints, `1..=4 | 6 | 7` job).
+fn read_mode_from(memory: &impl Memory, navigator: usize, layout: &Layout) -> Option<u32> {
+    let mode_addr = navigator.checked_add(layout.targets.mode)?;
+    let mut raw = [0u8; 4];
+    memory.read(mode_addr, &mut raw).then(|| u32::from_le_bytes(raw))
+}
+
+/// Reads a navigator `array_t` of 0x18-byte targets at `list_offset` into `RouteTarget`s (uid + position).
+fn read_target_list_from(memory: &impl Memory, navigator: usize, list_offset: usize) -> Option<Vec<RouteTarget>> {
+    let list = navigator.checked_add(list_offset)?;
+    let mut header = [0u8; 16];
+    if !memory.read(list.checked_add(8)?, &mut header) {
+        return None;
+    }
+    let array = u64::from_le_bytes(header[0..8].try_into().unwrap()) as usize;
+    let count = u64::from_le_bytes(header[8..16].try_into().unwrap()) as usize;
+    read_target_entries(memory, array, count)
+}
+
 /// The navigator's waypoints: their map nodes' uids, in the order they were put in; `None` if what's read
 /// doesn't add up.
 fn read_waypoints(memory: &impl Memory, global: usize, layout: &Layout) -> Option<Vec<u64>> {
-    read_target_list(memory, global, layout, layout.targets.waypoints)
+    let owner = memory.u64_at(global)? as usize;
+    let navigator = owner.checked_add(layout.navigator)?;
+    read_target_list_from(memory, navigator, layout.targets.waypoints)
         .map(|list| list.into_iter().map(|target| target.uid).collect())
-}
-
-/// The navigator's route targets in route order (intermediate stops, plus a job's destination on a job).
-fn read_targets(memory: &impl Memory, global: usize, layout: &Layout) -> Option<Vec<RouteTarget>> {
-    read_target_list(memory, global, layout, layout.targets.route)
 }
 
 /// The route's map nodes, and for each of its nodes in memory, the map node at or after it (where the truck
@@ -760,7 +815,7 @@ struct Game {
 impl Game {
     fn open(pid: u32) -> Option<Self> {
         let process = Process::open(pid, "route")?;
-        let Some(layout) = std::fs::read(&process.exe).ok().and_then(|image| locate_in_image(&image)) else {
+        let Some(layout) = cached_exe_layouts(&process.exe).0 else {
             log!("route: the game's navigator wasn't found in {} (a new game version?)", process.exe.display());
             return None;
         };
@@ -769,6 +824,83 @@ impl Game {
             process.exe.ancestors().nth(3).filter(|dir| dir.join("base.scs").is_file()).map(|dir| dir.to_owned());
         Some(Self { process, layout, install })
     }
+}
+
+/// Reads only the requested PE sections (`.text`, `.rdata`) from `exe` via header parse + seek, avoiding
+/// loading the entire multi-tens-of-MB executable into memory, and caches both route and weather scan
+/// results keyed by `(exe, len, mtime)` so `route` and `weather` share a single scan.
+pub(crate) fn cached_exe_layouts(exe: &Path) -> (Option<Layout>, Option<crate::weather::Layout>) {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::SystemTime;
+    type CacheKey = (PathBuf, u64, Option<SystemTime>);
+    type CacheVal = (Option<Layout>, Option<crate::weather::Layout>);
+    static CACHE: OnceLock<Mutex<HashMap<CacheKey, CacheVal>>> = OnceLock::new();
+    let meta = std::fs::metadata(exe).ok();
+    let key = meta.map(|m| (exe.to_path_buf(), m.len(), m.modified().ok()));
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(ref key) = key
+        && let Ok(guard) = cache.lock()
+        && let Some(&cached) = guard.get(key)
+    {
+        return cached;
+    }
+    let scanned = read_pe_sections(exe, &[b".text\0", b".rdata\0"]).map_or((None, None), |mut sections| {
+        let rdata = sections.pop().flatten();
+        let text = sections.pop().flatten();
+        let text_sec = text.as_ref().map(|(rva, bytes)| Section { rva: *rva, bytes });
+        let rdata_sec = rdata.as_ref().map(|(rva, bytes)| Section { rva: *rva, bytes });
+        let route_layout = text_sec.as_ref().zip(rdata_sec.as_ref()).and_then(|(t, r)| locate(t, r));
+        let weather_layout = text_sec.as_ref().and_then(crate::weather::locate);
+        (route_layout, weather_layout)
+    });
+    if let Some(key) = key
+        && let Ok(mut guard) = cache.lock()
+    {
+        if guard.len() > 8 {
+            guard.clear();
+        }
+        guard.insert(key, scanned);
+    }
+    scanned
+}
+
+/// Parses PE section table headers from the start of `exe` and reads only the sections named in `names`.
+fn read_pe_sections(exe: &Path, names: &[&[u8]]) -> Option<Vec<Option<(usize, Vec<u8>)>>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(exe).ok()?;
+    let mut header_buf = vec![0u8; 4096];
+    let n = file.read(&mut header_buf).ok()?;
+    header_buf.truncate(n);
+    let u16_at = |buf: &[u8], at: usize| buf.get(at..at + 2).map(|b| u16::from_le_bytes(b.try_into().unwrap()));
+    let u32_at =
+        |buf: &[u8], at: usize| buf.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    let header = u32_at(&header_buf, 0x3c)?;
+    let sections = u16_at(&header_buf, header + 6)? as usize;
+    let optional = u16_at(&header_buf, header + 20)? as usize;
+    let table_end = header.checked_add(24)?.checked_add(optional)?.checked_add(sections.checked_mul(40)?)?;
+    if table_end > header_buf.len() {
+        header_buf.resize(table_end, 0);
+        file.seek(SeekFrom::Start(0)).ok()?;
+        file.read_exact(&mut header_buf).ok()?;
+    }
+    let mut out = vec![None; names.len()];
+    for i in 0..sections {
+        let at = header + 24 + optional + i * 40;
+        let sec_name = header_buf.get(at..at + 8)?;
+        for (slot, wanted) in out.iter_mut().zip(names) {
+            if slot.is_none() && sec_name.starts_with(wanted) {
+                let rva = u32_at(&header_buf, at + 12)?;
+                let size = u32_at(&header_buf, at + 16)?;
+                let raw = u32_at(&header_buf, at + 20)?;
+                let mut bytes = vec![0u8; size];
+                file.seek(SeekFrom::Start(raw as u64)).ok()?;
+                file.read_exact(&mut bytes).ok()?;
+                *slot = Some((rva, bytes));
+            }
+        }
+    }
+    Some(out)
 }
 
 /// A map node as the game keeps it: position (integers of 1/256 m: x, height, z), rotation (w, x, y, z), id.
@@ -808,11 +940,13 @@ pub(crate) struct Section<'a> {
 }
 
 /// The navigator's layout, from the game's executable file: its code (`.text`) and constant data (`.rdata`).
+#[cfg(test)]
 fn locate_in_image(image: &[u8]) -> Option<Layout> {
     locate(&section(image, b".text\0")?, &section(image, b".rdata\0")?)
 }
 
 /// A section of an executable file (`image`) by its name (NUL-terminated, eight bytes at most).
+#[cfg(test)]
 pub(crate) fn section<'a>(image: &'a [u8], name: &[u8]) -> Option<Section<'a>> {
     let u16_at = |at: usize| image.get(at..at + 2).map(|b| u16::from_le_bytes(b.try_into().unwrap()));
     let u32_at = |at: usize| image.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);

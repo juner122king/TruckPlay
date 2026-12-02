@@ -1,4 +1,4 @@
-import { createContext, type CSSProperties, useContext, useEffect, useState } from 'react'
+import { createContext, type CSSProperties, type RefObject, useContext, useEffect, useState } from 'react'
 import { count, fill, type Words, wordsFor } from '../onboarding/words'
 import { type GameInfo, gameRunning } from '../setup'
 import { startedOver } from '../mapRound'
@@ -13,16 +13,57 @@ export const RoomText = createContext<{ locale: string; back: string }>({ locale
 
 export const n = (place: number) => ({ '--n': place }) as CSSProperties
 
+const segmenterCache = new Map<string, Intl.Segmenter>()
+const mediumDateFormatCache = new Map<string, Intl.DateTimeFormat>()
+const numberFormatCache = new Map<string, Intl.NumberFormat>()
+
+/** Cached `Intl.Segmenter` by `(locale, granularity)` so headlines and sentences don't reconstruct ICU instances per render. */
+export function getSegmenter(locale: string, granularity: 'grapheme' | 'word' | 'sentence'): Intl.Segmenter {
+  const key = `${locale}|${granularity}`
+  let segmenter = segmenterCache.get(key)
+  if (!segmenter) {
+    segmenter = new Intl.Segmenter(locale, { granularity })
+    segmenterCache.set(key, segmenter)
+  }
+  return segmenter
+}
+
+/** Cached `Intl.DateTimeFormat(locale, { dateStyle: 'medium' })`. */
+export function getMediumDateFormat(locale: string): Intl.DateTimeFormat {
+  let formatter = mediumDateFormatCache.get(locale)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' })
+    mediumDateFormatCache.set(locale, formatter)
+  }
+  return formatter
+}
+
+/** Cached `Intl.NumberFormat` by `(locale, cacheKey)`. */
+export function getNumberFormat(
+  locale: string,
+  cacheKey = 'default',
+  options?: Intl.NumberFormatOptions,
+): Intl.NumberFormat {
+  const key = `${locale}|${cacheKey}`
+  let formatter = numberFormatCache.get(key)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, options)
+    numberFormatCache.set(key, formatter)
+  }
+  return formatter
+}
+
 /** A headline's words (each kept whole on a line) and their letters (as the language writes them: a letter
  * with its marks is one), with where each word's letters start in the whole. Words where the language has
  * them: Japanese and Chinese, without spaces, are split where a line may break. */
 export function headline(title: string, locale: string): { letters: string[]; start: number }[] {
-  const letters = (text: string) =>
-    [...new Intl.Segmenter(locale, { granularity: 'grapheme' }).segment(text)].map((part) => part.segment)
+  const graphemeSegmenter = getSegmenter(locale, 'grapheme')
+  const wordSegmenter = getSegmenter(locale, 'word')
   const words: { letters: string[]; start: number }[] = []
   let start = 0
-  for (const { segment } of new Intl.Segmenter(locale, { granularity: 'word' }).segment(title)) {
-    const parts = letters(segment)
+  for (const { segment } of wordSegmenter.segment(title)) {
+    const parts: string[] = []
+    for (const part of graphemeSegmenter.segment(segment)) parts.push(part.segment)
     // Spaces and punctuation go with the word before them (no line starts with them).
     if (words.length && !/\p{L}|\p{N}/u.test(segment)) {
       words[words.length - 1].letters.push(...parts)
@@ -39,19 +80,104 @@ export function banner(note: { title: string; text: string }, busy = false): Ban
   return { title: note.title, detail: note.text, busy }
 }
 
-/** Whether the game is running, looked at every couple of seconds. */
-export function useGameRunning(): boolean | null {
+/** Normalized tilt coordinates (`-1` to `1`) for a pointer inside `box`. */
+export function computeTilt(
+  clientX: number,
+  clientY: number,
+  box: { left: number; top: number; width: number; height: number },
+): { x: string; y: string } | null {
+  if (box.width <= 0 || box.height <= 0) return null
+  return {
+    x: (((clientX - box.left) / box.width) * 2 - 1).toFixed(3),
+    y: (((clientY - box.top) / box.height) * 2 - 1).toFixed(3),
+  }
+}
+
+/**
+ * Turns `.ts-tilt` gently towards the pointer without forcing layout or root-tree style invalidation:
+ * caches `root` dimensions via `ResizeObserver`, attaches a passive `pointermove` listener throttled with
+ * `requestAnimationFrame`, and writes `--tilt-x`/`--tilt-y` directly to `.ts-tilt` with zero React re-renders.
+ */
+export function useTilt(root: RefObject<HTMLElement | null>, disabled = false): void {
+  useEffect(() => {
+    const el = root.current
+    if (!el || disabled) return
+    let box = { left: 0, top: 0, width: 0, height: 0 }
+    let tiltEl: HTMLElement | null = null
+    let pending: { x: number; y: number } | null = null
+    let raf = 0
+
+    const measure = () => {
+      const rect = el.getBoundingClientRect()
+      box = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+    }
+    measure()
+
+    const flush = () => {
+      raf = 0
+      const point = pending
+      pending = null
+      if (!point) return
+      if (!tiltEl || !tiltEl.isConnected) {
+        tiltEl = el.querySelector<HTMLElement>('.ts-tilt')
+      }
+      if (!tiltEl) return
+      const values = computeTilt(point.x, point.y, box)
+      if (!values) return
+      tiltEl.style.setProperty('--tilt-x', values.x)
+      tiltEl.style.setProperty('--tilt-y', values.y)
+    }
+
+    const onPointerMove = (event: PointerEvent) => {
+      pending = { x: event.clientX, y: event.clientY }
+      if (!raf) raf = requestAnimationFrame(flush)
+    }
+
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    observer?.observe(el)
+    window.addEventListener('resize', measure)
+    el.addEventListener('pointermove', onPointerMove, { passive: true })
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', measure)
+      el.removeEventListener('pointermove', onPointerMove)
+      if (raf) cancelAnimationFrame(raf)
+    }
+  }, [root, disabled])
+}
+
+/** Whether the game is running, looked at every couple of seconds while the window is visible. */
+export function useGameRunning(enabled = true): boolean | null {
   const [running, setRunning] = useState<boolean | null>(null)
   useEffect(() => {
+    if (!enabled) return
     let active = true
-    const look = () => gameRunning().then((now) => active && setRunning(now))
-    look()
-    const timer = window.setInterval(look, 2000)
+    let timer: number | undefined
+    const look = () => {
+      if (document.visibilityState === 'hidden') return
+      gameRunning().then((now) => active && setRunning(now))
+    }
+    const sync = () => {
+      if (document.visibilityState === 'hidden') {
+        if (timer !== undefined) {
+          window.clearInterval(timer)
+          timer = undefined
+        }
+        return
+      }
+      look()
+      if (timer === undefined) {
+        timer = window.setInterval(look, 2000)
+      }
+    }
+    sync()
+    document.addEventListener('visibilitychange', sync)
     return () => {
       active = false
-      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', sync)
+      if (timer !== undefined) window.clearInterval(timer)
     }
-  }, [])
+  }, [enabled])
   return running
 }
 
@@ -126,11 +252,33 @@ export function useGlidingProgress(done: number | null, stage: MapStage | null, 
     const ceiling = Math.min(done + GLIDE_AHEAD, done + (ends - done) * 0.94)
     // Each 200 ms, a share of what's left: 95% of the way in about the stage's time.
     const rate = 1 - Math.exp(-0.2 / (seconds / 3))
-    const timer = window.setInterval(
-      () => setShown((now) => Math.max(now, done) + (ceiling - Math.max(now, done)) * rate),
-      200,
-    )
-    return () => window.clearInterval(timer)
+    let timer: number | undefined
+    const tick = () => {
+      setShown((now) => {
+        const base = Math.max(now, done)
+        const left = ceiling - base
+        if (left <= 1e-6) return base === now ? now : base
+        return base + left * rate
+      })
+    }
+    const sync = () => {
+      if (document.visibilityState === 'hidden') {
+        if (timer !== undefined) {
+          window.clearInterval(timer)
+          timer = undefined
+        }
+        return
+      }
+      if (timer === undefined) {
+        timer = window.setInterval(tick, 200)
+      }
+    }
+    sync()
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      document.removeEventListener('visibilitychange', sync)
+      if (timer !== undefined) window.clearInterval(timer)
+    }
   }, [done, stage])
   return Math.max(shown, done ?? 0)
 }

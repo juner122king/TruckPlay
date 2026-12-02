@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import {
   isInHost,
   type NeteaseArtist,
@@ -1211,29 +1212,41 @@ export function usePreviewPlaybackEnd(): void {
 }
 
 export function useNeteaseSource(): { source: MediaSource; artwork: string | null } | null {
-  const playback = useNetease((s) => s.playback)
-  const playMode = useNetease((s) => s.playMode)
+  const display = useNetease(
+    useShallow((s) =>
+      s.playback
+        ? {
+            title: s.playback.title,
+            artist: s.playback.artist,
+            artwork: s.playback.artwork ?? null,
+            status: s.playback.status === 'playing' ? ('playing' as const) : ('paused' as const),
+            duration: s.playback.duration,
+            playMode: s.playMode,
+          }
+        : null,
+    ),
+  )
   return useMemo(() => {
-    if (!playback) return null
+    if (!display) return null
     return {
-      artwork: playback.artwork ?? null,
+      artwork: display.artwork,
       source: {
         id: 'westplay-netease',
         service: 'netease',
-        title: playback.title,
-        artist: playback.artist,
+        title: display.title,
+        artist: display.artist,
         album: '网易云音乐',
-        artwork: playback.artwork ?? null,
-        status: playback.status === 'playing' ? 'playing' : 'paused',
-        positionMs: playback.position * 1000,
-        positionAt: Math.round(performance.timeOrigin + playback.at),
-        durationMs: playback.duration * 1000,
+        artwork: display.artwork,
+        status: display.status,
+        positionMs: 0,
+        positionAt: 0,
+        durationMs: display.duration * 1000,
         controls: { playPause: true, next: true, previous: true, shuffle: true, repeat: true },
-        shuffle: playMode === 'shuffle',
-        repeat: playMode === 'single' ? 'track' : 'list',
+        shuffle: display.playMode === 'shuffle',
+        repeat: display.playMode === 'single' ? 'track' : 'list',
       },
     }
-  }, [playback, playMode])
+  }, [display])
 }
 
 /** Release session data while keeping login and the player's preferences. */

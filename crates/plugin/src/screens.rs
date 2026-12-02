@@ -1,4 +1,4 @@
-//! In-cabin screen takeover.
+//! In-cabin screen takeover & unified D3D11 view/target dispatch.
 //!
 //! The WestPlay mod (`westplay_setup::game_mod`, built from the player's own game) patches the game's GPS UI scripts: each draws one full-screen
 //! image, the *screen texture* of its layout (B8G8R8A8 sRGB, one mip), as the top layer of the script's
@@ -14,21 +14,21 @@
 //! We never touch the game's render targets; we only keep the screen texture filled: when the game binds it
 //! to draw a screen, we copy the newest app frame into it first.
 //!
-//! WestPlay's tablet (`westplay_shared::TABLET`) is a model whose screen shows its layout's texture itself, drawn
-//! in the game's 3D pass rather than into a screen's render target. Every screen texture is also known by the view
-//! the game makes of it ([`on_view_created`]), and found among the views the game binds by that view's address
-//! alone, whatever the target: the tablet's only so, a truck screen's too. When WestPlay is switched off, the app is
-//! not running, or the truck isn't one WestPlay supports on this screen (most trucks share the stock one),
-//! it is made fully transparent, so the game's original screen shows through.
+//! Every tracked texture (cabin screens, tablet, cab/parking marks, digital cluster overlays, and cluster
+//! page-ID markers) is registered in a single compact kept-view table gated by a 64-bit pointer bloom filter,
+//! while unrelated SRVs and RTVs are memoized in direct-mapped caches so >99.9% of `PSSetShaderResources` and
+//! `OMSetRenderTargets` calls exit with zero COM calls.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
+use std::time::SystemTime;
 
+use westplay_shared::cluster::{CLUSTER_WIDTH, cluster_page_for_mark, cluster_slot_for_texture};
 use westplay_shared::{
-    CAB_MARK_HEIGHT, CAB_MARK_WIDTH, PARKING_MARK_HEIGHT, PARKING_MARK_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH,
-    ScreenLayout, TABLET, TRUCK_SUPPORTED, TRUCK_UNSUPPORTED, screen_layout_for_texture, screen_layouts,
-    screen_supported,
+    CAB_MARK_HEIGHT, PARKING_MARK_HEIGHT, SCREEN_HEIGHT, SCREEN_WIDTH, ScreenLayout, TABLET, TRUCK_SUPPORTED,
+    TRUCK_UNSUPPORTED, screen_layout_for_texture, screen_layouts,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
@@ -41,8 +41,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::core::Interface;
 
-use crate::frame::FrameSource;
-use crate::{bridge, log};
+use crate::frame::{FrameSource, copy_with_bottom_repeat};
+use crate::{bridge, log, telemetry};
 
 /// Screen textures the game has not drawn for this many frames are released (it reloads them e.g. when
 /// the truck changes; we hold references, so without this they would accumulate).
@@ -54,6 +54,7 @@ const TRANSPARENT: u64 = u64::MAX;
 /// One loaded instance of the screen texture.
 struct ScreenTexture {
     texture: ID3D11Texture2D,
+    device: ID3D11Device,
     height: u32,
     /// Version of the app frame last copied into it, [`TRANSPARENT`], or 0 for the mod's initial content.
     version: u64,
@@ -66,7 +67,9 @@ struct State {
     frames: FrameSource,
     /// All-zero texture copied in while WestPlay is off, as high as the highest screen texture.
     transparent: Option<ID3D11Texture2D>,
-    /// The device `frames` and `transparent` were made on (its address; 0 before any).
+    /// Small `TYPELESS` scratch strip for exponential bottom-row extension (`extra > 4`).
+    copy_strip: Option<ID3D11Texture2D>,
+    /// The device `frames`, `transparent`, and `copy_strip` were made on (its address; 0 before any).
     device: usize,
 }
 
@@ -82,6 +85,7 @@ impl State {
         self.device = device;
         self.frames = FrameSource::default();
         self.transparent = None;
+        self.copy_strip = None;
         true
     }
 }
@@ -133,30 +137,111 @@ const NO_SCREEN_FRAMES: u64 = 120;
 /// How lately (frames) a screen of WestPlay's was drawn for the truck to still be WestPlay's when another is.
 const SUPPORTED_LATELY: u64 = 30;
 
-/// The screen textures' views the game made (the tablet's, and the trucks' screens'), at most this many at once (one
-/// a texture is usual: the game makes a texture's view once).
-const KEPT_VIEWS: usize = 8;
-/// Their addresses (0: a free slot), compared with each view the game binds: a frame's thousands of binds call
-/// nothing of theirs.
-static VIEW_ADDRESSES: [AtomicUsize; KEPT_VIEWS] = [const { AtomicUsize::new(0) }; KEPT_VIEWS];
+/// Unified compact table for all tracked SRV views (cabin screens, tablet, cab/parking marks, cluster overlays,
+/// and cluster page-ID markers).
+const MAX_KEPT_VIEWS: usize = 32;
+static KEPT_ADDRS: [AtomicUsize; MAX_KEPT_VIEWS] = [const { AtomicUsize::new(0) }; MAX_KEPT_VIEWS];
+static KEPT_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// 64-bit 2-hash bloom filter over kept SRV addresses: rejects >99% of unrelated binds in 2–3 instructions.
+static VIEW_BLOOM: AtomicU64 = AtomicU64::new(0);
 
-/// A view of a screen texture, held (a reference of ours: its address can't be another's while kept), its texture
-/// and its layout.
+/// Direct-mapped negative cache of unrelated SRV pointers seen inside candidate render targets (zero COM calls
+/// on repeat binds). Maintained by `on_view_created` and cleared on device change / every 300 frames.
+const NEG_SRV_SLOTS: usize = 1024;
+static NEG_SRV_CACHE: [AtomicUsize; NEG_SRV_SLOTS] = [const { AtomicUsize::new(0) }; NEG_SRV_SLOTS];
+
+/// Direct-mapped cache of `ID3D11RenderTargetView* -> (candidate << 63) | target_said`.
+const RTV_CACHE_SLOTS: usize = 64;
+static RTV_CACHE_KEY: [AtomicUsize; RTV_CACHE_SLOTS] = [const { AtomicUsize::new(0) }; RTV_CACHE_SLOTS];
+static RTV_CACHE_VAL: [AtomicU64; RTV_CACHE_SLOTS] = [const { AtomicU64::new(0) }; RTV_CACHE_SLOTS];
+
+/// Cached `tablet_apart*.txt` marks keyed by `(path, mtime)` to avoid repeated main-thread disk reads.
+struct TabletApartCache {
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    marks: Vec<u64>,
+}
+static TABLET_APART_CACHE: LazyLock<Mutex<Option<TabletApartCache>>> = LazyLock::new(|| Mutex::new(None));
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeptKind {
+    Screen { layout: usize, height: u32 },
+    CabMark,
+    ParkingMark,
+    Cluster { slot: usize, height: u32 },
+    ClusterPageMark { page: u32 },
+}
+
+/// A view of a tracked texture, held (a reference of ours: its address can't be another's while kept), its texture
+/// and its classified role.
 struct KeptView {
     view: ID3D11ShaderResourceView,
     texture: ID3D11Texture2D,
-    height: u32,
-    layout: usize,
+    kind: KeptKind,
 }
 
 struct KeptViews(Vec<KeptView>);
-// SAFETY: as `Shared`: used on the game's render thread, through the mutex.
+// SAFETY: as `Shared`: used on the game's render thread (and `on_view_created`), through the mutex.
 unsafe impl Send for KeptViews {}
 
 static KEPT: LazyLock<Mutex<KeptViews>> = LazyLock::new(|| Mutex::new(KeptViews(Vec::new())));
 
 fn kept_views() -> std::sync::MutexGuard<'static, KeptViews> {
     KEPT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[inline]
+fn view_bloom_bits(addr: usize) -> u64 {
+    let x = (addr as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    (1u64 << ((x >> 58) & 63)) | (1u64 << ((x >> 52) & 63))
+}
+
+#[inline]
+fn maybe_kept(addr: usize, bloom: u64) -> bool {
+    let bits = view_bloom_bits(addr);
+    (bloom & bits) == bits
+}
+
+#[inline]
+fn neg_srv_slot(addr: usize) -> usize {
+    ((addr >> 4).wrapping_mul(0x9e37_79b9)) & (NEG_SRV_SLOTS - 1)
+}
+
+#[inline]
+fn rtv_cache_slot(addr: usize) -> usize {
+    ((addr >> 4).wrapping_mul(0x9e37_79b9)) & (RTV_CACHE_SLOTS - 1)
+}
+
+#[inline]
+fn store_u32_if_changed(atom: &AtomicU32, value: u32) -> u32 {
+    let prev = atom.load(Ordering::Relaxed);
+    if prev != value {
+        atom.store(value, Ordering::Release);
+    }
+    prev
+}
+
+#[inline]
+fn store_bool_if_changed(atom: &AtomicBool, value: bool) -> bool {
+    let prev = atom.load(Ordering::Relaxed);
+    if prev != value {
+        atom.store(value, Ordering::Release);
+    }
+    prev
+}
+
+/// Clears the SRV negative cache and RTV descriptor cache (called on D3D11 device change and every 300 frames).
+pub fn invalidate_caches() {
+    for slot in &NEG_SRV_CACHE {
+        if slot.load(Ordering::Relaxed) != 0 {
+            slot.store(0, Ordering::Relaxed);
+        }
+    }
+    for key in &RTV_CACHE_KEY {
+        if key.load(Ordering::Relaxed) != 0 {
+            key.store(0, Ordering::Relaxed);
+        }
+    }
 }
 
 /// The render target last set ([`target_said`]: width, height and format; 0: none), for the log.
@@ -175,6 +260,44 @@ pub fn on_supported_truck() -> bool {
     ON_SUPPORTED_TRUCK.load(Ordering::Acquire)
 }
 
+/// Fast lock-free pre-check for `ps_set_shader_resources_hook` before entering `hooks::guarded`.
+#[inline]
+pub fn wants_srv_hook() -> bool {
+    KEPT_COUNT.load(Ordering::Relaxed) != 0 || CURRENT_IS_CANDIDATE.load(Ordering::Relaxed)
+}
+
+/// Fast path when `OMSetRenderTargets*` binds no render target (`count == 0` or first RTV null).
+#[inline]
+pub fn clear_render_target() {
+    if CURRENT_IS_CANDIDATE.load(Ordering::Relaxed) {
+        CURRENT_IS_CANDIDATE.store(false, Ordering::Relaxed);
+    }
+    if CURRENT_TARGET.load(Ordering::Relaxed) != 0 {
+        CURRENT_TARGET.store(0, Ordering::Relaxed);
+    }
+}
+
+fn load_tablet_apart_marks() -> Option<Vec<u64>> {
+    let file = westplay_shared::tablet_apart_file(crate::game_id());
+    let path = crate::log::log_dir().parent()?.join(file);
+    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let mut cache = TABLET_APART_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = cache.as_ref()
+        && entry.path == path
+        && entry.mtime == mtime
+    {
+        return (!entry.marks.is_empty()).then(|| entry.marks.clone());
+    }
+    let marks = if mtime.is_some() {
+        std::fs::read_to_string(&path).ok().map(|text| westplay_shared::read_marks(&text)).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let has = !marks.is_empty();
+    *cache = Some(TabletApartCache { path, mtime, marks: marks.clone() });
+    has.then_some(marks)
+}
+
 /// The player is in another truck (or the game told its truck again): whether WestPlay is on its screen is
 /// known again only once the game draws a screen of WestPlay's in it. Until then, holding the interaction
 /// key takes nothing from the game (a player's log, 2026-10-21: in a Mercedes Actros after a DAF 2021, the
@@ -184,10 +307,7 @@ pub fn truck_changed(id: &str) {
     // no id (the game says one now and then while the player stays in theirs, as under TruckersMP, 2026-10-26)
     // leaves it as it was.
     if !id.is_empty() {
-        let file = westplay_shared::tablet_apart_file(crate::game_id());
-        let path = crate::log::log_dir().parent().map(|dir| dir.join(file));
-        let marks =
-            path.and_then(|path| std::fs::read_to_string(path).ok()).map(|text| westplay_shared::read_marks(&text));
+        let marks = load_tablet_apart_marks();
         let blank = marks.is_some_and(|marks| westplay_shared::vehicle_marked(id, &marks));
         if blank && !TABLET_BLANK.load(Ordering::Acquire) {
             log!("tablet: kept blank in this truck");
@@ -218,65 +338,172 @@ fn state() -> std::sync::MutexGuard<'static, Shared> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Called at the start of `OMSetRenderTargets*`.
+/// Called at the start of `OMSetRenderTargets*` when `count` is in `1..=8` and `first_view` is non-null.
 ///
 /// # Safety
-/// From the `OMSetRenderTargets*` hooks, with the game's arguments, on its render thread.
-pub unsafe fn on_set_render_targets(count: u32, views: *const *mut c_void) {
-    // SAFETY: the game's own arguments to `OMSetRenderTargets` (the caller's contract).
-    unsafe {
-        let target = first_target(count, views);
-        let candidate = target.as_ref().is_some_and(is_screen_target);
-        CURRENT_IS_CANDIDATE.store(candidate, Ordering::Relaxed);
-        CURRENT_TARGET.store(target.as_ref().map_or(0, target_said), Ordering::Relaxed);
+/// From the `OMSetRenderTargets*` hooks, with a non-null live `ID3D11RenderTargetView*` on the game's render thread.
+pub unsafe fn on_set_render_target(first_view: *mut c_void) {
+    let addr = first_view as usize;
+    let slot = rtv_cache_slot(addr);
+    if RTV_CACHE_KEY[slot].load(Ordering::Relaxed) == addr {
+        let packed = RTV_CACHE_VAL[slot].load(Ordering::Relaxed);
+        let candidate = (packed >> 63) != 0;
+        let said = packed & ((1u64 << 48) - 1);
+        if CURRENT_IS_CANDIDATE.load(Ordering::Relaxed) != candidate {
+            CURRENT_IS_CANDIDATE.store(candidate, Ordering::Relaxed);
+        }
+        if CURRENT_TARGET.load(Ordering::Relaxed) != said {
+            CURRENT_TARGET.store(said, Ordering::Relaxed);
+        }
+        return;
+    }
+
+    // SAFETY: `first_view` is a live `ID3D11RenderTargetView` on the game's render thread (caller's contract).
+    let target = unsafe {
+        ID3D11RenderTargetView::from_raw_borrowed(&first_view)
+            .and_then(|view| view.GetResource().ok())
+            .and_then(|res| res.cast::<ID3D11Texture2D>().ok())
+            .map(|texture| {
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                texture.GetDesc(&mut desc);
+                desc
+            })
+    };
+    let candidate = target.as_ref().is_some_and(is_screen_target);
+    let said = target.as_ref().map_or(0, target_said);
+    let packed = (u64::from(candidate) << 63) | (said & ((1u64 << 48) - 1));
+    RTV_CACHE_VAL[slot].store(packed, Ordering::Relaxed);
+    RTV_CACHE_KEY[slot].store(addr, Ordering::Relaxed);
+    CURRENT_IS_CANDIDATE.store(candidate, Ordering::Relaxed);
+    CURRENT_TARGET.store(said, Ordering::Relaxed);
+}
+
+/// Classifies a texture descriptor across all WestPlay tracked texture classes in a single check.
+#[inline]
+fn classify_texture(desc: &D3D11_TEXTURE2D_DESC) -> Option<KeptKind> {
+    if (desc.Width != SCREEN_WIDTH && desc.Width != CLUSTER_WIDTH)
+        || desc.MipLevels != 1
+        || desc.ArraySize != 1
+        || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+    {
+        return None;
+    }
+    if desc.Width == SCREEN_WIDTH {
+        if desc.Height == CAB_MARK_HEIGHT {
+            return Some(KeptKind::CabMark);
+        }
+        if desc.Height == PARKING_MARK_HEIGHT {
+            return Some(KeptKind::ParkingMark);
+        }
+        screen_layout_for_texture(desc.Width, desc.Height)
+            .map(|layout| KeptKind::Screen { layout, height: desc.Height })
+    } else {
+        if let Some(slot) = cluster_slot_for_texture(desc.Width, desc.Height) {
+            return Some(KeptKind::Cluster { slot, height: desc.Height });
+        }
+        cluster_page_for_mark(desc.Width, desc.Height).map(|page| KeptKind::ClusterPageMark { page })
+    }
+}
+
+/// Registers a tracked view in the unified compact kept-view table and clears any stale negative-cache entry.
+fn register_kept_view(view: &ID3D11ShaderResourceView, texture: ID3D11Texture2D, kind: KeptKind) {
+    let raw = view.as_raw() as usize;
+    let neg_slot = neg_srv_slot(raw);
+    if NEG_SRV_CACHE[neg_slot].load(Ordering::Relaxed) == raw {
+        NEG_SRV_CACHE[neg_slot].store(0, Ordering::Relaxed);
+    }
+
+    let mut kept = kept_views();
+    if kept.0.iter().any(|item| item.view.as_raw() as usize == raw) {
+        return;
+    }
+    if kept.0.len() >= MAX_KEPT_VIEWS {
+        log!("screen: more than {MAX_KEPT_VIEWS} tracked texture views at once, {kind:?} not kept");
+        return;
+    }
+    let idx = kept.0.len();
+    kept.0.push(KeptView { view: view.clone(), texture, kind });
+    KEPT_ADDRS[idx].store(raw, Ordering::Release);
+    VIEW_BLOOM.fetch_or(view_bloom_bits(raw), Ordering::Release);
+    KEPT_COUNT.store(idx + 1, Ordering::Release);
+
+    match kind {
+        KeptKind::Screen { layout, .. } => {
+            let id = screen_layouts()[layout].id;
+            if id == TABLET {
+                log!("tablet: its screen texture's view made ({} kept)", kept.0.len());
+            } else {
+                log!("screen: {id}'s texture view made ({} kept)", kept.0.len());
+            }
+        }
+        KeptKind::Cluster { slot, .. } => {
+            log!("cluster: slot {slot} texture view registered ({} kept)", kept.0.len());
+        }
+        KeptKind::ClusterPageMark { page } => {
+            log!("cluster: page marker {page} view registered");
+        }
+        KeptKind::CabMark | KeptKind::ParkingMark => {}
     }
 }
 
 /// Called at the start of `PSSetShaderResources`, before the textures are bound. If the game is about
-/// to draw the screen texture, refresh it with the newest app frame.
+/// to draw any tracked texture (cabin screen, tablet, cluster overlay, or mark), handles it first.
 ///
 /// # Safety
-/// From the `PSSetShaderResources` hook, with the game's arguments, on its render thread.
+/// From the `PSSetShaderResources` hook, with the game's arguments (`views` non-null, `1..=128`), on its render thread.
 pub unsafe fn on_set_shader_resources(context: *mut c_void, count: u32, views: *const *mut c_void) {
-    // SAFETY: the game's own arguments to `PSSetShaderResources` (the caller's contract): `count` views (checked
-    // for a sane number), each a live view or null, and its live context.
+    // SAFETY: the game's own arguments to `PSSetShaderResources` (the caller's contract): `count` views
+    // (`1..=128`), each a live view or null, and its live context.
     unsafe {
         if views.is_null() || count == 0 || count > 128 {
             return;
         }
-        let views = std::slice::from_raw_parts(views, count as usize);
-        crate::cluster::on_set_shader_resources(context, views);
-        if VIEW_ADDRESSES.iter().any(|address| address.load(Ordering::Relaxed) != 0) {
-            refresh_kept(context, views);
-        }
-        if !CURRENT_IS_CANDIDATE.load(Ordering::Relaxed) {
+        let kept_count = KEPT_COUNT.load(Ordering::Acquire);
+        let bloom = VIEW_BLOOM.load(Ordering::Acquire);
+        let candidate = CURRENT_IS_CANDIDATE.load(Ordering::Relaxed);
+        if kept_count == 0 && !candidate {
             return;
         }
-        for view in views {
-            // A kept view's texture was refreshed by its address, whatever the target.
-            if is_kept(*view) {
+        let views = std::slice::from_raw_parts(views, count as usize);
+        for &bound in views {
+            if bound.is_null() {
                 continue;
             }
-            let Some(view) = ID3D11ShaderResourceView::from_raw_borrowed(view) else { continue };
-            let Ok(resource) = view.GetResource() else { continue };
-            let Ok(texture) = resource.cast::<ID3D11Texture2D>() else { continue };
+            let addr = bound as usize;
+            if kept_count != 0
+                && maybe_kept(addr, bloom)
+                && KEPT_ADDRS[..kept_count].iter().any(|a| a.load(Ordering::Relaxed) == addr)
+            {
+                handle_kept_view(context, bound);
+                continue;
+            }
+            if !candidate {
+                continue;
+            }
+            // Candidate RT fallback for views created before hooks installed: skip known-unrelated SRVs with 0 COM calls.
+            let neg_slot = neg_srv_slot(addr);
+            if NEG_SRV_CACHE[neg_slot].load(Ordering::Relaxed) == addr {
+                continue;
+            }
+            let Some(view) = ID3D11ShaderResourceView::from_raw_borrowed(&bound) else { continue };
+            let Ok(resource) = view.GetResource() else {
+                NEG_SRV_CACHE[neg_slot].store(addr, Ordering::Relaxed);
+                continue;
+            };
+            let Ok(texture) = resource.cast::<ID3D11Texture2D>() else {
+                NEG_SRV_CACHE[neg_slot].store(addr, Ordering::Relaxed);
+                continue;
+            };
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             texture.GetDesc(&mut desc);
-            if is_cab_mark(&desc) {
-                cab_drawn();
-                continue;
-            }
-            if is_parking_mark(&desc) {
-                parking_drawn();
-                continue;
-            }
-            if crate::cluster::try_handle_texture(context, &texture, &desc) {
-                continue;
-            }
-            if let Some(layout) = screen_layout(&desc)
-                && let Some(context) = ID3D11DeviceContext::from_raw_borrowed(&context)
-            {
-                refresh(context, texture, desc.Height, layout);
+            match classify_texture(&desc) {
+                Some(kind) => {
+                    dispatch_kind(context, &texture, kind, false);
+                    register_kept_view(view, texture, kind);
+                }
+                None => {
+                    NEG_SRV_CACHE[neg_slot].store(addr, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -295,12 +522,9 @@ fn drawn_lately(drawn: u64, frame: u64) -> bool {
     drawn != 0 && frame.saturating_sub(drawn) <= SUPPORTED_LATELY
 }
 
-/// The game made a view (`view`) of `resource`: kept if it's a screen texture (the tablet's or a truck screen's),
-/// to be known by its address wherever the game binds it. The tablet is drawn in the 3D pass, never into a screen
-/// target. A truck's screen is drawn into one, but not always one [`is_screen_target`] takes, it seems: a player's
-/// log (2026-10-27, Scania S under TruckersMP, a 1920 x 1080 game with 2880 x 2160 targets of its own) had it go
-/// unrefreshed for 14 minutes after the game ran again from its menu, frozen on its last picture while the
-/// dashboard's mark beside it was seen all along; [`refresh_kept`] says the target if so.
+/// The game made a view (`view`) of `resource`: single `cast` + `GetDesc` classifies every WestPlay tracked
+/// texture (cabin screens, tablet, cab/parking marks, cluster overlays, cluster page markers) and updates the
+/// SRV negative cache for unrelated textures.
 ///
 /// # Safety
 /// From the `CreateShaderResourceView` hook, with the resource the game gave and the live view it just made.
@@ -308,72 +532,79 @@ pub unsafe fn on_view_created(resource: *mut c_void, view: *mut c_void) {
     // SAFETY: the game's own resource and the view the device just made of it (the caller's contract), both live
     // in this call; the view kept is a reference of ours.
     unsafe {
-        crate::cluster::on_view_created(resource, view);
+        let view_addr = view as usize;
+        let neg_slot = neg_srv_slot(view_addr);
         let Some(resource) = ID3D11Resource::from_raw_borrowed(&resource) else { return };
-        let Ok(texture) = resource.cast::<ID3D11Texture2D>() else { return };
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        texture.GetDesc(&mut desc);
-        let Some(layout) = screen_layout(&desc) else { return };
-        let Some(view) = ID3D11ShaderResourceView::from_raw_borrowed(&view) else { return };
-        let id = screen_layouts()[layout].id;
-        let mut kept = kept_views();
-        let Some(slot) = VIEW_ADDRESSES.iter().find(|address| address.load(Ordering::Acquire) == 0) else {
-            log!("screen: more than {KEPT_VIEWS} views of screen textures at once, {id}'s not kept");
+        let Ok(texture) = resource.cast::<ID3D11Texture2D>() else {
+            NEG_SRV_CACHE[neg_slot].store(view_addr, Ordering::Relaxed);
             return;
         };
-        kept.0.push(KeptView { view: view.clone(), texture, height: desc.Height, layout });
-        slot.store(view.as_raw() as usize, Ordering::Release);
-        if id == TABLET {
-            log!("tablet: its screen texture's view made ({} kept)", kept.0.len());
-        } else {
-            log!("screen: {id}'s texture view made ({} kept)", kept.0.len());
-        }
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        texture.GetDesc(&mut desc);
+        let Some(kind) = classify_texture(&desc) else {
+            NEG_SRV_CACHE[neg_slot].store(view_addr, Ordering::Relaxed);
+            return;
+        };
+        let Some(view) = ID3D11ShaderResourceView::from_raw_borrowed(&view) else { return };
+        register_kept_view(view, texture, kind);
     }
 }
 
-/// Whether `view` (an address the game binds) is one of the kept views.
-fn is_kept(view: *mut c_void) -> bool {
-    !view.is_null() && VIEW_ADDRESSES.iter().any(|address| address.load(Ordering::Relaxed) == view as usize)
-}
-
-/// Each screen texture refreshed whose kept view is one of `views` (the game's, about to be bound).
+/// Dispatches a matched kept view without cloning its `ID3D11Texture2D` (strict lock order: `KEPT -> STATE`).
 ///
 /// # Safety
-/// As [`on_set_shader_resources`]: the game's live context, and its views' addresses.
-unsafe fn refresh_kept(context: *mut c_void, views: &[*mut c_void]) {
-    // SAFETY: the views are only compared by address; the textures refreshed are ours (held), on the game's live
-    // context (the caller's contract).
+/// As [`on_set_shader_resources`]: `context` is the game's live immediate context.
+unsafe fn handle_kept_view(context: *mut c_void, bound: *mut c_void) {
+    let kept = kept_views();
+    let Some(entry) = kept.0.iter().find(|k| k.view.as_raw() == bound) else { return };
+    // SAFETY: `context` is the game's live context and `entry.texture` is held live by `kept`.
+    unsafe { dispatch_kind(context, &entry.texture, entry.kind, true) };
+}
+
+/// # Safety
+/// `context` is the game's live immediate context and `texture` is live on the render thread.
+unsafe fn dispatch_kind(context: *mut c_void, texture: &ID3D11Texture2D, kind: KeptKind, from_kept: bool) {
+    // SAFETY: caller guarantees live context and texture on the render thread.
     unsafe {
-        for &bound in views.iter().filter(|view| is_kept(**view)) {
-            let found = kept_views()
-                .0
-                .iter()
-                .find(|kept| kept.view.as_raw() == bound)
-                .map(|kept| (kept.texture.clone(), kept.height, kept.layout));
-            let Some((texture, height, layout)) = found else { continue };
-            // A truck's screen drawn into a target WestPlay didn't look in before: said once a truck, with the target.
-            if layout != westplay_shared::tablet_layout()
-                && !CURRENT_IS_CANDIDATE.load(Ordering::Relaxed)
-                && !OTHER_TARGET_SAID.swap(true, Ordering::AcqRel)
-            {
-                let target = CURRENT_TARGET.load(Ordering::Relaxed);
-                log!(
-                    "screen: {} drawn into a {}x{} target (format {}), not a screen target's: refreshed by its view",
-                    screen_layouts()[layout].id,
-                    target >> 32,
-                    (target >> 16) & 0xffff,
-                    target & 0xffff
-                );
+        match kind {
+            KeptKind::Screen { layout, height } => {
+                if from_kept
+                    && layout != westplay_shared::tablet_layout()
+                    && !CURRENT_IS_CANDIDATE.load(Ordering::Relaxed)
+                    && !OTHER_TARGET_SAID.swap(true, Ordering::AcqRel)
+                {
+                    let target = CURRENT_TARGET.load(Ordering::Relaxed);
+                    log!(
+                        "screen: {} drawn into a {}x{} target (format {}), not a screen target's: refreshed by its view",
+                        screen_layouts()[layout].id,
+                        target >> 32,
+                        (target >> 16) & 0xffff,
+                        target & 0xffff
+                    );
+                }
+                if let Some(ctx) = ID3D11DeviceContext::from_raw_borrowed(&context) {
+                    refresh(ctx, texture, height, layout);
+                }
             }
-            let Some(context) = ID3D11DeviceContext::from_raw_borrowed(&context) else { return };
-            refresh(context, texture, height, layout);
+            KeptKind::CabMark => cab_drawn(),
+            KeptKind::ParkingMark => parking_drawn(),
+            KeptKind::Cluster { slot, height } => {
+                if let Some(ctx) = ID3D11DeviceContext::from_raw_borrowed(&context) {
+                    crate::cluster::refresh(ctx, texture, height, slot);
+                }
+            }
+            KeptKind::ClusterPageMark { page } => crate::cluster::on_page_mark_drawn(page),
         }
     }
 }
 
-/// Lets go of the kept views the game holds no more (only ours left), their slots free again.
+/// Lets go of the kept views the game holds no more (only ours left), compacting the address table and bloom mask.
 fn release_views() {
     let mut kept = kept_views();
+    let old_len = kept.0.len();
+    if old_len == 0 {
+        return;
+    }
     kept.0.retain(|kept| {
         // SAFETY: our own reference to the view keeps it live: its count read by taking one more and giving it
         // back (IUnknown's first slots, as every COM object's).
@@ -383,12 +614,8 @@ fn release_views() {
             ((*vtable).AddRef)(raw);
             ((*vtable).Release)(raw) > 1
         };
-        if !others {
-            let address = kept.view.as_raw() as usize;
-            for slot in &VIEW_ADDRESSES {
-                let _ = slot.compare_exchange(address, 0, Ordering::AcqRel, Ordering::Acquire);
-            }
-            let id = screen_layouts()[kept.layout].id;
+        if !others && let KeptKind::Screen { layout, .. } = kept.kind {
+            let id = screen_layouts()[layout].id;
             if id == TABLET {
                 log!("tablet: a view of its screen let go");
             } else {
@@ -397,11 +624,25 @@ fn release_views() {
         }
         others
     });
+    let new_len = kept.0.len();
+    if new_len != old_len {
+        let mut bloom = 0u64;
+        for (i, entry) in kept.0.iter().enumerate() {
+            let addr = entry.view.as_raw() as usize;
+            KEPT_ADDRS[i].store(addr, Ordering::Release);
+            bloom |= view_bloom_bits(addr);
+        }
+        for slot in &KEPT_ADDRS[new_len..old_len] {
+            slot.store(0, Ordering::Release);
+        }
+        KEPT_COUNT.store(new_len, Ordering::Release);
+        VIEW_BLOOM.store(bloom, Ordering::Release);
+    }
 }
 
 /// # Safety
 /// On the game's render thread, with its live context and a screen texture of its.
-unsafe fn refresh(context: &ID3D11DeviceContext, texture: ID3D11Texture2D, height: u32, layout: usize) {
+unsafe fn refresh(context: &ID3D11DeviceContext, texture: &ID3D11Texture2D, height: u32, layout: usize) {
     // SAFETY: the game's live context and screen texture (the caller's contract); copies stay within both
     // textures (whole frames, or the box of the screen's height).
     unsafe {
@@ -411,36 +652,43 @@ unsafe fn refresh(context: &ID3D11DeviceContext, texture: ID3D11Texture2D, heigh
         let index = match state.screens.iter().position(|s| s.texture.as_raw() == texture.as_raw()) {
             Some(index) => index,
             None => {
+                let Ok(device) = texture.GetDevice() else { return };
                 let id = screen_layouts()[layout].id;
                 log!("screen texture loaded: {id} ({} in use)", state.screens.len() + 1);
-                state.screens.push(ScreenTexture { texture, height, version: 0, last_used: frame });
+                state.screens.push(ScreenTexture {
+                    texture: texture.clone(),
+                    device,
+                    height,
+                    version: 0,
+                    last_used: frame,
+                });
                 state.screens.len() - 1
             }
         };
-        let screen = &mut state.screens[index];
-        screen.last_used = frame;
+        state.screens[index].last_used = frame;
 
-        let Ok(device) = screen.texture.GetDevice() else { return };
-        if state.adopt_device(device.as_raw() as usize) && state.device != 0 {
-            log!("screens: on device {:#x}", state.device);
+        let device_addr = state.screens[index].device.as_raw() as usize;
+        if state.adopt_device(device_addr) {
+            if state.device != 0 {
+                log!("screens: on device {:#x}", state.device);
+            }
+            invalidate_caches();
         }
-        let screen = &mut state.screens[index];
-        // A truck's id can't be read while the telemetry thread writes it: the last answer stands meanwhile.
-        let truck = bridge::get().and_then(|b| b.plugin.truck.read());
+
+        let bridge = bridge::get();
         let tablet = layout == westplay_shared::tablet_layout();
-        let supported =
-            truck.as_ref().map_or_else(on_supported_truck, |truck| screen_supported(layout, truck.id.as_str()));
+        let supported = telemetry::layout_supported(layout);
         // A bus: its own screen's layout says so, the tablet beside it is told by that.
         let bus = if tablet {
             OWN_SCREEN_BUS.load(Ordering::Acquire)
         } else {
             let bus = westplay_shared::bus_layout(layout);
             if bus {
-                OWN_SCREEN_BUS.store(true, Ordering::Release);
+                store_bool_if_changed(&OWN_SCREEN_BUS, true);
             }
             bus
         };
-        if supported && !tablet && !OWN_SCREEN_SEEN.swap(true, Ordering::AcqRel) {
+        if supported && !tablet && !store_bool_if_changed(&OWN_SCREEN_SEEN, true) {
             let id = screen_layouts()[layout].id;
             if bus {
                 log!("screen: {id} shows WestPlay in this bus, until a WestPlay tablet in it is drawn");
@@ -457,10 +705,10 @@ unsafe fn refresh(context: &ID3D11DeviceContext, texture: ID3D11Texture2D, heigh
             bus,
             tablet_took,
         );
-        if tablet && here && bus && !TABLET_TOOK_BUS.swap(true, Ordering::AcqRel) {
+        if tablet && here && bus && !store_bool_if_changed(&TABLET_TOOK_BUS, true) {
             log!("tablet: shows WestPlay in this bus, the bus's own screen the game's again");
             // A parking camera the bus's screen showed is over WestPlay no more.
-            if let Some(bridge) = bridge::get() {
+            if let Some(bridge) = bridge {
                 bridge.plugin.parking_frame.store(0, Ordering::Release);
             }
         }
@@ -473,39 +721,51 @@ unsafe fn refresh(context: &ID3D11DeviceContext, texture: ID3D11Texture2D, heigh
         // WestPlay's truck while one of its screens was drawn lately (the tablet, beside the truck's own), and the bus
         // whose tablet took WestPlay over from its own screen.
         let supported = here || lately || given_up;
-        let was = ON_SUPPORTED_TRUCK.swap(supported, Ordering::AcqRel);
+        let was = store_bool_if_changed(&ON_SUPPORTED_TRUCK, supported);
         ANY_SCREEN_DRAWN.store(frame.max(1), Ordering::Release);
         // Said for the app (the companion says a truck isn't WestPlay's): WestPlay's once a screen of WestPlay's has
         // been drawn in it at all (the tablet, left out as the player looks away from it, beside a truck's own screen
         // that isn't WestPlay's), until the truck changes.
-        if let Some(bridge) = bridge::get() {
+        if let Some(bridge) = bridge {
             let ever = SUPPORTED_DRAWN.load(Ordering::Acquire) != 0;
             let said = if here || ever { TRUCK_SUPPORTED } else { TRUCK_UNSUPPORTED };
-            bridge.plugin.truck_supported.store(said, Ordering::Release);
+            store_u32_if_changed(&bridge.plugin.truck_supported, said);
         }
         // Said once a truck (or as it stops being WestPlay's): a truck first seen unsupported was said nothing
         // (a player's Actros MP4, 2026-10-24: the log never said why WestPlay didn't show).
-        if !supported && (was || !UNSUPPORTED_SAID.swap(true, Ordering::AcqRel)) {
-            let truck = truck.map(|truck| truck.id.as_str().to_owned()).unwrap_or_default();
+        if !supported && (was || !store_bool_if_changed(&UNSUPPORTED_SAID, true)) {
+            let truck = telemetry::truck_id();
             log!("screen: {} isn't WestPlay's in {truck}, the game's own shows", screen_layouts()[layout].id);
         }
         // Reverse in a vehicle with a native camera: clear only our texture so the game's parking display
         // shows through. The page keeps running and its previous screen returns when reverse ends.
         let enabled = here
             && !bridge::native_camera_active()
-            && bridge::get().is_some_and(|b| b.host.screen_enabled.load(Ordering::Acquire) == 1);
-        let latest = if enabled { state.frames.update(&device, context) } else { None };
+            && bridge.is_some_and(|b| b.host.screen_enabled.load(Ordering::Acquire) == 1);
+        let screen = &mut state.screens[index];
+        let latest = if enabled { state.frames.update(&screen.device, context) } else { None };
+        let strip_max_rows = (screen_layouts().len().saturating_sub(1) as u32).max(16);
         match latest {
             Some((latest, version)) => {
                 if screen.version != version {
-                    copy_frame(context, &screen.texture, screen.height, &latest);
+                    copy_with_bottom_repeat(
+                        context,
+                        &screen.device,
+                        &screen.texture,
+                        latest,
+                        SCREEN_WIDTH,
+                        SCREEN_HEIGHT,
+                        screen.height,
+                        &mut state.copy_strip,
+                        strip_max_rows,
+                    );
                     screen.version = version;
                 }
             }
             None => {
                 if screen.version != TRANSPARENT {
                     if state.transparent.is_none() {
-                        state.transparent = create_transparent(&device);
+                        state.transparent = create_transparent(&screen.device);
                     }
                     if let Some(transparent) = &state.transparent {
                         let all = D3D11_BOX {
@@ -525,12 +785,12 @@ unsafe fn refresh(context: &ID3D11DeviceContext, texture: ID3D11Texture2D, heigh
 
         // The screen WestPlay is on, said for the app (not the truck's own beside the tablet, nor a bus's own screen
         // the tablet took over from: WestPlay stays laid out for the tablet as the player looks away from it).
-        if let Some(bridge) = bridge::get() {
+        if let Some(bridge) = bridge {
             let plugin = &bridge.plugin;
             let on_it = (here || !lately) && !given_up;
             if on_it {
                 let published = layout as u32 + 1;
-                if plugin.screen_layout.swap(published, Ordering::AcqRel) != published {
+                if store_u32_if_changed(&plugin.screen_layout, published) != published {
                     log!("screen layout: {}", screen_layouts()[layout].id);
                 }
             }
@@ -540,30 +800,6 @@ unsafe fn refresh(context: &ID3D11DeviceContext, texture: ID3D11Texture2D, heigh
             if (on_it && !(tablet && CAB_MARK_SAID.load(Ordering::Acquire))) || given_up {
                 plugin.screen_frame.store(plugin.heartbeat.load(Ordering::Relaxed), Ordering::Release);
             }
-        }
-    }
-}
-
-/// Copies an app frame ([`SCREEN_WIDTH`] x [`SCREEN_HEIGHT`]) into a screen texture of the given height,
-/// repeating the frame's bottom row in the texture's extra rows.
-///
-/// # Safety
-/// As [`refresh`]: live textures of the game's device, `height` the screen texture's.
-unsafe fn copy_frame(context: &ID3D11DeviceContext, screen: &ID3D11Texture2D, height: u32, frame: &ID3D11Texture2D) {
-    // SAFETY: the game's live context and textures (the caller's contract); the frame is the screen's width,
-    // and rows past it repeat its last row, within the screen's height.
-    unsafe {
-        context.CopySubresourceRegion(screen, 0, 0, 0, 0, frame, 0, None);
-        let bottom_row = D3D11_BOX {
-            left: 0,
-            top: SCREEN_HEIGHT - 1,
-            front: 0,
-            right: SCREEN_WIDTH,
-            bottom: SCREEN_HEIGHT,
-            back: 1,
-        };
-        for row in SCREEN_HEIGHT..height {
-            context.CopySubresourceRegion(screen, 0, 0, row, 0, frame, 0, Some(&bottom_row));
         }
     }
 }
@@ -605,33 +841,6 @@ unsafe fn create_transparent(device: &ID3D11Device) -> Option<ID3D11Texture2D> {
     }
 }
 
-/// If this is a WestPlay screen texture as the game loads it from the mod: the index of its layout.
-fn screen_layout(desc: &D3D11_TEXTURE2D_DESC) -> Option<usize> {
-    if desc.MipLevels != 1 || desc.ArraySize != 1 || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB {
-        return None;
-    }
-    screen_layout_for_texture(desc.Width, desc.Height)
-}
-
-/// Whether a texture is the cab's mark (`westplay_shared::CAB_MARK_WIDTH`): in the mod's file format, at its size.
-fn is_cab_mark(desc: &D3D11_TEXTURE2D_DESC) -> bool {
-    desc.MipLevels == 1
-        && desc.ArraySize == 1
-        && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
-        && desc.Width == CAB_MARK_WIDTH
-        && desc.Height == CAB_MARK_HEIGHT
-}
-
-/// Whether a texture is the parking camera's mark (`westplay_shared::PARKING_MARK_WIDTH`): in the mod's file format,
-/// at its size.
-fn is_parking_mark(desc: &D3D11_TEXTURE2D_DESC) -> bool {
-    desc.MipLevels == 1
-        && desc.ArraySize == 1
-        && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
-        && desc.Width == PARKING_MARK_WIDTH
-        && desc.Height == PARKING_MARK_HEIGHT
-}
-
 /// The parking camera's mark drawn: the game's camera over WestPlay's screen, this frame, said for the app (whose
 /// screen takes no clicks under it). Logged as it starts showing, after a while without. Not once the tablet has
 /// taken WestPlay over in a bus: the camera shows on the bus's own screen then, not over WestPlay.
@@ -653,26 +862,28 @@ fn cab_drawn() {
     let Some(bridge) = bridge::get() else { return };
     let plugin = &bridge.plugin;
     plugin.cab_frame.store(plugin.heartbeat.load(Ordering::Relaxed), Ordering::Release);
-    if !CAB_MARK_SAID.swap(true, Ordering::AcqRel) {
+    if !store_bool_if_changed(&CAB_MARK_SAID, true) {
         log!("cab: the dashboard's mark drawn: the camera in the cab is told by it");
     }
     // A truck with no screen of WestPlay's layouts at all (a mod truck's own GPS screen): its cab drawn a while with
     // the electrics on (with them off, no screen is drawn in any truck) and no such screen, not WestPlay's.
     let frame = FRAME.load(Ordering::Relaxed);
-    let electrics = plugin.telemetry.read().is_some_and(|telemetry| telemetry.electric_enabled);
+    let electrics = telemetry::electric_enabled();
     // Never once a screen of WestPlay's has been drawn in this truck (its tablet, looked away from).
     if !electrics
         || SUPPORTED_DRAWN.load(Ordering::Acquire) != 0
         || drawn_lately(ANY_SCREEN_DRAWN.load(Ordering::Acquire), frame)
     {
-        CAB_WITHOUT_SCREEN.store(0, Ordering::Release);
+        if CAB_WITHOUT_SCREEN.load(Ordering::Relaxed) != 0 {
+            CAB_WITHOUT_SCREEN.store(0, Ordering::Release);
+        }
         return;
     }
     let since = CAB_WITHOUT_SCREEN.load(Ordering::Acquire);
     if since == 0 {
         CAB_WITHOUT_SCREEN.store(frame.max(1), Ordering::Release);
     } else if frame.saturating_sub(since) > NO_SCREEN_FRAMES
-        && plugin.truck_supported.swap(TRUCK_UNSUPPORTED, Ordering::AcqRel) != TRUCK_UNSUPPORTED
+        && store_u32_if_changed(&plugin.truck_supported, TRUCK_UNSUPPORTED) != TRUCK_UNSUPPORTED
     {
         log!("screen: no screen of WestPlay's layouts in this truck: not WestPlay's");
     }
@@ -689,30 +900,15 @@ fn is_screen_target(desc: &D3D11_TEXTURE2D_DESC) -> bool {
         && (desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM)
 }
 
-/// # Safety
-/// As [`on_set_render_targets`].
-unsafe fn first_target(count: u32, views: *const *mut c_void) -> Option<D3D11_TEXTURE2D_DESC> {
-    // SAFETY: the game's arguments (the caller's contract): at least one view when `count` is set (checked).
-    unsafe {
-        if views.is_null() || count == 0 || count > 8 {
-            return None;
-        }
-        let view = ID3D11RenderTargetView::from_raw_borrowed(&*views)?;
-        let texture = view.GetResource().ok()?.cast::<ID3D11Texture2D>().ok()?;
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        texture.GetDesc(&mut desc);
-        Some(desc)
-    }
-}
-
 /// Called once per presented game frame.
-pub fn on_frame(frame: u64) {
+pub fn on_frame(frame: u64, game_shown: bool) {
     FRAME.store(frame, Ordering::Relaxed);
-    crate::cluster::on_frame(frame);
+    crate::cluster::on_frame(frame, game_shown);
     if !frame.is_multiple_of(300) {
         return;
     }
     release_views();
+    invalidate_caches();
     let mut state = state();
     let before = state.0.screens.len();
     state.0.screens.retain(|s| frame.saturating_sub(s.last_used) < STALE_AFTER_FRAMES);
@@ -818,5 +1014,6 @@ mod tests {
         assert!(state.adopt_device(0x2000));
         assert_eq!(state.device, 0x2000);
         assert!(state.transparent.is_none());
+        assert!(state.copy_strip.is_none());
     }
 }

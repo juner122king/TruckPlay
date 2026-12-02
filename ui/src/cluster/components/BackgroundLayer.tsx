@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import type { ClusterBackground } from '../../shared/host'
 
 interface Props {
@@ -29,15 +30,18 @@ const PRESET_GRADIENTS: Record<ClusterBackground, string> = {
     'radial-gradient(ellipse 66% 56% at 50% 108%, rgba(255, 69, 58, 0.16), transparent 72%), radial-gradient(ellipse 44% 38% at 84% 96%, rgba(255, 159, 10, 0.09), transparent 68%), #000000',
   carbon:
     'repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.018) 0 2px, transparent 2px 6px), repeating-linear-gradient(-45deg, rgba(255, 255, 255, 0.014) 0 2px, transparent 2px 6px), radial-gradient(ellipse 68% 60% at 50% 108%, var(--cl-accent-wash-subtle), transparent 74%), #020305',
-  mesh:
-    'radial-gradient(ellipse 52% 48% at 24% 88%, var(--cl-accent-wash), transparent 66%), radial-gradient(ellipse 48% 44% at 78% 18%, rgba(94, 92, 230, 0.11), transparent 66%), #000000',
-  grid:
-    'linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px), radial-gradient(ellipse 64% 58% at 50% 106%, var(--cl-accent-wash-subtle), transparent 72%), #000000',
+  mesh: 'radial-gradient(ellipse 52% 48% at 24% 88%, var(--cl-accent-wash), transparent 66%), radial-gradient(ellipse 48% 44% at 78% 18%, rgba(94, 92, 230, 0.11), transparent 66%), #000000',
+  grid: 'linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px), radial-gradient(ellipse 64% 58% at 50% 106%, var(--cl-accent-wash-subtle), transparent 72%), #000000',
   horizon:
     'radial-gradient(ellipse 68% 34% at 50% 50%, var(--cl-accent-wash-subtle), transparent 70%), linear-gradient(180deg, #000000 0%, #05070c 49.5%, #020306 50.5%, #000000 100%)',
 }
 
-export function BackgroundLayer({ background, accent, artwork, ambientFromArtwork }: Props) {
+export const BackgroundLayer = memo(function BackgroundLayer({
+  background,
+  accent,
+  artwork,
+  ambientFromArtwork,
+}: Props) {
   const isGrid = background === 'grid'
   return (
     <div
@@ -66,4 +70,4 @@ export function BackgroundLayer({ background, accent, artwork, ambientFromArtwor
       )}
     </div>
   )
-}
+})

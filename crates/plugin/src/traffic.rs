@@ -70,21 +70,28 @@ const OFF_TRAILER_SLAVE: usize = 0x02F8;
 const OFF_PHYS_SPEED: usize = 0x0070;
 const OFF_PHYS_ACCEL: usize = 0x0074;
 
-/// `traffic_parked_actor_t` offsets.
-const OFF_PARKED_SLAVE: usize = 0x0088;
-
 /// Dynamic actor sector tile size in Prism3D (metres).
 const SECTOR_TILE_SIZE: f64 = 512.0;
 
 /// Maximum horizontal radius (metres) published to the 3D Driver Assist view.
 const MAX_RANGE_SQ: f64 = 220.0 * 220.0;
 const PARKED_RANGE_SQ: f64 = 150.0 * 150.0;
+/// Coarse axis-aligned bounds including generous margin for rotated AABB half-extents (<= 25m).
+const COARSE_AI_LIMIT: f64 = 245.0;
+const COARSE_PARKED_LIMIT: f64 = 175.0;
 const MAX_SCAN_ARRAY: usize = 512;
+
+struct ActorCacheEntry {
+    uid: u32,
+    kind: Option<u8>,
+    type_cstr_ptr: usize,
+}
 
 static GAME_TRAFFIC_PTR_ADDR: AtomicUsize = AtomicUsize::new(0);
 static FRAME_COUNT: AtomicU64 = AtomicU64::new(0);
+static PREV_COUNT: AtomicUsize = AtomicUsize::new(0);
 static NEXT_UID: AtomicUsize = AtomicUsize::new(1);
-static ACTOR_UIDS: LazyLock<Mutex<HashMap<usize, u32>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static ACTOR_CACHE: LazyLock<Mutex<HashMap<usize, ActorCacheEntry>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[inline]
 fn is_valid_ptr(ptr: usize) -> bool {
@@ -122,16 +129,32 @@ pub unsafe fn locate() {
 
 /// Samples nearby AI, convoy, and parked traffic vehicles around `(truck_x, truck_z)` and publishes them to the bridge.
 pub fn publish(truck_x: f64, truck_z: f64) {
-    let frame = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-    // Sample every 2nd game frame (~30 Hz) to keep main-thread overhead negligible.
-    if !frame.is_multiple_of(2) {
-        return;
-    }
     let ptr_addr = GAME_TRAFFIC_PTR_ADDR.load(Ordering::Acquire);
     if ptr_addr == 0 {
         return;
     }
     let Some(bridge) = bridge::get() else { return };
+
+    // Skip all scanning when the host isn't running, the digital cluster is disabled/unallocated, or the game is paused.
+    let active = bridge::host_alive()
+        && bridge.host.cluster_enabled.load(Ordering::Acquire) == 1
+        && bridge.host.cluster_generation.load(Ordering::Acquire) != 0
+        && !crate::telemetry::paused();
+    if !active {
+        if PREV_COUNT.load(Ordering::Relaxed) != 0 {
+            let frame = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+            let empty = TrafficBlock { frame, count: 0, vehicles: [TrafficVehicle::default(); TRAFFIC_MAX] };
+            bridge.plugin.traffic.write(&empty);
+            PREV_COUNT.store(0, Ordering::Relaxed);
+        }
+        return;
+    }
+
+    let frame = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    // Sample every 2nd game frame (~30 Hz) to keep main-thread overhead negligible.
+    if !frame.is_multiple_of(2) {
+        return;
+    }
 
     let mut nearest = [(f64::INFINITY, TrafficVehicle::default()); TRAFFIC_MAX];
     let mut count = 0usize;
@@ -145,19 +168,28 @@ pub fn publish(truck_x: f64, truck_z: f64) {
                 return;
             }
             let manager = manager as *const u8;
-            read_spawned_list(manager.add(OFF_SPAWNED_1), truck_x, truck_z, &mut nearest, &mut count);
-            read_spawned_list(manager.add(OFF_SPAWNED_2), truck_x, truck_z, &mut nearest, &mut count);
-            read_parked_objects(manager.add(OFF_TRAFFIC_OBJECTS_1), truck_x, truck_z, &mut nearest, &mut count);
+            let mut cache = ACTOR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            read_spawned_list(manager.add(OFF_SPAWNED_1), truck_x, truck_z, &mut nearest, &mut count, &mut cache);
+            read_spawned_list(manager.add(OFF_SPAWNED_2), truck_x, truck_z, &mut nearest, &mut count, &mut cache);
+            read_parked_objects(
+                manager.add(OFF_TRAFFIC_OBJECTS_1),
+                truck_x,
+                truck_z,
+                &mut nearest,
+                &mut count,
+                &mut cache,
+            );
+            // Periodically bound the UID/kind cache so long driving sessions never accumulate unbounded keys.
+            if frame.is_multiple_of(1800) && cache.len() > 2048 {
+                cache.clear();
+            }
         }
     });
 
-    // Periodically bound the UID cache so long driving sessions never accumulate unbounded keys.
-    if frame.is_multiple_of(1800) {
-        let mut map = ACTOR_UIDS.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() > 2048 {
-            map.clear();
-        }
+    if count == 0 && PREV_COUNT.load(Ordering::Relaxed) == 0 {
+        return;
     }
+    PREV_COUNT.store(count, Ordering::Relaxed);
 
     let mut block = TrafficBlock { frame, count: count as u32, vehicles: [TrafficVehicle::default(); TRAFFIC_MAX] };
     for (i, (_, v)) in nearest.iter().take(count).enumerate() {
@@ -166,9 +198,19 @@ pub fn publish(truck_x: f64, truck_z: f64) {
     bridge.plugin.traffic.write(&block);
 }
 
-fn uid_for(actor_addr: usize) -> u32 {
-    let mut map = ACTOR_UIDS.lock().unwrap_or_else(|e| e.into_inner());
-    *map.entry(actor_addr).or_insert_with(|| NEXT_UID.fetch_add(1, Ordering::Relaxed) as u32)
+#[inline]
+fn next_uid() -> u32 {
+    NEXT_UID.fetch_add(1, Ordering::Relaxed) as u32
+}
+
+#[inline]
+fn uid_for(cache: &mut HashMap<usize, ActorCacheEntry>, actor_addr: usize) -> u32 {
+    cache.entry(actor_addr).or_insert_with(|| ActorCacheEntry { uid: next_uid(), kind: None, type_cstr_ptr: 0 }).uid
+}
+
+#[inline]
+fn will_fit(dist_sq: f64, nearest: &[(f64, TrafficVehicle); TRAFFIC_MAX], count: usize) -> bool {
+    count < TRAFFIC_MAX || dist_sq < nearest[TRAFFIC_MAX - 1].0
 }
 
 /// Inserts a candidate vehicle into the distance-sorted fixed stack buffer.
@@ -213,6 +255,106 @@ unsafe fn read_array_header(array_ptr: *const u8) -> Option<(usize, usize)> {
     }
 }
 
+/// Reads raw placement position `(px, py, pz, cx, cz)` and checks coarse axis-aligned distance against `limit`.
+///
+/// # Safety
+/// `actor` must point to a valid readable `traffic_actor_t`.
+#[inline]
+unsafe fn read_coarse_placement(
+    actor: *const u8,
+    truck_x: f64,
+    truck_z: f64,
+    limit: f64,
+) -> Option<(f32, f32, f32, i16, i16)> {
+    // SAFETY: reads fixed fields within `traffic_actor_t::placement` (`+0x28..+0x38`).
+    unsafe {
+        let p = actor.add(OFF_ACTOR_PLACEMENT);
+        let px = (p.add(0x00) as *const f32).read_unaligned();
+        let py = (p.add(0x04) as *const f32).read_unaligned();
+        let pz = (p.add(0x08) as *const f32).read_unaligned();
+        let cx = (p.add(0x0c) as *const i16).read_unaligned();
+        let cz = (p.add(0x0e) as *const i16).read_unaligned();
+        if !px.is_finite() || !py.is_finite() || !pz.is_finite() {
+            return None;
+        }
+        let coarse_x = cx as f64 * SECTOR_TILE_SIZE + f64::from(px);
+        let coarse_z = cz as f64 * SECTOR_TILE_SIZE + f64::from(pz);
+        if (coarse_x - truck_x).abs() > limit || (coarse_z - truck_z).abs() > limit {
+            return None;
+        }
+        Some((px, py, pz, cx, cz))
+    }
+}
+
+/// Reads `aabox_t` (`+0x48`) of a `traffic_actor_t`, returning `(sx, sy, sz, width, height, length)`.
+///
+/// # Safety
+/// `actor` must point to a valid readable `traffic_actor_t`.
+#[inline]
+unsafe fn read_actor_aabb(actor: *const u8) -> Option<(f32, f32, f32, f32, f32, f32)> {
+    // SAFETY: reads fixed fields within `traffic_actor_t::aabox` (`+0x48..+0x60`).
+    unsafe {
+        let b = actor.add(OFF_ACTOR_AABOX);
+        let sx = (b.add(0x00) as *const f32).read_unaligned();
+        let sy = (b.add(0x04) as *const f32).read_unaligned();
+        let sz = (b.add(0x08) as *const f32).read_unaligned();
+        let ex = (b.add(0x0c) as *const f32).read_unaligned();
+        let ey = (b.add(0x10) as *const f32).read_unaligned();
+        let ez = (b.add(0x14) as *const f32).read_unaligned();
+
+        let width = (ex - sx).abs();
+        let height = (ey - sy).abs();
+        let length = (ez - sz).abs();
+        if !width.is_finite()
+            || !height.is_finite()
+            || !length.is_finite()
+            || width < 0.4
+            || length < 0.8
+            || length > 30.0
+        {
+            return None;
+        }
+        Some((sx, sy, sz, width, height, length))
+    }
+}
+
+/// Reads placement quaternion `(rw, rx, ry, rz)` (`+0x38..+0x48`) and computes rotated world center `(world_x, world_y, world_z)`.
+///
+/// # Safety
+/// `actor` must point to a valid readable `traffic_actor_t`.
+#[inline]
+unsafe fn read_quat_and_center(
+    actor: *const u8,
+    placement: (f32, f32, f32, i16, i16),
+    aabb: (f32, f32, f32, f32, f32, f32),
+) -> Option<(f64, f64, f64, f32, f32, f32, f32)> {
+    // SAFETY: reads fixed quaternion fields within `traffic_actor_t::placement` (`+0x38..+0x48`).
+    unsafe {
+        let p = actor.add(OFF_ACTOR_PLACEMENT);
+        let rw = (p.add(0x10) as *const f32).read_unaligned();
+        let rx = (p.add(0x14) as *const f32).read_unaligned();
+        let ry = (p.add(0x18) as *const f32).read_unaligned();
+        let rz = (p.add(0x1c) as *const f32).read_unaligned();
+
+        let q_len = rw * rw + rx * rx + ry * ry + rz * rz;
+        if !q_len.is_finite() || !(0.5..=1.5).contains(&q_len) {
+            return None;
+        }
+
+        let (px, py, pz, cx, cz) = placement;
+        let (sx, sy, sz, width, height, length) = aabb;
+        let ox = sx + width * 0.5;
+        let oy = sy + height * 0.5;
+        let oz = sz + length * 0.5;
+        let (rx_o, ry_o, rz_o) = rotate_by_quat(ox, oy, oz, rw, rx, ry, rz);
+
+        let world_x = cx as f64 * SECTOR_TILE_SIZE + f64::from(px + rx_o);
+        let world_y = f64::from(py + ry_o);
+        let world_z = cz as f64 * SECTOR_TILE_SIZE + f64::from(pz + rz_o);
+        Some((world_x, world_y, world_z, rw, rx, ry, rz))
+    }
+}
+
 /// Reads active AI vehicles (and their attached trailers) from `spawned_vehicles_*`.
 ///
 /// # Safety
@@ -223,6 +365,7 @@ unsafe fn read_spawned_list(
     truck_z: f64,
     nearest: &mut [(f64, TrafficVehicle); TRAFFIC_MAX],
     count: &mut usize,
+    cache: &mut HashMap<usize, ActorCacheEntry>,
 ) {
     // SAFETY: array pointer and entries validated before dereferencing.
     unsafe {
@@ -234,7 +377,16 @@ unsafe fn read_spawned_list(
                 continue;
             }
             let actor = vehicle_ptr as *const u8;
-            let Some((cx, cy, cz, heading, width, height, length)) = read_actor_geometry(actor) else {
+            // 1. Coarse position prune before touching AABB, quaternion, physics, or strings.
+            let Some(placement) = read_coarse_placement(actor, truck_x, truck_z, COARSE_AI_LIMIT) else {
+                continue;
+            };
+            // 2. Validate AABB dimensions.
+            let Some(aabb) = read_actor_aabb(actor) else {
+                continue;
+            };
+            // 3. Rotate AABB center and compute exact distance.
+            let Some((cx, cy, cz, rw, rx, ry, rz)) = read_quat_and_center(actor, placement, aabb) else {
                 continue;
             };
             let dx = cx - truck_x;
@@ -243,32 +395,39 @@ unsafe fn read_spawned_list(
             if dist_sq > MAX_RANGE_SQ || dist_sq < 0.25 {
                 continue;
             }
-            let (speed, accel) = read_ai_physics(actor).unwrap_or((0.0, 0.0));
-            let kind = classify_ai_vehicle(actor, length, height);
-            let mut flags = 0u8;
-            if accel < -1.1 || (speed > 0.3 && accel < -0.6) {
-                flags |= TRAFFIC_FLAG_BRAKING;
+
+            let mut physics: Option<(f32, f32, u8)> = None;
+            if will_fit(dist_sq, nearest, *count) {
+                let (speed, accel) = read_ai_physics(actor).unwrap_or((0.0, 0.0));
+                let mut flags = 0u8;
+                if accel < -1.1 || (speed > 0.3 && accel < -0.6) {
+                    flags |= TRAFFIC_FLAG_BRAKING;
+                }
+                physics = Some((speed, accel, flags));
+                let (_, _, _, width, height, length) = aabb;
+                let (uid, kind) = uid_and_kind_for_ai(cache, vehicle_ptr, actor, length, height);
+                let heading = heading_from_quat(rw, rx, ry, rz);
+                insert_nearest(
+                    dist_sq,
+                    TrafficVehicle {
+                        id: uid,
+                        x: cx,
+                        y: cy,
+                        z: cz,
+                        heading,
+                        speed,
+                        acceleration: accel,
+                        width,
+                        height,
+                        length,
+                        kind,
+                        flags,
+                        _pad: [0; 2],
+                    },
+                    nearest,
+                    count,
+                );
             }
-            insert_nearest(
-                dist_sq,
-                TrafficVehicle {
-                    id: uid_for(vehicle_ptr),
-                    x: cx,
-                    y: cy,
-                    z: cz,
-                    heading,
-                    speed,
-                    acceleration: accel,
-                    width,
-                    height,
-                    length,
-                    kind,
-                    flags,
-                    _pad: [0; 2],
-                },
-                nearest,
-                count,
-            );
 
             // Follow attached AI trailer chain (max 3 segments to prevent cycles).
             let mut trailer_ptr = (actor.add(OFF_AI_TRAILER) as *const usize).read_unaligned();
@@ -276,15 +435,28 @@ unsafe fn read_spawned_list(
             while is_valid_ptr(trailer_ptr) && depth < 3 {
                 depth += 1;
                 let t_actor = trailer_ptr as *const u8;
-                if let Some((tx, ty, tz, th, tw, tht, tl)) = read_actor_geometry(t_actor) {
+                if let Some(t_placement) = read_coarse_placement(t_actor, truck_x, truck_z, COARSE_AI_LIMIT)
+                    && let Some(t_aabb) = read_actor_aabb(t_actor)
+                    && let Some((tx, ty, tz, trw, trx, try_, trz)) = read_quat_and_center(t_actor, t_placement, t_aabb)
+                {
                     let tdx = tx - truck_x;
                     let tdz = tz - truck_z;
                     let t_dist_sq = tdx * tdx + tdz * tdz;
-                    if t_dist_sq <= MAX_RANGE_SQ {
+                    if t_dist_sq <= MAX_RANGE_SQ && will_fit(t_dist_sq, nearest, *count) {
+                        let (speed, accel, flags) = *physics.get_or_insert_with(|| {
+                            let (speed, accel) = read_ai_physics(actor).unwrap_or((0.0, 0.0));
+                            let mut flags = 0u8;
+                            if accel < -1.1 || (speed > 0.3 && accel < -0.6) {
+                                flags |= TRAFFIC_FLAG_BRAKING;
+                            }
+                            (speed, accel, flags)
+                        });
+                        let (_, _, _, tw, tht, tl) = t_aabb;
+                        let th = heading_from_quat(trw, trx, try_, trz);
                         insert_nearest(
                             t_dist_sq,
                             TrafficVehicle {
-                                id: uid_for(trailer_ptr),
+                                id: uid_for(cache, trailer_ptr),
                                 x: tx,
                                 y: ty,
                                 z: tz,
@@ -320,6 +492,7 @@ unsafe fn read_parked_objects(
     truck_z: f64,
     nearest: &mut [(f64, TrafficVehicle); TRAFFIC_MAX],
     count: &mut usize,
+    cache: &mut HashMap<usize, ActorCacheEntry>,
 ) {
     // SAFETY: array header and actor pointers validated prior to reading.
     unsafe {
@@ -330,25 +503,39 @@ unsafe fn read_parked_objects(
                 continue;
             }
             let actor = obj_ptr as *const u8;
-            // Filter strictly to realistic vehicle bounding boxes (width 1.4..3.2m, length 2.8..18m, height 1.1..4.6m)
-            // so semaphores, signs, and road barriers in `traffic_objects_1` are excluded safely without virtual calls.
-            let Some((cx, cy, cz, heading, width, height, length)) = read_actor_geometry(actor) else {
+            // 1. Coarse position prune first.
+            let Some(placement) = read_coarse_placement(actor, truck_x, truck_z, COARSE_PARKED_LIMIT) else {
                 continue;
             };
+            // 2. Filter strictly to realistic vehicle bounding boxes (width 1.45..3.2m, length 2.8..18.5m,
+            // height 1.1..4.6m) BEFORE reading quaternion or calling trig so semaphores, signs, and road
+            // barriers in `traffic_objects_1` are rejected cheaply.
+            let Some(aabb) = read_actor_aabb(actor) else {
+                continue;
+            };
+            let (_, _, _, width, height, length) = aabb;
             if !(1.45..=3.2).contains(&width) || !(2.8..=18.5).contains(&length) || !(1.1..=4.6).contains(&height) {
                 continue;
             }
+            // 3. Rotate AABB center and compute exact distance.
+            let Some((cx, cy, cz, rw, rx, ry, rz)) = read_quat_and_center(actor, placement, aabb) else {
+                continue;
+            };
             let dx = cx - truck_x;
             let dz = cz - truck_z;
             let dist_sq = dx * dx + dz * dz;
             if dist_sq > PARKED_RANGE_SQ || dist_sq < 2.0 {
                 continue;
             }
-            let uid = uid_for(obj_ptr);
+            // 4. Top-48 eviction before heading (`atan2`) and UID lookup.
+            if !will_fit(dist_sq, nearest, *count) {
+                continue;
+            }
+            let uid = uid_for(cache, obj_ptr);
             if nearest.iter().take(*count).any(|(_, v)| v.id == uid) {
                 continue;
             }
-            let slave_ptr = (actor.add(OFF_PARKED_SLAVE) as *const usize).read_unaligned();
+            let heading = heading_from_quat(rw, rx, ry, rz);
             let kind = if length >= 9.0 {
                 TRAFFIC_KIND_PARKED_TRAILER
             } else if length >= 6.0 || height >= 2.7 {
@@ -356,7 +543,8 @@ unsafe fn read_parked_objects(
             } else {
                 TRAFFIC_KIND_PARKED_CAR
             };
-            let flags = TRAFFIC_FLAG_PARKED | if kind == TRAFFIC_KIND_PARKED_TRAILER { TRAFFIC_FLAG_TRAILER } else { 0 };
+            let flags =
+                TRAFFIC_FLAG_PARKED | if kind == TRAFFIC_KIND_PARKED_TRAILER { TRAFFIC_FLAG_TRAILER } else { 0 };
             insert_nearest(
                 dist_sq,
                 TrafficVehicle {
@@ -377,66 +565,36 @@ unsafe fn read_parked_objects(
                 nearest,
                 count,
             );
-            // If a parked tractor has a coupled parked trailer, ignore invalid pointers cleanly.
-            let _ = slave_ptr;
         }
     }
 }
 
-/// Reads `placement_t` (`+0x28`) and `aabox_t` (`+0x48`) of a `traffic_actor_t`, returning world center coordinates,
-/// heading (turns `0..1`), and `(width, height, length)`.
+/// Returns `(uid, kind)` for an AI vehicle, caching classification keyed by `(actor_addr, type_cstr_ptr)` so
+/// repeated ticks skip string lowercasing and substring matching.
 ///
 /// # Safety
-/// `actor` must point to a valid readable `traffic_actor_t`.
-unsafe fn read_actor_geometry(actor: *const u8) -> Option<(f64, f64, f64, f32, f32, f32, f32)> {
-    // SAFETY: reads fixed fields within `traffic_actor_t` (`0x00..0x60`).
-    unsafe {
-        let p = actor.add(OFF_ACTOR_PLACEMENT);
-        let px = (p.add(0x00) as *const f32).read_unaligned();
-        let py = (p.add(0x04) as *const f32).read_unaligned();
-        let pz = (p.add(0x08) as *const f32).read_unaligned();
-        let cx = (p.add(0x0c) as *const i16).read_unaligned();
-        let cz = (p.add(0x0e) as *const i16).read_unaligned();
-        let rw = (p.add(0x10) as *const f32).read_unaligned();
-        let rx = (p.add(0x14) as *const f32).read_unaligned();
-        let ry = (p.add(0x18) as *const f32).read_unaligned();
-        let rz = (p.add(0x1c) as *const f32).read_unaligned();
-
-        if !px.is_finite() || !py.is_finite() || !pz.is_finite() {
-            return None;
-        }
-        let q_len = rw * rw + rx * rx + ry * ry + rz * rz;
-        if !q_len.is_finite() || !(0.5..=1.5).contains(&q_len) {
-            return None;
-        }
-
-        let b = actor.add(OFF_ACTOR_AABOX);
-        let sx = (b.add(0x00) as *const f32).read_unaligned();
-        let sy = (b.add(0x04) as *const f32).read_unaligned();
-        let sz = (b.add(0x08) as *const f32).read_unaligned();
-        let ex = (b.add(0x0c) as *const f32).read_unaligned();
-        let ey = (b.add(0x10) as *const f32).read_unaligned();
-        let ez = (b.add(0x14) as *const f32).read_unaligned();
-
-        let width = (ex - sx).abs();
-        let height = (ey - sy).abs();
-        let length = (ez - sz).abs();
-        if !width.is_finite() || !height.is_finite() || !length.is_finite() || width < 0.4 || length < 0.8 || length > 30.0 {
-            return None;
-        }
-
-        // Rotate local AABB center offset by quaternion (w, x, y, z) to compute true geometric center.
-        let ox = sx + width * 0.5;
-        let oy = sy + height * 0.5;
-        let oz = sz + length * 0.5;
-        let (rx_o, ry_o, rz_o) = rotate_by_quat(ox, oy, oz, rw, rx, ry, rz);
-
-        let world_x = cx as f64 * SECTOR_TILE_SIZE + f64::from(px + rx_o);
-        let world_y = f64::from(py + ry_o);
-        let world_z = cz as f64 * SECTOR_TILE_SIZE + f64::from(pz + rz_o);
-        let heading = heading_from_quat(rw, rx, ry, rz);
-        Some((world_x, world_y, world_z, heading, width, height, length))
+/// `actor` must point to a valid `traffic_ai_vehicle_t`.
+unsafe fn uid_and_kind_for_ai(
+    cache: &mut HashMap<usize, ActorCacheEntry>,
+    vehicle_ptr: usize,
+    actor: *const u8,
+    length: f32,
+    height: f32,
+) -> (u32, u8) {
+    // SAFETY: `actor` is a validated `traffic_ai_vehicle_t`; reads its `string_dyn_t::c_str` pointer field.
+    let cstr = unsafe { (actor.add(OFF_AI_TYPE_NAME + 0x08) as *const usize).read_unaligned() };
+    let entry =
+        cache.entry(vehicle_ptr).or_insert_with(|| ActorCacheEntry { uid: next_uid(), kind: None, type_cstr_ptr: 0 });
+    if entry.type_cstr_ptr == cstr
+        && let Some(kind) = entry.kind
+    {
+        return (entry.uid, kind);
     }
+    // SAFETY: `actor` is a validated `traffic_ai_vehicle_t`.
+    let kind = unsafe { classify_ai_vehicle(actor, cstr, length, height) };
+    entry.type_cstr_ptr = cstr;
+    entry.kind = Some(kind);
+    (entry.uid, kind)
 }
 
 /// Reads speed & acceleration from `traffic_ai_vehicle_t::physics`.
@@ -463,13 +621,11 @@ unsafe fn read_ai_physics(actor: *const u8) -> Option<(f32, f32)> {
 /// Classifies a `traffic_ai_vehicle_t` by its `vehicle_type_name` string, falling back to bounding box dimensions.
 ///
 /// # Safety
-/// `actor` must point to a valid `traffic_ai_vehicle_t`.
-unsafe fn classify_ai_vehicle(actor: *const u8, length: f32, height: f32) -> u8 {
+/// `actor` must point to a valid `traffic_ai_vehicle_t` and `cstr` is its `string_dyn_t::c_str` pointer.
+unsafe fn classify_ai_vehicle(actor: *const u8, cstr: usize, length: f32, height: f32) -> u8 {
     // SAFETY: validates `string_dyn_t` pointer & length before reading ASCII bytes.
     let from_type = unsafe {
-        let s = actor.add(OFF_AI_TYPE_NAME);
-        let cstr = (s.add(0x08) as *const usize).read_unaligned();
-        let len = (s.add(0x10) as *const u32).read_unaligned() as usize;
+        let len = (actor.add(OFF_AI_TYPE_NAME + 0x10) as *const u32).read_unaligned() as usize;
         if is_valid_byte_ptr(cstr) && len > 0 && len <= 48 {
             let mut buf = [0u8; 48];
             let ptr = cstr as *const u8;
@@ -482,25 +638,19 @@ unsafe fn classify_ai_vehicle(actor: *const u8, length: f32, height: f32) -> u8 
                 }
                 *slot = b.to_ascii_lowercase();
             }
-            if ok {
-                std::str::from_utf8(&buf[..len]).ok().and_then(classify_type_name)
-            } else {
-                None
-            }
+            if ok { std::str::from_utf8(&buf[..len]).ok().and_then(classify_type_name) } else { None }
         } else {
             None
         }
     };
-    from_type.unwrap_or_else(|| {
-        if length >= 10.0 && height >= 2.8 {
-            TRAFFIC_KIND_BUS
-        } else if length >= 5.8 || height >= 2.6 {
-            TRAFFIC_KIND_TRUCK
-        } else if height >= 1.95 || length >= 4.9 {
-            TRAFFIC_KIND_VAN
-        } else {
-            TRAFFIC_KIND_CAR
-        }
+    from_type.unwrap_or(if length >= 10.0 && height >= 2.8 {
+        TRAFFIC_KIND_BUS
+    } else if length >= 5.8 || height >= 2.6 {
+        TRAFFIC_KIND_TRUCK
+    } else if height >= 1.95 || length >= 4.9 {
+        TRAFFIC_KIND_VAN
+    } else {
+        TRAFFIC_KIND_CAR
     })
 }
 
@@ -522,11 +672,7 @@ fn rotate_by_quat(x: f32, y: f32, z: f32, qw: f32, qx: f32, qy: f32, qz: f32) ->
     let tx = 2.0 * (qy * z - qz * y);
     let ty = 2.0 * (qz * x - qx * z);
     let tz = 2.0 * (qx * y - qy * x);
-    (
-        x + qw * tx + (qy * tz - qz * ty),
-        y + qw * ty + (qz * tx - qx * tz),
-        z + qw * tz + (qx * ty - qy * tx),
-    )
+    (x + qw * tx + (qy * tz - qz * ty), y + qw * ty + (qz * tx - qx * tz), z + qw * tz + (qx * ty - qy * tx))
 }
 
 fn heading_from_quat(rw: f32, rx: f32, ry: f32, rz: f32) -> f32 {

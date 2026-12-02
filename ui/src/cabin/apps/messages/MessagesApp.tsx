@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { cabClock, IS_DEMO, isInHost } from '../../../shared/host'
 import { useMapData } from '../../maps/mapData'
 import { addNearestStop, type QuickStopCategory } from '../../maps/quickStop'
@@ -88,14 +89,24 @@ export function MessagesApp() {
   const places = usePlaces()
   const labels = useMapData()?.labels
 
-  const rawTelemetry = useLive((state) => state.telemetry)
+  const telKey = useLive(
+    useShallow((state) => {
+      const t = state.telemetry
+      if (!t) return null
+      return {
+        gameTime: t.gameTime,
+        mpOffset: t.multiplayerTimeOffset,
+        airWarn: t.brakeAirPressureWarning,
+        fuelRange: Math.round(t.fuelRange / 5) * 5,
+      }
+    }),
+  )
+  const rawTelemetry = useMemo(() => (telKey ? useLive.getState().telemetry : null), [telKey])
   const clockShift = useLive((state) => state.clockShift)
   const mph = useLive((state) => state.mph)
-  const route = useLive((state) => state.route)
-  const routeNext = useLive((state) => state.routeNext)
   const rawJob = useLive((state) => state.job)
   const truckersmp = useLive((state) => state.truckersmp)
-  const nearby = useLive((state) => state.nearby)
+  const nearbyCount = useLive((state) => state.nearby?.players.length ?? 0)
 
   const storeMessages = useSimulation((state) => state.messages)
   const activeThread = useSimulation((state) => state.activeThread)
@@ -162,14 +173,14 @@ export function MessagesApp() {
           telemetry,
           mph,
           truckersmp,
-          nearbyCount: nearby?.players.length ?? 0,
+          nearbyCount,
           threadMessageCount: threadMessages.length,
           isZh,
           labels,
         },
         text,
       ),
-    [resolvedThread, job, telemetry, mph, truckersmp, nearby, threadMessages.length, isZh, labels, text],
+    [resolvedThread, job, telemetry, mph, truckersmp, nearbyCount, threadMessages.length, isZh, labels, text],
   )
 
   const prevThreadRef = useRef<ThreadId>(resolvedThread)
@@ -310,11 +321,12 @@ export function MessagesApp() {
       }))
       return
     }
+    const liveNow = useLive.getState()
     const result = await addNearestStop(places, stopType, {
-      telemetry: rawTelemetry,
-      route,
-      routeNext,
-      job: rawJob,
+      telemetry: liveNow.telemetry,
+      route: liveNow.route,
+      routeNext: liveNow.routeNext,
+      job: liveNow.job,
     })
     if (result.status === 'added' && result.place) {
       const generic = text.destinations.kinds[result.place.kind]

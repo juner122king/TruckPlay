@@ -6,6 +6,7 @@ import type { Offer } from '../update'
 import type { MapProgress } from '../mapProgress'
 import type { HostStatus } from '../useHostStatus'
 import type { SettingsState } from '../useSettings'
+import { getNumberFormat } from '../room/room'
 import type { CompanionWords } from './words'
 
 /** What each of the companion's pages is given. */
@@ -54,7 +55,8 @@ export function screenState(status: HostStatus | null): ScreenState {
 /** The note for a map waiting for free memory: how much it needs and how much is free, in gigabytes as the
  * player's language writes them. */
 export function memoryNote(cw: CompanionWords, locale: string, needed: number, free: number): string {
-  const gb = (bytes: number) => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(bytes / 1e9)
+  const formatter = getNumberFormat(locale, 'max1', { maximumFractionDigits: 1 })
+  const gb = (bytes: number) => formatter.format(bytes / 1e9)
   return cw.map.memory.note.text.replace('{needed}', gb(needed)).replace('{free}', gb(free))
 }
 

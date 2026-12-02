@@ -191,8 +191,8 @@ pub(crate) fn onboarding_language() -> Option<String> {
 }
 
 #[tauri::command]
-pub fn game_running() -> bool {
-    game::running()
+pub async fn game_running() -> Result<bool, String> {
+    blocking(|| Ok(game::running())).await
 }
 
 /// Explicitly selected game/profile targets rebuilt in full; no implicit all-games request.
@@ -384,12 +384,37 @@ fn installed_mod_files(game: &Game) -> Vec<PathBuf> {
 
 /// How often the installed mods are looked at for trucks the tablet isn't in yet, and mod vehicles' screens.
 const MODS_LOOK: Duration = Duration::from_secs(30);
+/// Upper bound for idle backoff when no mod/profile directories changed.
+const MODS_LOOK_MAX: Duration = Duration::from_secs(120);
 
 /// What WestPlay's mod was last worked out from: the game (its folder, version and DLCs), each installed mod's
 /// files (their path, size and when they last changed), and each profile's `profile.sii` (when it last changed: its
 /// active mods, which decide the copy of a dashboard script the cab's mark goes in).
 type ModsStamp =
     (PathBuf, Option<String>, usize, Vec<(PathBuf, u64, Option<SystemTime>)>, Vec<(PathBuf, Option<SystemTime>)>);
+
+/// Fast directory-mtime fingerprint used to skip enumerating all mod/Workshop archives when nothing changed.
+type DirStamp = (Option<String>, usize, Option<SystemTime>, Option<SystemTime>, Option<SystemTime>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LookOutcome {
+    GameRunning,
+    Changed,
+    Unchanged,
+}
+
+fn dir_stamp(game: &Game, ours: &Path) -> DirStamp {
+    let docs = places::game_documents(game.kind);
+    let mod_mtime = docs.as_deref().and_then(|d| std::fs::metadata(d.join("mod")).and_then(|m| m.modified()).ok());
+    let workshop_mtime = game
+        .dir
+        .parent()
+        .and_then(|common| common.parent())
+        .map(|steamapps| steamapps.join("workshop/content").join(game.kind.steam_app()))
+        .and_then(|dir| std::fs::metadata(dir).and_then(|m| m.modified()).ok());
+    let ours_mtime = std::fs::metadata(ours).and_then(|m| m.modified()).ok();
+    (game.version.map(|v| v.to_string()), game.dlcs.len(), mod_mtime, workshop_mtime, ours_mtime)
+}
 
 /// Keeps WestPlay's mod as the installed mods want it: the tablet in every truck with its slots, the game's and its
 /// installed mods' (owner 2026-10-24: "any truck, of any mod"), the game's own screens as the game has them (a DLC
@@ -400,9 +425,30 @@ pub fn watch_installed_mods(store: &SetupStore) {
     let inner = store.0.clone();
     let watch = move || {
         let mut looked = HashMap::new();
+        let mut dir_stamps = HashMap::new();
+        let mut interval = MODS_LOOK;
+        let mut was_running = false;
+        let mut idle_ticks: u32 = 0;
         loop {
-            look_at_mods(&inner, &mut looked);
-            std::thread::sleep(MODS_LOOK);
+            let force_full = was_running || idle_ticks >= 4;
+            match look_at_mods(&inner, &mut looked, &mut dir_stamps, force_full) {
+                LookOutcome::GameRunning => {
+                    was_running = true;
+                    idle_ticks = 0;
+                    interval = MODS_LOOK;
+                }
+                LookOutcome::Changed => {
+                    was_running = false;
+                    idle_ticks = 0;
+                    interval = MODS_LOOK;
+                }
+                LookOutcome::Unchanged => {
+                    was_running = false;
+                    idle_ticks = if force_full { 0 } else { idle_ticks.saturating_add(1) };
+                    interval = (interval * 2).min(MODS_LOOK_MAX);
+                }
+            }
+            std::thread::sleep(interval);
         }
     };
     if let Err(error) = std::thread::Builder::new().name("westplay-mods".into()).spawn(watch) {
@@ -412,22 +458,50 @@ pub fn watch_installed_mods(store: &SetupStore) {
 
 /// One look ([`watch_installed_mods`]) at each game set up; `looked` what the last one that needed nothing more
 /// was from, by the game's folder.
-fn look_at_mods(inner: &Inner, looked: &mut HashMap<PathBuf, ModsStamp>) {
+fn look_at_mods(
+    inner: &Inner,
+    looked: &mut HashMap<PathBuf, ModsStamp>,
+    dir_stamps: &mut HashMap<PathBuf, DirStamp>,
+    force_full: bool,
+) -> LookOutcome {
     let record = inner.record();
     if !record.finished {
-        return;
+        return LookOutcome::Unchanged;
     }
-    for game in record.games() {
-        look_at_game_mods(&game, looked);
+    let games = record.games();
+    if games.is_empty() {
+        return LookOutcome::Unchanged;
     }
+    // Check game process once per tick instead of once per configured game.
+    if game::running() {
+        return LookOutcome::GameRunning;
+    }
+    let mut changed = false;
+    for game in games {
+        if look_at_game_mods(&game, looked, dir_stamps, force_full) {
+            changed = true;
+        }
+    }
+    if changed { LookOutcome::Changed } else { LookOutcome::Unchanged }
 }
 
-/// [`look_at_mods`] at `game`.
-fn look_at_game_mods(game: &Game, looked: &mut HashMap<PathBuf, ModsStamp>) {
-    let Some(ours) = places::westplay_documents().map(|dir| dir.join(game_mod::file_name(game.kind))) else { return };
-    // Not set up yet (setup makes it), or the game has it open.
-    if !ours.is_file() || game::running() {
-        return;
+/// [`look_at_mods`] at `game`. Returns `true` when the mod state changed or was rebuilt.
+fn look_at_game_mods(
+    game: &Game,
+    looked: &mut HashMap<PathBuf, ModsStamp>,
+    dir_stamps: &mut HashMap<PathBuf, DirStamp>,
+    force_full: bool,
+) -> bool {
+    let Some(ours) = places::westplay_documents().map(|dir| dir.join(game_mod::file_name(game.kind))) else {
+        return false;
+    };
+    // Not set up yet (setup makes it).
+    if !ours.is_file() {
+        return false;
+    }
+    let quick = dir_stamp(game, &ours);
+    if !force_full && looked.contains_key(&game.dir) && dir_stamps.get(&game.dir) == Some(&quick) {
+        return false;
     }
     let mods = installed_mod_files(game);
     let mut stamps: Vec<_> = mods
@@ -453,11 +527,15 @@ fn look_at_game_mods(game: &Game, looked: &mut HashMap<PathBuf, ModsStamp>) {
         .collect();
     let stamp = (game.dir.clone(), game.version.map(|version| version.to_string()), game.dlcs.len(), stamps, profiles);
     if looked.get(&game.dir) == Some(&stamp) {
-        return;
+        dir_stamps.insert(game.dir.clone(), quick);
+        return false;
     }
     let files = match GameFiles::install(&game.dir) {
         Ok(files) => files,
-        Err(error) => return log!("setup: the installed mods: the game can't be read: {error}"),
+        Err(error) => {
+            log!("setup: the installed mods: the game can't be read: {error}");
+            return false;
+        }
     };
     let (mod_trucks, apart) = tablet::mod_trucks_and_marks(&mods);
     // The vehicles the tablet shows nothing in, as the installed mods have them now (the plugin reads them as the
@@ -496,7 +574,10 @@ fn look_at_game_mods(game: &Game, looked: &mut HashMap<PathBuf, ModsStamp>) {
         let built = match made {
             Ok(built) => built,
             // Tried again at the next look.
-            Err(error) => return log!("setup: WestPlay's mod not made again for the installed mods: {error}"),
+            Err(error) => {
+                log!("setup: WestPlay's mod not made again for the installed mods: {error}");
+                return false;
+            }
         };
         log!(
             "setup: WestPlay's mod made again: the tablet at {} places (was {}), {} of them the mods' trucks'; the \
@@ -512,6 +593,8 @@ fn look_at_game_mods(game: &Game, looked: &mut HashMap<PathBuf, ModsStamp>) {
         }
     }
     looked.insert(game.dir.clone(), stamp);
+    dir_stamps.insert(game.dir.clone(), dir_stamp(game, &ours));
+    true
 }
 
 /// How installing the plugin went.

@@ -113,6 +113,9 @@ unsafe fn init(version: u32, params: *const TelemetryInitParamsV100) -> i32 {
             }
         };
 
+        // Pre-scan waypoint code on a background thread so the first route request never stalls the main thread.
+        navigation::prewarm();
+
         if let Some(game_log) = params.common.log
             && let Ok(message) = CString::new(format!("[westplay] {status}; log: {}", log::log_dir().display()))
         {
@@ -160,6 +163,8 @@ unsafe fn shutdown() {
     }
     // Give any render-thread call that is still inside a detour time to return before the DLL can be unloaded.
     std::thread::sleep(std::time::Duration::from_millis(100));
+    // Ensure any background PE pre-scan thread has finished before DLL unload.
+    navigation::join_prewarm();
     // The log's thread runs the plugin's code: stopped before the plugin can be unloaded.
     log::shutdown();
     log!("shutdown");

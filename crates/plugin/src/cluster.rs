@@ -12,32 +12,32 @@
 //!   (parsed from `controls.sii`, defaulting to `VK_I`).
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use westplay_shared::cluster::{
     CLUSTER_HEIGHT, CLUSTER_SUPPORTED, CLUSTER_UNSUPPORTED, CLUSTER_WIDTH, DEFAULT_DISPLAY_KEY_VK, MAX_CLUSTER_SLOTS,
-    cluster_page_for_mark, cluster_slot_for_texture, cluster_texture_height,
+    cluster_texture_height,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_IMMUTABLE,
-    ID3D11Device, ID3D11DeviceContext, ID3D11Resource, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_SAMPLE_DESC};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_SAMPLE_DESC};
 use windows::core::Interface;
 
-use crate::frame::{FrameSource, StreamKind};
-use crate::{bridge, input, log, typing};
+use crate::frame::{FrameSource, StreamKind, copy_with_bottom_repeat};
+use crate::{bridge, input, keyboard, log, telemetry, typing};
 
 const STALE_AFTER_FRAMES: u64 = 600;
 const TRANSPARENT: u64 = u64::MAX;
-const KEPT_CLUSTER_VIEWS: usize = 16;
 const PAGE_SETTLE_FRAMES: u64 = 25;
 const NO_CLUSTER_FRAMES: u64 = 120;
+const COPY_STRIP_ROWS: u32 = (MAX_CLUSTER_SLOTS as u32).div_ceil(2);
 
 struct ClusterTexture {
     texture: ID3D11Texture2D,
+    device: ID3D11Device,
     height: u32,
     version: u64,
     last_used: u64,
@@ -47,6 +47,7 @@ struct State {
     textures: Vec<ClusterTexture>,
     frames: FrameSource,
     transparent: Option<ID3D11Texture2D>,
+    copy_strip: Option<ID3D11Texture2D>,
     device: usize,
 }
 
@@ -56,6 +57,7 @@ impl Default for State {
             textures: Vec::new(),
             frames: FrameSource::for_stream(StreamKind::Cluster),
             transparent: None,
+            copy_strip: None,
             device: 0,
         }
     }
@@ -69,6 +71,7 @@ impl State {
         self.device = device;
         self.frames = FrameSource::for_stream(StreamKind::Cluster);
         self.transparent = None;
+        self.copy_strip = None;
         true
     }
 }
@@ -78,25 +81,6 @@ struct Shared(State);
 unsafe impl Send for Shared {}
 
 static STATE: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared(State::default())));
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ViewRole {
-    Cluster { slot: usize, height: u32 },
-    PageMark { page: u32 },
-}
-
-struct KeptClusterView {
-    view: ID3D11ShaderResourceView,
-    texture: ID3D11Texture2D,
-    role: ViewRole,
-}
-
-struct KeptClusterViews(Vec<KeptClusterView>);
-// SAFETY: accessed only on the game's render thread under `KEPT`.
-unsafe impl Send for KeptClusterViews {}
-
-static KEPT: LazyLock<Mutex<KeptClusterViews>> = LazyLock::new(|| Mutex::new(KeptClusterViews(Vec::new())));
-static VIEW_ADDRESSES: [AtomicUsize; KEPT_CLUSTER_VIEWS] = [const { AtomicUsize::new(0) }; KEPT_CLUSTER_VIEWS];
 
 static FRAME: AtomicU64 = AtomicU64::new(0);
 static LAST_CLUSTER_FRAME: AtomicU64 = AtomicU64::new(0);
@@ -112,8 +96,13 @@ fn state() -> std::sync::MutexGuard<'static, Shared> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn kept_views() -> std::sync::MutexGuard<'static, KeptClusterViews> {
-    KEPT.lock().unwrap_or_else(|e| e.into_inner())
+#[inline]
+fn store_u32_if_changed(atom: &AtomicU32, value: u32) -> u32 {
+    let prev = atom.load(Ordering::Relaxed);
+    if prev != value {
+        atom.store(value, Ordering::Release);
+    }
+    prev
 }
 
 /// Resets per-truck cluster detection & page tracking whenever the player switches vehicles.
@@ -131,122 +120,24 @@ pub fn truck_changed() {
     }
 }
 
-/// Inspects a newly created `ID3D11ShaderResourceView` and tracks it by address if it belongs to a digital cluster
-/// texture or page-ID marker.
-///
-/// # Safety
-/// Called from the `CreateShaderResourceView` hook with the game's live resource and newly created view.
-pub unsafe fn on_view_created(resource: *mut c_void, view: *mut c_void) {
-    // SAFETY: caller guarantees `resource` and `view` are live COM interfaces during this hook call.
-    unsafe {
-        let Some(resource) = ID3D11Resource::from_raw_borrowed(&resource) else { return };
-        let Ok(texture) = resource.cast::<ID3D11Texture2D>() else { return };
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        texture.GetDesc(&mut desc);
-        let Some(role) = classify_desc(&desc) else { return };
-        let Some(view) = ID3D11ShaderResourceView::from_raw_borrowed(&view) else { return };
-        let mut kept = kept_views();
-        if kept.0.iter().any(|item| item.view.as_raw() == view.as_raw()) {
-            return;
-        }
-        let Some(slot) = VIEW_ADDRESSES.iter().find(|addr| addr.load(Ordering::Acquire) == 0) else {
-            log!("cluster: more than {KEPT_CLUSTER_VIEWS} cluster views active at once");
-            return;
-        };
-        kept.0.push(KeptClusterView { view: view.clone(), texture, role });
-        slot.store(view.as_raw() as usize, Ordering::Release);
-        match role {
-            ViewRole::Cluster { slot, .. } => log!("cluster: slot {slot} texture view registered ({} kept)", kept.0.len()),
-            ViewRole::PageMark { page } => log!("cluster: page marker {page} view registered"),
-        }
-    }
-}
-
-/// Refreshes any kept cluster textures and observes bound page-ID markers before `PSSetShaderResources` binds them.
-///
-/// # Safety
-/// Called from the `PSSetShaderResources` hook with the game's live device context and valid view pointer slice.
-pub unsafe fn on_set_shader_resources(context: *mut c_void, views: &[*mut c_void]) {
-    if !VIEW_ADDRESSES.iter().any(|addr| addr.load(Ordering::Relaxed) != 0) {
-        return;
-    }
-    // SAFETY: views are only matched by address against our held references; `context` is the game's live context.
-    unsafe {
-        for &bound in views {
-            if bound.is_null() || !is_kept(bound) {
-                continue;
-            }
-            let found = kept_views()
-                .0
-                .iter()
-                .find(|k| k.view.as_raw() == bound)
-                .map(|k| (k.texture.clone(), k.role));
-            let Some((texture, role)) = found else { continue };
-            match role {
-                ViewRole::Cluster { slot, height } => {
-                    if let Some(ctx) = ID3D11DeviceContext::from_raw_borrowed(&context) {
-                        refresh(ctx, texture, height, slot);
-                    }
-                }
-                ViewRole::PageMark { page } => {
-                    on_page_mark_drawn(page);
-                }
-            }
-        }
-    }
-}
-
-/// Also inspects non-kept shader resource views inside screen render targets (fallback if a view was created before
-/// our hook installed).
-///
-/// # Safety
-/// Called on the game's render thread with live `context` and `texture`.
-pub unsafe fn try_handle_texture(
-    context: *mut c_void,
-    texture: &ID3D11Texture2D,
-    desc: &D3D11_TEXTURE2D_DESC,
-) -> bool {
-    let Some(role) = classify_desc(desc) else { return false };
-    match role {
-        ViewRole::Cluster { slot, height } => {
-            // SAFETY: caller guarantees `context` is the game's live D3D11 immediate context.
-            if let Some(ctx) = unsafe { ID3D11DeviceContext::from_raw_borrowed(&context) } {
-                // SAFETY: `ctx` and `texture` are live on the game's render thread.
-                unsafe { refresh(ctx, texture.clone(), height, slot) };
-            }
-        }
-        ViewRole::PageMark { page } => on_page_mark_drawn(page),
-    }
-    true
-}
-
-fn classify_desc(desc: &D3D11_TEXTURE2D_DESC) -> Option<ViewRole> {
-    if desc.MipLevels != 1 || desc.ArraySize != 1 || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB {
-        return None;
-    }
-    if let Some(slot) = cluster_slot_for_texture(desc.Width, desc.Height) {
-        return Some(ViewRole::Cluster { slot, height: desc.Height });
-    }
-    cluster_page_for_mark(desc.Width, desc.Height).map(|page| ViewRole::PageMark { page })
-}
-
-fn is_kept(view: *mut c_void) -> bool {
-    VIEW_ADDRESSES.iter().any(|addr| addr.load(Ordering::Relaxed) == view as usize)
-}
-
-fn on_page_mark_drawn(page: u32) {
+/// Records an observed digital cluster page-ID marker draw (`1..=8`).
+pub fn on_page_mark_drawn(page: u32) {
     let frame = FRAME.load(Ordering::Relaxed);
     let Some(bridge) = bridge::get() else { return };
-    let electrics = bridge.plugin.telemetry.read().is_some_and(|t| t.electric_enabled);
-    if !electrics {
-        LAST_PAGE.store(0, Ordering::Release);
+    if !telemetry::electric_enabled() {
+        if LAST_PAGE.load(Ordering::Relaxed) != 0 {
+            LAST_PAGE.store(0, Ordering::Release);
+        }
         return;
     }
     if (1..=8).contains(&page) {
-        OBSERVED_PAGE_MASK.fetch_or(1u32 << (page - 1), Ordering::AcqRel);
+        let bit = 1u32 << (page - 1);
+        if (OBSERVED_PAGE_MASK.load(Ordering::Relaxed) & bit) == 0 {
+            OBSERVED_PAGE_MASK.fetch_or(bit, Ordering::AcqRel);
+        }
     }
-    bridge.plugin.cluster_page.store(page, Ordering::Release);
-    let prev = LAST_PAGE.swap(page, Ordering::AcqRel);
+    store_u32_if_changed(&bridge.plugin.cluster_page, page);
+    let prev = store_u32_if_changed(&LAST_PAGE, page);
     if prev != 0 && prev != page && frame >= SETTLE_UNTIL_FRAME.load(Ordering::Acquire) {
         // Debounce rapid duplicate transitions within 6 frames (~100 ms).
         let last_cycle = LAST_CYCLE_FRAME.load(Ordering::Acquire);
@@ -258,9 +149,11 @@ fn on_page_mark_drawn(page: u32) {
     }
 }
 
+/// Refreshes a bound cluster overlay texture with the latest shared cluster frame or transparent pixels.
+///
 /// # Safety
 /// Called on the game's render thread with its live `context` and a loaded cluster texture.
-unsafe fn refresh(context: &ID3D11DeviceContext, texture: ID3D11Texture2D, height: u32, slot: usize) {
+pub unsafe fn refresh(context: &ID3D11DeviceContext, texture: &ID3D11Texture2D, height: u32, slot: usize) {
     // SAFETY: `context` and `texture` are live game D3D11 objects on the render thread; all subresource boxes are
     // bounded by `(CLUSTER_WIDTH, height)` and `(CLUSTER_WIDTH, CLUSTER_HEIGHT)`.
     unsafe {
@@ -270,39 +163,59 @@ unsafe fn refresh(context: &ID3D11DeviceContext, texture: ID3D11Texture2D, heigh
         let idx = match state.textures.iter().position(|t| t.texture.as_raw() == texture.as_raw()) {
             Some(i) => i,
             None => {
+                let Ok(device) = texture.GetDevice() else { return };
                 log!("cluster: slot {slot} texture loaded ({} in use)", state.textures.len() + 1);
-                state.textures.push(ClusterTexture { texture, height, version: 0, last_used: frame });
+                state.textures.push(ClusterTexture {
+                    texture: texture.clone(),
+                    device,
+                    height,
+                    version: 0,
+                    last_used: frame,
+                });
                 state.textures.len() - 1
             }
         };
         state.textures[idx].last_used = frame;
-        let Ok(device) = state.textures[idx].texture.GetDevice() else { return };
-        if state.adopt_device(device.as_raw() as usize) && state.device != 0 {
-            log!("cluster: adopted D3D11 device {:#x}", state.device);
+        let device_addr = state.textures[idx].device.as_raw() as usize;
+        if state.adopt_device(device_addr) {
+            if state.device != 0 {
+                log!("cluster: adopted D3D11 device {:#x}", state.device);
+            }
+            crate::screens::invalidate_caches();
         }
 
         LAST_CLUSTER_FRAME.store(frame.max(1), Ordering::Release);
-        CAB_WITHOUT_CLUSTER.store(0, Ordering::Release);
+        if CAB_WITHOUT_CLUSTER.load(Ordering::Relaxed) != 0 {
+            CAB_WITHOUT_CLUSTER.store(0, Ordering::Release);
+        }
 
-        let electrics = bridge::get()
-            .and_then(|b| b.plugin.telemetry.read())
-            .is_some_and(|t| t.electric_enabled);
-        let enabled = electrics
-            && bridge::get().is_some_and(|b| b.host.cluster_enabled.load(Ordering::Acquire) == 1);
+        let bridge = bridge::get();
+        let enabled = telemetry::electric_enabled()
+            && bridge.is_some_and(|b| b.host.cluster_enabled.load(Ordering::Acquire) == 1);
 
-        let latest = if enabled { state.frames.update(&device, context) } else { None };
         let target = &mut state.textures[idx];
+        let latest = if enabled { state.frames.update(&target.device, context) } else { None };
         match latest {
             Some((src, version)) => {
                 if target.version != version {
-                    copy_cluster_frame(context, &target.texture, target.height, &src);
+                    copy_with_bottom_repeat(
+                        context,
+                        &target.device,
+                        &target.texture,
+                        src,
+                        CLUSTER_WIDTH,
+                        CLUSTER_HEIGHT,
+                        target.height,
+                        &mut state.copy_strip,
+                        COPY_STRIP_ROWS,
+                    );
                     target.version = version;
                 }
             }
             None => {
                 if target.version != TRANSPARENT {
                     if state.transparent.is_none() {
-                        state.transparent = create_transparent(&device);
+                        state.transparent = create_transparent(&target.device);
                     }
                     if let Some(transparent) = &state.transparent {
                         let all = D3D11_BOX {
@@ -320,42 +233,13 @@ unsafe fn refresh(context: &ID3D11DeviceContext, texture: ID3D11Texture2D, heigh
             }
         }
 
-        if let Some(bridge) = bridge::get() {
+        if let Some(bridge) = bridge {
             let published = slot as u32 + 1;
-            if bridge.plugin.cluster_layout.swap(published, Ordering::AcqRel) != published {
+            if store_u32_if_changed(&bridge.plugin.cluster_layout, published) != published {
                 log!("cluster: active slot changed to {slot}");
             }
-            bridge.plugin.cluster_supported.store(CLUSTER_SUPPORTED, Ordering::Release);
-            bridge
-                .plugin
-                .cluster_frame
-                .store(bridge.plugin.heartbeat.load(Ordering::Relaxed), Ordering::Release);
-        }
-    }
-}
-
-/// # Safety
-/// `context`, `dst`, and `src` are live D3D11 resources of the same device; `src` is `CLUSTER_WIDTH x CLUSTER_HEIGHT`
-/// and `dst` is `CLUSTER_WIDTH x height` with `height >= CLUSTER_HEIGHT`.
-unsafe fn copy_cluster_frame(
-    context: &ID3D11DeviceContext,
-    dst: &ID3D11Texture2D,
-    height: u32,
-    src: &ID3D11Texture2D,
-) {
-    // SAFETY: caller guarantees dimensions and live device context.
-    unsafe {
-        context.CopySubresourceRegion(dst, 0, 0, 0, 0, src, 0, None);
-        let bottom_row = D3D11_BOX {
-            left: 0,
-            top: CLUSTER_HEIGHT - 1,
-            front: 0,
-            right: CLUSTER_WIDTH,
-            bottom: CLUSTER_HEIGHT,
-            back: 1,
-        };
-        for row in CLUSTER_HEIGHT..height {
-            context.CopySubresourceRegion(dst, 0, 0, row, 0, src, 0, Some(&bottom_row));
+            store_u32_if_changed(&bridge.plugin.cluster_supported, CLUSTER_SUPPORTED);
+            bridge.plugin.cluster_frame.store(bridge.plugin.heartbeat.load(Ordering::Relaxed), Ordering::Release);
         }
     }
 }
@@ -395,37 +279,20 @@ unsafe fn create_transparent(device: &ID3D11Device) -> Option<ID3D11Texture2D> {
     }
 }
 
-fn release_views() {
-    let mut kept = kept_views();
-    kept.0.retain(|kept| {
-        // SAFETY: our held COM reference keeps `kept.view` alive; `AddRef` + `Release` reads external refcount.
-        let others = unsafe {
-            let raw = kept.view.as_raw();
-            let vtable = *(raw as *const *const windows::core::IUnknown_Vtbl);
-            ((*vtable).AddRef)(raw);
-            ((*vtable).Release)(raw) > 1
-        };
-        if !others {
-            let addr = kept.view.as_raw() as usize;
-            for slot in &VIEW_ADDRESSES {
-                let _ = slot.compare_exchange(addr, 0, Ordering::AcqRel, Ordering::Acquire);
-            }
-        }
-        others
-    });
-}
-
 /// Called once per presented game frame from `screens::on_frame`.
-pub fn on_frame(frame: u64) {
+pub fn on_frame(frame: u64, game_shown: bool) {
     FRAME.store(frame, Ordering::Relaxed);
 
     if let Some(bridge) = bridge::get() {
-        let electrics = bridge.plugin.telemetry.read().is_some_and(|t| t.electric_enabled);
-        let was_electrics = WAS_ELECTRICS.swap(electrics, Ordering::AcqRel);
-        if electrics && !was_electrics {
-            // Ignore initial dashboard page hydration right after ignition turns on.
-            LAST_PAGE.store(0, Ordering::Release);
-            SETTLE_UNTIL_FRAME.store(frame.saturating_add(PAGE_SETTLE_FRAMES), Ordering::Release);
+        let electrics = telemetry::electric_enabled();
+        let was_electrics = WAS_ELECTRICS.load(Ordering::Relaxed);
+        if was_electrics != electrics {
+            WAS_ELECTRICS.store(electrics, Ordering::Release);
+            if electrics {
+                // Ignore initial dashboard page hydration right after ignition turns on.
+                LAST_PAGE.store(0, Ordering::Release);
+                SETTLE_UNTIL_FRAME.store(frame.saturating_add(PAGE_SETTLE_FRAMES), Ordering::Release);
+            }
         }
 
         // Track whether the current vehicle lacks a full-LCD cluster (cab mark drawn with electrics on, no cluster).
@@ -441,9 +308,9 @@ pub fn on_frame(frame: u64) {
             if since == 0 {
                 CAB_WITHOUT_CLUSTER.store(frame.max(1), Ordering::Release);
             } else if frame.saturating_sub(since) > NO_CLUSTER_FRAMES {
-                bridge.plugin.cluster_supported.store(CLUSTER_UNSUPPORTED, Ordering::Release);
+                store_u32_if_changed(&bridge.plugin.cluster_supported, CLUSTER_UNSUPPORTED);
             }
-        } else {
+        } else if CAB_WITHOUT_CLUSTER.load(Ordering::Relaxed) != 0 {
             CAB_WITHOUT_CLUSTER.store(0, Ordering::Release);
         }
 
@@ -454,22 +321,23 @@ pub fn on_frame(frame: u64) {
             && !multi_page_seen
             && electrics
             && bridge.host.cluster_enabled.load(Ordering::Acquire) == 1
-            && crate::d3d::game_shown()
-            && !crate::telemetry::paused()
+            && game_shown
+            && !telemetry::paused()
             && !typing::typing()
         {
             let vk = match bridge.host.display_key_vk.load(Ordering::Acquire) {
                 0 => DEFAULT_DISPLAY_KEY_VK,
                 code => code,
             };
-            // SAFETY: `GetAsyncKeyState` is a plain Win32 query with no pointer arguments.
-            let down = unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0;
-            if input::newly_down(&FALLBACK_KEY_DOWN, down) && frame.saturating_sub(LAST_CYCLE_FRAME.load(Ordering::Acquire)) >= 6 {
+            let down = keyboard::raw_async_key_state(vk as i32) as u16 & 0x8000 != 0;
+            if input::newly_down(&FALLBACK_KEY_DOWN, down)
+                && frame.saturating_sub(LAST_CYCLE_FRAME.load(Ordering::Acquire)) >= 6
+            {
                 LAST_CYCLE_FRAME.store(frame, Ordering::Release);
                 let total = bridge.plugin.cluster_cycle_presses.fetch_add(1, Ordering::AcqRel) + 1;
                 log!("cluster: single-page fallback display key ({vk:#x}) pressed, cycle #{total}");
             }
-        } else {
+        } else if FALLBACK_KEY_DOWN.load(Ordering::Relaxed) {
             FALLBACK_KEY_DOWN.store(false, Ordering::Release);
         }
     }
@@ -477,11 +345,14 @@ pub fn on_frame(frame: u64) {
     if !frame.is_multiple_of(300) {
         return;
     }
-    release_views();
     let mut guard = state();
     let before = guard.0.textures.len();
     guard.0.textures.retain(|t| frame.saturating_sub(t.last_used) < STALE_AFTER_FRAMES);
     if guard.0.textures.len() != before {
-        log!("cluster: released {} unused cluster textures, {} in use", before - guard.0.textures.len(), guard.0.textures.len());
+        log!(
+            "cluster: released {} unused cluster textures, {} in use",
+            before - guard.0.textures.len(),
+            guard.0.textures.len()
+        );
     }
 }

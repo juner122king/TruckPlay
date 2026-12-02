@@ -58,6 +58,7 @@ impl App {
 
 #[derive(Default)]
 struct Page {
+    touched: bool,
     generation: u64,
     resident: bool,
     foreground: bool,
@@ -95,14 +96,21 @@ impl Page {
 
 #[derive(Default)]
 pub struct Resources {
-    pages: HashMap<App, Page>,
+    pages: [Page; 9],
     pub map_resident: bool,
 }
 
 impl Resources {
+    #[inline]
+    fn page_mut(&mut self, app: App) -> &mut Page {
+        let page = &mut self.pages[app as usize];
+        page.touched = true;
+        page
+    }
+
     /// `None` fields leave the other activity intact (navigation and automatic resume report independently).
     pub fn activity(&mut self, app: App, foreground: Option<bool>, resume_pending: Option<bool>) {
-        let page = self.pages.entry(app).or_default();
+        let page = self.page_mut(app);
         if let Some(value) = foreground {
             page.foreground = value;
         }
@@ -116,7 +124,7 @@ impl Resources {
 
     pub fn reset_activity(&mut self) {
         self.map_resident = false;
-        for page in self.pages.values_mut() {
+        for page in &mut self.pages {
             page.foreground = false;
             page.resume_pending = false;
         }
@@ -126,7 +134,7 @@ impl Resources {
     pub fn command(&mut self, message: &Value, now: Instant) -> bool {
         let Some(app) = message["type"].as_str().and_then(App::from_message) else { return true };
         let Some(action) = message["command"]["action"].as_str() else { return true };
-        let page = self.pages.entry(app).or_default();
+        let page = self.page_mut(app);
         if message["generation"].as_u64().is_some_and(|id| id != page.generation) {
             return false;
         }
@@ -168,7 +176,7 @@ impl Resources {
 
     /// Called before consuming reports; controllers and their queued reports belong to this generation.
     pub fn sync(&mut self, app: App, resident: bool, signing_in: bool, now: Instant) -> Option<Value> {
-        let page = self.pages.entry(app).or_default();
+        let page = self.page_mut(app);
         page.signing_in = signing_in;
         if signing_in {
             page.idle_since = None;
@@ -198,7 +206,7 @@ impl Resources {
     pub fn report(&mut self, message: &mut Value, now: Instant) {
         let Some(kind) = message["type"].as_str().map(str::to_owned) else { return };
         let Some(app) = App::from_message(&kind) else { return };
-        let page = self.pages.entry(app).or_default();
+        let page = self.page_mut(app);
         message["generation"] = page.generation.into();
         if kind.ends_with("Answer") {
             if let Some(id) = message["id"].as_u64() {
@@ -242,7 +250,10 @@ impl Resources {
     pub fn due(&mut self, now: Instant) -> Vec<App> {
         let mut due = Vec::new();
         for app in App::ALL {
-            let Some(page) = self.pages.get_mut(&app) else { continue };
+            let page = &mut self.pages[app as usize];
+            if !page.touched {
+                continue;
+            }
             page.pending.retain(|_, at| now.duration_since(*at) < REQUEST_TIMEOUT);
             if !page.resident {
                 continue;
@@ -263,7 +274,8 @@ impl Resources {
         App::ALL
             .into_iter()
             .filter_map(|app| {
-                self.pages.get(&app).map(|page| {
+                let page = &self.pages[app as usize];
+                page.touched.then(|| {
                     json!({
                         "type": "mediaResource",
                         "app": app,
@@ -279,9 +291,10 @@ impl Resources {
         let pages = App::ALL
             .into_iter()
             .map(|app| {
-                let Some(page) = self.pages.get(&app).filter(|page| page.resident) else {
+                let page = &self.pages[app as usize];
+                if !page.resident {
                     return format!("{} absent", app.name());
-                };
+                }
                 format!(
                     "{} {} idle={}s pending={}",
                     app.name(),

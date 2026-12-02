@@ -480,10 +480,20 @@ export const useSimulation = create<SimulationState>()(
         },
 
         ingestTelemetry: (telemetry, job, clockShift, mph, strings, options, nowMs = Date.now()) => {
-          const isZh = isChinese(strings)
-          const cabNow = cabClock(telemetry, clockShift)
-          const newMessages: SimMessage[] = []
-          const newLogs: LogbookEntry[] = []
+          let newMessages: SimMessage[] | null = null
+          let newLogs: LogbookEntry[] | null = null
+          let cabNowCached: number | undefined
+          let isZhCached: boolean | undefined
+          const getCabNow = () => (cabNowCached ??= cabClock(telemetry, clockShift))
+          const getIsZh = () => (isZhCached ??= isChinese(strings))
+          const pushMessage = (msg: SimMessage) => {
+            if (!newMessages) newMessages = [msg]
+            else newMessages.push(msg)
+          }
+          const pushLog = (log: LogbookEntry) => {
+            if (!newLogs) newLogs = [log]
+            else newLogs.push(log)
+          }
 
           // Fallback delivery recording when job cleared and no gameplayEvent arrived (older plugin).
           if (tracker.pendingClearedJob && nowMs - tracker.pendingClearedJob.clearedAtMs >= JOB_CLEAR_GRACE_MS) {
@@ -492,20 +502,21 @@ export const useSimulation = create<SimulationState>()(
             tracker.pendingClearedJob = null
             if (!tracker.resolvedJobKeys.has(key) && pending.job.cargoLoaded) {
               tracker.resolvedJobKeys.add(key)
+              const isZh = getIsZh()
               const from = resolveLocalizedCity(pending.job.sourceCity, undefined, isZh)
               const to = resolveLocalizedCity(pending.job.destinationCity, undefined, isZh)
               const cargo = pending.job.cargo || strings.freight.waybill.cargoLabel
-              newMessages.push({
+              pushMessage({
                 id: nextId('done-fb'),
                 thread: 'dispatch',
                 sender: 'them',
                 body: strings.messages.events.jobDeliveredSimple(from, to, cargo),
-                gameTime: cabNow,
+                gameTime: getCabNow(),
                 createdAt: nowMs,
                 read: false,
                 priority: 'high',
               })
-              newLogs.push({
+              pushLog({
                 id: nextId('log-fb'),
                 kind: 'delivered',
                 gameDay: Math.max(0, Math.floor(pending.cabNow / 1440)),
@@ -523,40 +534,51 @@ export const useSimulation = create<SimulationState>()(
             }
           }
 
-          // Active job schedule & cargo damage checks
+          // Active job schedule & cargo damage checks (primitive fast-path before allocating strings/objects)
           if (job?.active) {
-            const key = jobIdentity(job)
             if (job.deliveryTime > 0 && telemetry.gameTime > 0) {
-              const buffer = evaluateBuffer(job.deliveryTime, telemetry.gameTime, telemetry.navigationTime, isZh)
-              if (buffer.status === 'late' && tracker.lateAlertedJobKey !== key) {
-                tracker.lateAlertedJobKey = key
-                tracker.tightAlertedJobKey = key
-                newMessages.push({
-                  id: nextId('late'),
-                  thread: 'dispatch',
-                  sender: 'them',
-                  body: strings.messages.events.scheduleLate,
-                  gameTime: cabNow,
-                  createdAt: nowMs,
-                  read: false,
-                  priority: 'high',
-                })
-              } else if (
-                buffer.status === 'tight' &&
-                telemetry.navigationTime > 0 &&
-                tracker.tightAlertedJobKey !== key
-              ) {
-                tracker.tightAlertedJobKey = key
-                newMessages.push({
-                  id: nextId('tight'),
-                  thread: 'dispatch',
-                  sender: 'them',
-                  body: strings.messages.events.scheduleTight(formatDuration(Math.max(0, buffer.bufferMinutes), isZh)),
-                  gameTime: cabNow,
-                  createdAt: nowMs,
-                  read: false,
-                  priority: 'high',
-                })
+              const windowMinutes = job.deliveryTime - telemetry.gameTime
+              const navMinutes = Math.ceil(Math.max(0, telemetry.navigationTime) / 60)
+              const bufferMinutes = windowMinutes - navMinutes
+              if (windowMinutes <= 0 || bufferMinutes < 0) {
+                const key = jobIdentity(job)
+                if (tracker.lateAlertedJobKey !== key) {
+                  tracker.lateAlertedJobKey = key
+                  tracker.tightAlertedJobKey = key
+                  pushMessage({
+                    id: nextId('late'),
+                    thread: 'dispatch',
+                    sender: 'them',
+                    body: strings.messages.events.scheduleLate,
+                    gameTime: getCabNow(),
+                    createdAt: nowMs,
+                    read: false,
+                    priority: 'high',
+                  })
+                }
+              } else if (bufferMinutes <= 75 && telemetry.navigationTime > 0) {
+                const key = jobIdentity(job)
+                if (tracker.tightAlertedJobKey !== key) {
+                  tracker.tightAlertedJobKey = key
+                  const buffer = evaluateBuffer(
+                    job.deliveryTime,
+                    telemetry.gameTime,
+                    telemetry.navigationTime,
+                    getIsZh(),
+                  )
+                  pushMessage({
+                    id: nextId('tight'),
+                    thread: 'dispatch',
+                    sender: 'them',
+                    body: strings.messages.events.scheduleTight(
+                      formatDuration(Math.max(0, buffer.bufferMinutes), getIsZh()),
+                    ),
+                    gameTime: getCabNow(),
+                    createdAt: nowMs,
+                    read: false,
+                    priority: 'high',
+                  })
+                }
               }
             }
 
@@ -564,12 +586,12 @@ export const useSimulation = create<SimulationState>()(
             if (dmgPercent >= tracker.lastDamageReported + 2 && nowMs - tracker.lastDamageAtMs >= DAMAGE_COOLDOWN_MS) {
               tracker.lastDamageReported = dmgPercent
               tracker.lastDamageAtMs = nowMs
-              newMessages.push({
+              pushMessage({
                 id: nextId('dmg'),
                 thread: 'dispatch',
                 sender: 'them',
                 body: strings.messages.events.cargoDamageSpike(dmgPercent),
-                gameTime: cabNow,
+                gameTime: getCabNow(),
                 createdAt: nowMs,
                 read: false,
                 priority: 'high',
@@ -579,16 +601,16 @@ export const useSimulation = create<SimulationState>()(
 
           // Vehicle / Fleet alerts only when truck electrics are powered on
           if (telemetry.electricEnabled) {
-            // 1. Low fuel with hysteresis (< 250 km triggers, > 400 km resets)
+            // 1. Low fuel with hysteresis (< 250 km triggers, >= 400 km resets)
             if (telemetry.fuelRange > 0 && telemetry.fuelRange < 250) {
               if (!tracker.lowFuelAlerted) {
                 tracker.lowFuelAlerted = true
-                newMessages.push({
+                pushMessage({
                   id: nextId('fuel'),
                   thread: 'fleet',
                   sender: 'them',
                   body: strings.messages.events.lowFuel(formatFuelRange(telemetry.fuelRange, mph)),
-                  gameTime: cabNow,
+                  gameTime: getCabNow(),
                   createdAt: nowMs,
                   read: false,
                   priority: 'high',
@@ -612,12 +634,12 @@ export const useSimulation = create<SimulationState>()(
 
               if (restMin > 0 && restMin <= 90 && !tracker.restSoonAlerted) {
                 tracker.restSoonAlerted = true
-                newMessages.push({
+                pushMessage({
                   id: nextId('rest-soon'),
                   thread: 'fleet',
                   sender: 'them',
-                  body: strings.messages.events.restSoon(formatDuration(restMin, isZh)),
-                  gameTime: cabNow,
+                  body: strings.messages.events.restSoon(formatDuration(restMin, getIsZh())),
+                  gameTime: getCabNow(),
                   createdAt: nowMs,
                   read: false,
                   priority: 'high',
@@ -631,12 +653,12 @@ export const useSimulation = create<SimulationState>()(
               ) {
                 tracker.restOverdueAlerted = true
                 tracker.restSoonAlerted = true
-                newMessages.push({
+                pushMessage({
                   id: nextId('rest-overdue'),
                   thread: 'fleet',
                   sender: 'them',
                   body: strings.messages.events.restOverdue,
-                  gameTime: cabNow,
+                  gameTime: getCabNow(),
                   createdAt: nowMs,
                   read: false,
                   priority: 'high',
@@ -649,12 +671,12 @@ export const useSimulation = create<SimulationState>()(
             if (telemetry.brakeAirPressureWarning && telemetry.engineEnabled) {
               if (!tracker.airWarningAlerted) {
                 tracker.airWarningAlerted = true
-                newMessages.push({
+                pushMessage({
                   id: nextId('air'),
                   thread: 'fleet',
                   sender: 'them',
                   body: strings.messages.events.airPressureLow,
-                  gameTime: cabNow,
+                  gameTime: getCabNow(),
                   createdAt: nowMs,
                   read: false,
                   priority: 'high',
@@ -664,39 +686,70 @@ export const useSimulation = create<SimulationState>()(
               tracker.airWarningAlerted = false
             }
 
-            // 4. Component high wear (>= 20% triggers, < 12% resets)
-            const components = [
-              evaluateWear(strings.freight.inspection.engine, telemetry.wearEngine),
-              evaluateWear(strings.freight.inspection.transmission, telemetry.wearTransmission),
-              evaluateWear(strings.freight.inspection.cabin, telemetry.wearCabin),
-              evaluateWear(strings.freight.inspection.chassis, telemetry.wearChassis),
-              evaluateWear(strings.freight.inspection.wheels, telemetry.wearWheels),
-            ]
-            let worst = components[0]
-            for (const c of components) {
-              if (c.fraction > worst.fraction) worst = c
-            }
-            if (worst.fraction >= 0.2) {
+            // 4. Component high wear (>= 20% triggers, < 12% resets) — zero-alloc primitive check first
+            const wEng =
+              typeof telemetry.wearEngine === 'number' && Number.isFinite(telemetry.wearEngine)
+                ? Math.max(0, Math.min(1, telemetry.wearEngine))
+                : 0
+            const wTrn =
+              typeof telemetry.wearTransmission === 'number' && Number.isFinite(telemetry.wearTransmission)
+                ? Math.max(0, Math.min(1, telemetry.wearTransmission))
+                : 0
+            const wCab =
+              typeof telemetry.wearCabin === 'number' && Number.isFinite(telemetry.wearCabin)
+                ? Math.max(0, Math.min(1, telemetry.wearCabin))
+                : 0
+            const wChs =
+              typeof telemetry.wearChassis === 'number' && Number.isFinite(telemetry.wearChassis)
+                ? Math.max(0, Math.min(1, telemetry.wearChassis))
+                : 0
+            const wWhl =
+              typeof telemetry.wearWheels === 'number' && Number.isFinite(telemetry.wearWheels)
+                ? Math.max(0, Math.min(1, telemetry.wearWheels))
+                : 0
+            const maxWear = Math.max(wEng, wTrn, wCab, wChs, wWhl)
+            if (maxWear >= 0.2) {
               if (!tracker.highWearAlerted) {
                 tracker.highWearAlerted = true
-                newMessages.push({
+                let worstName = strings.freight.inspection.engine
+                let worstFrac = wEng
+                if (wTrn > worstFrac) {
+                  worstName = strings.freight.inspection.transmission
+                  worstFrac = wTrn
+                }
+                if (wCab > worstFrac) {
+                  worstName = strings.freight.inspection.cabin
+                  worstFrac = wCab
+                }
+                if (wChs > worstFrac) {
+                  worstName = strings.freight.inspection.chassis
+                  worstFrac = wChs
+                }
+                if (wWhl > worstFrac) {
+                  worstName = strings.freight.inspection.wheels
+                  worstFrac = wWhl
+                }
+                const worst = evaluateWear(worstName, worstFrac)
+                pushMessage({
                   id: nextId('wear'),
                   thread: 'fleet',
                   sender: 'them',
                   body: strings.messages.events.highWear(worst.name, worst.percentText),
-                  gameTime: cabNow,
+                  gameTime: getCabNow(),
                   createdAt: nowMs,
                   read: false,
                   priority: 'high',
                   action: { kind: 'addStop', stopType: 'service' },
                 })
               }
-            } else if (worst.fraction < 0.12) {
+            } else if (maxWear < 0.12) {
               tracker.highWearAlerted = false
             }
           }
 
-          commit(newMessages, newLogs, strings, options, nowMs)
+          if (newMessages || newLogs) {
+            commit(newMessages ?? [], newLogs ?? [], strings, options, nowMs)
+          }
         },
 
         ingestWeather: (weather, telemetry, clockShift, strings, options, nowMs = Date.now()) => {

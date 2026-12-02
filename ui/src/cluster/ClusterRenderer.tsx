@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import { type CSSProperties, Suspense, lazy } from 'react'
 import type { ClusterSettings } from '../shared/host'
 import { BackgroundLayer } from './components/BackgroundLayer'
 import { BottomBar } from './components/BottomBar'
@@ -6,15 +6,16 @@ import { ClusterNotification } from './components/ClusterNotification'
 import { StartupOverlay } from './components/StartupOverlay'
 import { WarningStrip } from './components/WarningStrip'
 import type { ClusterState } from './state/clusterStore'
-import { AssistView } from './views/AssistView'
 import { BarsView } from './views/BarsView'
 import { DialsView } from './views/DialsView'
 import { JobView } from './views/JobView'
-import { MapDialsView } from './views/MapDialsView'
-import { MapView } from './views/MapView'
 import { MusicView } from './views/MusicView'
 import { ServiceView } from './views/ServiceView'
 import { TripView } from './views/TripView'
+
+const AssistView = lazy(() => import('./views/AssistView').then((m) => ({ default: m.AssistView })))
+const MapView = lazy(() => import('./views/MapView').then((m) => ({ default: m.MapView })))
+const MapDialsView = lazy(() => import('./views/MapDialsView').then((m) => ({ default: m.MapDialsView })))
 
 interface Props {
   state: ClusterState
@@ -41,7 +42,15 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
     paddingLeft: clampInsetPct(insets.left),
   } as CSSProperties
 
-  const startupElapsed = electricsTurnedOnAt > 0 ? nowMs - electricsTurnedOnAt : -1
+  const startupActive =
+    effectiveState.startupActive !== undefined
+      ? effectiveState.startupActive
+      : electricsTurnedOnAt > 0 && nowMs - electricsTurnedOnAt >= 0 && nowMs - electricsTurnedOnAt <= 2800
+  const startupFading =
+    effectiveState.startupFading !== undefined
+      ? effectiveState.startupFading
+      : electricsTurnedOnAt > 0 && nowMs - electricsTurnedOnAt > 2200
+
   const isFullBleed = settings.activeDesign === 'map' || settings.activeDesign === 'assist'
 
   const renderDesign = () => {
@@ -71,6 +80,7 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
   return (
     <div
       className={`cl-root ${preview ? 'cl-preview' : ''} ${telemetry.lowBeam ? 'cl-night' : ''}`}
+      data-lite={effectiveState.lite ? '' : undefined}
       style={styleVars}
     >
       <BackgroundLayer
@@ -82,7 +92,9 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
 
       <div className="cl-shell">
         <WarningStrip state={effectiveState} />
-        <div className={`cl-stage ${isFullBleed ? 'cl-stage-bleed' : ''}`}>{renderDesign()}</div>
+        <div className={`cl-stage ${isFullBleed ? 'cl-stage-bleed' : ''}`}>
+          <Suspense fallback={null}>{renderDesign()}</Suspense>
+        </div>
         {!isFullBleed && <BottomBar state={effectiveState} />}
       </div>
 
@@ -92,7 +104,8 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
           <StartupOverlay
             truck={effectiveState.truck}
             accent={settings.accentColor}
-            elapsedMs={startupElapsed}
+            active={startupActive}
+            fading={startupFading}
             showStartup={settings.showStartup && telemetry.electricEnabled}
           />
         </>

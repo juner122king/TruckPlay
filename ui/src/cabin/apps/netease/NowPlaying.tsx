@@ -2,7 +2,14 @@ import { type CSSProperties, useEffect, useRef, useState } from 'react'
 import { useLook } from '../../state/hooks'
 import { useCabin } from '../../state/store'
 import { Crossfade } from '../music/Crossfade'
-import { type Backdrop, type Look, useBackdropLight, useWordsOver, wordsClass } from '../music/contrast'
+import {
+  type Backdrop,
+  type Look,
+  useBackdropLight,
+  useSidebarWords,
+  useWordsOver,
+  wordsClass,
+} from '../music/contrast'
 import {
   ChevronDownGlyph,
   CloseGlyph,
@@ -117,21 +124,11 @@ export function NeteaseMiniPlayer({ aside }: { aside: boolean }) {
         </div>
       </button>
 
-      <button
-        type="button"
-        className="ne-mini-button"
-        aria-label={playing ? '暂停' : '播放'}
-        onClick={playOrPause}
-      >
+      <button type="button" className="ne-mini-button" aria-label={playing ? '暂停' : '播放'} onClick={playOrPause}>
         {playing ? <PauseGlyph size={32} /> : <PlayGlyph size={32} />}
       </button>
 
-      <button
-        type="button"
-        className="ne-mini-button"
-        aria-label="下一首"
-        onClick={() => skip(1)}
-      >
+      <button type="button" className="ne-mini-button" aria-label="下一首" onClick={() => skip(1)}>
         <NextGlyph size={34} />
       </button>
 
@@ -146,6 +143,63 @@ export function NeteaseMiniPlayer({ aside }: { aside: boolean }) {
       </button>
 
       <span className="ne-mini-progress" style={{ '--share': share } as CSSProperties} aria-hidden="true" />
+    </div>
+  )
+}
+
+function NeteaseNowProgress({ open }: { open: boolean }) {
+  const playback = useNetease((s) => s.playback)
+  const [scrubPos, setScrubPos] = useState<number | null>(null)
+  const scrubbingRef = useRef(false)
+  const now = usePlaybackClock(Boolean(open && playback && playback.status === 'playing' && scrubPos === null))
+  if (!playback) return null
+  const duration = playback.duration || 215
+  const displayPos = scrubPos ?? Math.min(duration, Math.max(0, positionOf(playback, Math.max(now, playback.at))))
+  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (displayPos / duration) * 100)) : 0
+  return (
+    <div className="ne-now-progress">
+      <span className="ne-now-time">{formatTime(displayPos)}</span>
+      <input
+        type="range"
+        className="ne-range ne-seek-range"
+        min={0}
+        max={duration}
+        step={0.5}
+        value={displayPos}
+        aria-label="播放进度"
+        aria-valuetext={`${formatTime(displayPos)} / ${formatTime(duration)}`}
+        tabIndex={open ? 0 : -1}
+        style={{ '--slider-progress': `${progressPercent}%` } as CSSProperties}
+        onPointerDown={() => {
+          scrubbingRef.current = true
+        }}
+        onChange={(e) => {
+          const next = Number(e.target.value)
+          if (scrubbingRef.current) {
+            setScrubPos(next)
+          } else {
+            seek(next)
+          }
+        }}
+        onPointerUp={(e) => {
+          if (!scrubbingRef.current) return
+          scrubbingRef.current = false
+          const target = Number(e.currentTarget.value)
+          setScrubPos(null)
+          seek(target)
+        }}
+        onPointerCancel={() => {
+          scrubbingRef.current = false
+          setScrubPos(null)
+        }}
+        onBlur={() => {
+          if (scrubbingRef.current) {
+            scrubbingRef.current = false
+            setScrubPos(null)
+          }
+        }}
+      />
+      <span className="ne-now-time">{formatTime(duration)}</span>
     </div>
   )
 }
@@ -168,13 +222,11 @@ export function NowPlaying() {
   const albumArt = useCabin((s) => s.albumArt)
 
   const [showQueue, setShowQueue] = useState(false)
-  const [scrubPos, setScrubPos] = useState<number | null>(null)
-  const scrubbingRef = useRef(false)
   const beforeMuteRef = useRef(volume > 0 ? volume : 0.6)
 
   const cover = albumArt ? (playback?.artwork ?? null) : null
   const ink = useWordsOver(cover, useLook().appearance, NOW_PLAYING_BACKDROPS)
-  const now = usePlaybackClock(Boolean(open && playback && playback.status === 'playing' && scrubPos === null))
+  useSidebarWords('now', open && playback ? wordsClass(ink) : null)
 
   useEffect(() => {
     if (!open) return
@@ -187,9 +239,6 @@ export function NowPlaying() {
 
   if (!playback) return null
 
-  const duration = playback.duration || 215
-  const displayPos = scrubPos ?? Math.min(duration, Math.max(0, positionOf(playback, Math.max(now, playback.at))))
-  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (displayPos / duration) * 100)) : 0
   const volumePercent = Math.round(Math.min(1, Math.max(0, volume)) * 100)
 
   const activeTrack =
@@ -204,11 +253,7 @@ export function NowPlaying() {
   const close = () => toggleFullscreenPlayer(false)
 
   return (
-    <div
-      className={`ne-now ${wordsClass(ink)}${open ? ' open' : ''}`}
-      aria-hidden={!open}
-      inert={!open}
-    >
+    <div className={`ne-now ${wordsClass(ink)}${open ? ' open' : ''}`} aria-hidden={!open} inert={!open}>
       <Crossfade
         value={cover}
         className="ne-now-backdrop"
@@ -367,7 +412,7 @@ export function NowPlaying() {
             </div>
           ) : (
             <div className="ne-vinyl-stage" aria-hidden="true">
-              <div className={`ne-vinyl-assembly ${playing ? 'playing' : 'paused'}`}>
+              <div className={`ne-vinyl-assembly ${open && playing ? 'playing' : 'paused'}`}>
                 <div className="ne-vinyl-platter">
                   <div className="ne-vinyl-disc">
                     <div className="ne-vinyl-grooves" />
@@ -424,51 +469,8 @@ export function NowPlaying() {
             </div>
           )}
 
-          {/* Native Accessible Progress Range Slider */}
-          <div className="ne-now-progress">
-            <span className="ne-now-time">{formatTime(displayPos)}</span>
-            <input
-              type="range"
-              className="ne-range ne-seek-range"
-              min={0}
-              max={duration}
-              step={0.5}
-              value={displayPos}
-              aria-label="播放进度"
-              aria-valuetext={`${formatTime(displayPos)} / ${formatTime(duration)}`}
-              tabIndex={open ? 0 : -1}
-              style={{ '--slider-progress': `${progressPercent}%` } as CSSProperties}
-              onPointerDown={() => {
-                scrubbingRef.current = true
-              }}
-              onChange={(e) => {
-                const next = Number(e.target.value)
-                if (scrubbingRef.current) {
-                  setScrubPos(next)
-                } else {
-                  seek(next)
-                }
-              }}
-              onPointerUp={(e) => {
-                if (!scrubbingRef.current) return
-                scrubbingRef.current = false
-                const target = Number(e.currentTarget.value)
-                setScrubPos(null)
-                seek(target)
-              }}
-              onPointerCancel={() => {
-                scrubbingRef.current = false
-                setScrubPos(null)
-              }}
-              onBlur={() => {
-                if (scrubbingRef.current) {
-                  scrubbingRef.current = false
-                  setScrubPos(null)
-                }
-              }}
-            />
-            <span className="ne-now-time">{formatTime(duration)}</span>
-          </div>
+          {/* Native Accessible Progress Range Slider (isolated clock) */}
+          <NeteaseNowProgress open={open} />
 
           {/* Extras: Play Mode, Like, Volume Slider */}
           <div className="ne-now-extras">

@@ -38,10 +38,13 @@ import {
   banner,
   explain,
   gameSummary,
+  getNumberFormat,
+  getSegmenter,
   n,
   RoomText,
   useGameRunning,
   useGlidingProgress,
+  useTilt,
   useWords,
   WordsContext,
 } from '../room/room'
@@ -118,7 +121,7 @@ export function Onboarding({
   const [games, setGames] = useState<GameInfo[]>(() => chosenAtFirst(initial))
   const [checks, setChecks] = useState<Record<string, GameCheck>>({})
   const [installed, setInstalled] = useState<Record<string, InstallReport>>({})
-  const demo = useDemo()
+  const demo = useDemo({ canHibernate: false })
   const [powered, setPowered] = useState(false)
   const [banner, setBanner] = useState<Banner | null>(null)
   const [scanning, setScanning] = useState(false)
@@ -199,12 +202,7 @@ export function Onboarding({
   }, [mapKey, demo.ready, send])
 
   // The mouse turns the screen a little.
-  const tilt = (event: React.PointerEvent) => {
-    const box = root.current?.getBoundingClientRect()
-    if (!box) return
-    root.current?.style.setProperty('--tilt-x', (((event.clientX - box.left) / box.width) * 2 - 1).toFixed(3))
-    root.current?.style.setProperty('--tilt-y', (((event.clientY - box.top) / box.height) * 2 - 1).toFixed(3))
-  }
+  useTilt(root)
 
   const finish = (start: 'lesson' | 'launch') => {
     setFinishing(true)
@@ -218,7 +216,6 @@ export function Onboarding({
       lang={words.locale}
       data-power={powered || undefined}
       data-finishing={finishing || undefined}
-      onPointerMove={tilt}
     >
       <TruckScreen
         frame={demo.frame}
@@ -547,11 +544,11 @@ function GameChecked({ check, titled, place }: { check: GameCheck; titled: boole
           value={check.game.version ?? w.unknown}
           accessory={check.game.tested ? <Tick done /> : <Status tone="idle" />}
         />
-        <Row title={w.dlcs} value={new Intl.NumberFormat(words.locale).format(check.dlcs)} />
+        <Row title={w.dlcs} value={getNumberFormat(words.locale).format(check.dlcs)} />
         <Row
           title={w.mapDlcs}
           detail={check.mapDlcs.length ? list(words, check.mapDlcs) : w.noMapDlcs}
-          value={new Intl.NumberFormat(words.locale).format(check.mapDlcs.length)}
+          value={getNumberFormat(words.locale).format(check.mapDlcs.length)}
         />
       </Group>
       {!check.game.tested && !check.modProblem && <Note>{w.untested}</Note>}
@@ -766,9 +763,10 @@ function MapStep({
   const { words, code } = useContext(WordsContext)
   const w = words.map
   // The HVT message, its two sentences as the banner's title and line.
-  const [hvtTitle, hvtText] = [
-    ...new Intl.Segmenter(words.locale, { granularity: 'sentence' }).segment(hvtMapMessage(code)),
-  ].map((part) => part.segment.trim())
+  const [hvtTitle, hvtText] =
+    map.state === 'notAllowed'
+      ? [...getSegmenter(words.locale, 'sentence').segment(hvtMapMessage(code))].map((part) => part.segment.trim())
+      : ['', '']
   useScreenAt(
     'maps',
     GLOW.maps,

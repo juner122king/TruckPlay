@@ -1,4 +1,4 @@
-import { type CSSProperties, type PointerEvent, type ReactNode, useContext } from 'react'
+import { type CSSProperties, type PointerEvent, type ReactNode, useContext, useMemo } from 'react'
 import { hvtMapMessage } from '../../cabin/maps/blockedMap'
 import { count, fill, list, percent, type Words } from '../onboarding/words'
 import type { ProfileCheck } from '../setup'
@@ -46,11 +46,12 @@ export function Panel({
 }) {
   const screen = useScreen()
   const text = useContext(RoomText)
+  const words = useMemo(() => headline(title, text.locale), [title, text.locale])
   return (
     <section className="ob-words" data-place={place} data-leaving={screen.leaving || undefined}>
       {/* A new headline rises in again. */}
       <h1 key={title} className="ob-letters" aria-label={title}>
-        {headline(title, text.locale).map((word, w) => (
+        {words.map((word, w) => (
           <span key={w} className="ob-word" aria-hidden>
             {word.letters.map((letter, l) => (
               <span key={l} style={n(word.start + l)}>
@@ -260,7 +261,7 @@ export function MapProgress({ shown, stage, finished }: { shown: number; stage: 
     <div className="ob-build ob-in" style={n(4)}>
       <span className="ob-percent">{percent(words, finished ? 1 : shown)}</span>
       <i className="ob-bar">
-        <i style={{ width: `${(finished ? 1 : shown) * 100}%` }} />
+        <i style={{ transform: `scaleX(${Math.max(0, Math.min(1, finished ? 1 : shown))})` }} />
       </i>
       <ol className="ob-stages">
         {MAP_STAGES.slice(0, reached + 1).map(({ stage: each }, at) => {

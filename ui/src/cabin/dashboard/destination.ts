@@ -36,8 +36,16 @@ export function formatDeadline(
     : `${days[Math.floor(deadline / 1440) % 7]} ${time}`
 }
 
+let cachedNearestAtX = Number.NaN
+let cachedNearestAtZ = Number.NaN
+let cachedNearestLabels: readonly MapLabel[] | null = null
+let cachedNearestResult: string | null = null
+
 /** The city nearest `at` (game metres), by its name as the map shows it; `null` without any. */
 export function nearestCity(at: Point, labels: readonly MapLabel[]): string | null {
+  if (cachedNearestLabels === labels && cachedNearestAtX === at[0] && cachedNearestAtZ === at[1]) {
+    return cachedNearestResult
+  }
   const target = toLngLat(at[0], at[1])
   let best: { label: MapLabel; distance: number } | null = null
   for (const label of labels) {
@@ -45,7 +53,12 @@ export function nearestCity(at: Point, labels: readonly MapLabel[]): string | nu
     const distance = metresBetween(target, label.at)
     if (!best || distance < best.distance) best = { label, distance }
   }
-  return best && labelLines(best.label.name, best.label.localized).first
+  const result = best && labelLines(best.label.name, best.label.localized).first
+  cachedNearestLabels = labels
+  cachedNearestAtX = at[0]
+  cachedNearestAtZ = at[1]
+  cachedNearestResult = result
+  return result
 }
 
 export function destinationView(

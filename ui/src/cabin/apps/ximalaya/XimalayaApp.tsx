@@ -1,18 +1,11 @@
 import { type CSSProperties, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { isInHost } from '../../../shared/host'
 import { useKeyboard } from '../../keyboard/store'
 import { TextField } from '../../keyboard/TextField'
 import { useLanguage } from '../../state/text'
 import { barLayout, framed } from '../music/barLayout'
-import {
-  BackGlyph,
-  CloseGlyph,
-  LibraryGlyph,
-  PersonGlyph,
-  PlayGlyph,
-  SearchGlyph,
-  StarGlyph,
-} from '../music/glyphs'
+import { BackGlyph, CloseGlyph, LibraryGlyph, PersonGlyph, PlayGlyph, SearchGlyph, StarGlyph } from '../music/glyphs'
 import { AlbumDetailView } from './AlbumDetailView'
 import { CoverImage } from './CoverImage'
 import {
@@ -139,7 +132,18 @@ export function XimalayaApp() {
   const chinese = useLanguage().startsWith('zh')
   const t = (zh: string, en: string) => (chinese ? zh : en)
 
-  const state = useXimalaya()
+  const { hasVod, vodAlbumId, vodTrackId, ...state } = useXimalaya(
+    useShallow((s) => {
+      const vod = s.playback && s.playback.owner !== 'radio' ? s.playback : null
+      return {
+        ...s,
+        playback: null,
+        hasVod: Boolean(vod),
+        vodAlbumId: vod?.albumId ?? null,
+        vodTrackId: vod?.trackId ?? null,
+      }
+    }),
+  )
   const [query, setQuery] = useState('')
   const [beforeSearchTab, setBeforeSearchTab] = useState<MainTab>('discover')
   const [searchSegment, setSearchSegment] = useState<'albums' | 'tracks'>('albums')
@@ -243,7 +247,7 @@ export function XimalayaApp() {
     { id: 'my', label: t('我的', 'Library') },
   ]
 
-  const vod = state.playback && state.playback.owner !== 'radio' ? state.playback : null
+  const vod = hasVod ? { albumId: vodAlbumId, trackId: vodTrackId } : null
   const heroAlbum = state.hotAlbums[0] ?? null
   const featuredHot = state.hotAlbums.slice(1, 13)
   const featuredRise = state.riseAlbums.slice(0, 12)
@@ -306,18 +310,16 @@ export function XimalayaApp() {
         <header ref={barRef} className={`xm-bar${bar.ready ? ' ready' : ''}`}>
           <div ref={startRef} className="xm-bar-side">
             {state.selectedAlbum && !typing && (
-              <button
-                type="button"
-                className="xm-round glass"
-                aria-label={t('返回', 'Back')}
-                onClick={backToBrowse}
-              >
+              <button type="button" className="xm-round glass" aria-label={t('返回', 'Back')} onClick={backToBrowse}>
                 <BackGlyph size={34} />
               </button>
             )}
           </div>
 
-          <nav className={`xm-tabs${searching ? ' searching' : ''}`} aria-label={t('喜马拉雅导航', 'Ximalaya navigation')}>
+          <nav
+            className={`xm-tabs${searching ? ' searching' : ''}`}
+            aria-label={t('喜马拉雅导航', 'Ximalaya navigation')}
+          >
             <div className="xm-tab-bar glass" style={bar.tabs}>
               <div ref={tabsRef} className="xm-tab-list" aria-hidden={searching}>
                 {navTabs.map((item) => {
@@ -538,7 +540,9 @@ export function XimalayaApp() {
                         <p className="xm-hero-sub">
                           {heroAlbum.artist}
                           {heroAlbum.playCount ? ` · ${heroAlbum.playCount}` : ''}
-                          {heroAlbum.episodeCount ? ` · ${t(`共 ${heroAlbum.episodeCount} 集`, `${heroAlbum.episodeCount} eps`)}` : ''}
+                          {heroAlbum.episodeCount
+                            ? ` · ${t(`共 ${heroAlbum.episodeCount} 集`, `${heroAlbum.episodeCount} eps`)}`
+                            : ''}
                         </p>
                         {heroAlbum.description && <p className="xm-hero-desc">{heroAlbum.description}</p>}
                         <div className="xm-hero-actions">
@@ -595,9 +599,7 @@ export function XimalayaApp() {
                           {t('完整榜单', 'Full charts')} ›
                         </button>
                       </div>
-                      <div className="xm-shelf xm-fade-scroller">
-                        {featuredHot.map((alb) => renderAlbumTile(alb))}
-                      </div>
+                      <div className="xm-shelf xm-fade-scroller">{featuredHot.map((alb) => renderAlbumTile(alb))}</div>
                     </section>
                   )}
 
@@ -618,9 +620,7 @@ export function XimalayaApp() {
                           {t('飙升榜', 'Rising chart')} ›
                         </button>
                       </div>
-                      <div className="xm-shelf xm-fade-scroller">
-                        {featuredRise.map((alb) => renderAlbumTile(alb))}
-                      </div>
+                      <div className="xm-shelf xm-fade-scroller">{featuredRise.map((alb) => renderAlbumTile(alb))}</div>
                     </section>
                   )}
                 </>
@@ -706,7 +706,9 @@ export function XimalayaApp() {
                     type="button"
                     className="xm-pill"
                     disabled={state.categoryPage <= 1}
-                    onClick={() => void loadCategory(state.selectedCategoryId, state.categorySort, state.categoryPage - 1)}
+                    onClick={() =>
+                      void loadCategory(state.selectedCategoryId, state.categorySort, state.categoryPage - 1)
+                    }
                   >
                     ‹ {t('上一页', 'Previous')}
                   </button>
@@ -717,7 +719,9 @@ export function XimalayaApp() {
                     type="button"
                     className="xm-pill"
                     disabled={state.categoryPage >= Math.min(state.categoryMaxPage, 50)}
-                    onClick={() => void loadCategory(state.selectedCategoryId, state.categorySort, state.categoryPage + 1)}
+                    onClick={() =>
+                      void loadCategory(state.selectedCategoryId, state.categorySort, state.categoryPage + 1)
+                    }
                   >
                     {t('下一页', 'Next')} ›
                   </button>
@@ -930,7 +934,9 @@ export function XimalayaApp() {
               ) : (
                 <div className="xm-empty">
                   <SearchGlyph size={44} />
-                  <p>{t('输入关键词或点击热词，搜索喜马拉雅全网有声内容', 'Enter keywords or pick a trending topic')}</p>
+                  <p>
+                    {t('输入关键词或点击热词，搜索喜马拉雅全网有声内容', 'Enter keywords or pick a trending topic')}
+                  </p>
                 </div>
               )}
             </div>
@@ -941,7 +947,7 @@ export function XimalayaApp() {
                 {
                   id: 'subscribed',
                   label: t('订阅', 'Subscribed'),
-                  count: state.mySubscribedTotal || (state.mySubscribed.length || state.favorites.length) || undefined,
+                  count: state.mySubscribedTotal || state.mySubscribed.length || state.favorites.length || undefined,
                 },
                 {
                   id: 'listened',
@@ -1008,7 +1014,11 @@ export function XimalayaApp() {
                   <div className="xm-page-head">
                     <h1 className="xm-title">{t('我的', 'My Library')}</h1>
                     <div className="xm-my-head-actions">
-                      <div className="xm-segment xm-my-segment xm-fade-scroller" role="group" aria-label={t('我的栏目', 'My sections')}>
+                      <div
+                        className="xm-segment xm-my-segment xm-fade-scroller"
+                        role="group"
+                        aria-label={t('我的栏目', 'My sections')}
+                      >
                         {myTabs.map((item) => (
                           <button
                             key={item.id}

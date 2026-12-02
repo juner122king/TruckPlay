@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
+import { useShallow } from 'zustand/react/shallow'
 import {
   type DouyinAnswers,
   type DouyinCommand,
@@ -1446,28 +1447,40 @@ export function leavePlayer(): void {
 }
 
 export function useDouyinSource(): { source: MediaSource; artwork: string | null } | null {
-  const playback = useDouyin((s) => s.playback)
+  const display = useDouyin(
+    useShallow((s) =>
+      s.playback
+        ? {
+            title: s.playback.title,
+            artist: s.playback.author ?? s.playback.artist,
+            artwork: s.playback.artwork ?? null,
+            status: s.playback.status === 'playing' ? ('playing' as const) : ('paused' as const),
+            duration: s.playback.duration,
+          }
+        : null,
+    ),
+  )
   return useMemo(() => {
-    if (!playback) return null
+    if (!display) return null
     return {
-      artwork: playback.artwork ?? null,
+      artwork: display.artwork,
       source: {
         id: 'westplay-douyin',
         service: 'douyin',
-        title: playback.title,
-        artist: playback.author ?? playback.artist,
+        title: display.title,
+        artist: display.artist,
         album: '抖音短视频',
-        artwork: playback.artwork ?? null,
-        status: playback.status === 'playing' ? 'playing' : 'paused',
-        positionMs: playback.position * 1000,
-        positionAt: Date.now(),
-        durationMs: playback.duration * 1000,
+        artwork: display.artwork,
+        status: display.status,
+        positionMs: 0,
+        positionAt: 0,
+        durationMs: display.duration * 1000,
         controls: { playPause: true, next: true, previous: true, shuffle: false, repeat: false },
         shuffle: false,
         repeat: null,
       },
     }
-  }, [playback])
+  }, [display])
 }
 
 /**

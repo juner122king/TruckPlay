@@ -1,4 +1,5 @@
 import { type CSSProperties, useEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useLook } from '../../state/hooks'
 import { useLanguage } from '../../state/text'
 import { CoverImage } from '../ximalaya/CoverImage'
@@ -55,9 +56,22 @@ export function RadioMiniPlayer() {
   const chinese = useLanguage().startsWith('zh')
   const t = (zh: string, en: string) => (chinese ? zh : en)
   const open = useRadio((s) => s.nowPlaying)
-  const { playback, playing } = useXimalaya()
+  const xim = useXimalaya(
+    useShallow((s) => {
+      const p = s.playback?.owner === 'radio' ? s.playback : null
+      return {
+        hasLive: Boolean(p),
+        status: p?.status ?? 'paused',
+        artist: p?.artist ?? '',
+        artwork: p?.artwork ?? '',
+        title: p?.title ?? '',
+        playing: s.playing,
+      }
+    }),
+  )
   const bar = useRef<HTMLDivElement>(null)
-  const live = playback?.owner === 'radio' ? playback : null
+  const live = xim.hasLive ? xim : null
+  const playing = xim.playing
   const light = useBackdropLight(bar, Boolean(live) && !open)
 
   if (!live) return null
@@ -134,13 +148,30 @@ export function RadioNowPlaying({ now }: { now: number }) {
   const liveScheduleLoading = useRadio((s) => s.liveScheduleLoading)
   const liveSchedules = useRadio((s) => s.liveSchedules)
   const scheduleDate = useRadio((s) => s.scheduleDate)
-  const { playback, playing, volume } = useXimalaya()
+  const xim = useXimalaya(
+    useShallow((s) => {
+      const p = s.playback?.owner === 'radio' ? s.playback : null
+      return {
+        hasLive: Boolean(p),
+        radioId: p?.radioId,
+        status: p?.status ?? 'paused',
+        artist: p?.artist ?? '',
+        artwork: p?.artwork ?? '',
+        title: p?.title ?? '',
+        error: p?.error,
+        playing: s.playing,
+        volume: s.volume,
+      }
+    }),
+  )
+  const playing = xim.playing
+  const volume = xim.volume
   const [showSchedule, setShowSchedule] = useState(false)
   const beforeMute = useRef(volume || 0.5)
   const liveRowRef = useRef<HTMLElement | null>(null)
   const scheduleListRef = useRef<HTMLDivElement>(null)
 
-  const live = playback?.owner === 'radio' ? playback : null
+  const live = xim.hasLive ? xim : null
   const cover = live?.artwork || null
   const ink = useWordsOver(cover, useLook().appearance, NOW_PLAYING_BACKDROPS)
 

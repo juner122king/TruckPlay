@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  _clearPixelCache,
+  _pixelCacheStats,
+  _touchPixelCacheEntry,
   coverLookFromColor,
   coverLookFromRgb,
   DARK,
@@ -7,6 +10,7 @@ import {
   LIGHT,
   lightness,
   luminance,
+  MAX_PIXEL_CACHE,
   SCROLL_THROTTLE_MS,
   wordsOver,
   wordsOverColor,
@@ -85,5 +89,16 @@ describe('coverLook (Now Playing independent of cab appearance)', () => {
 
   it('throttles scroll backdrop sampling to at most 10 times per second', () => {
     expect(SCROLL_THROTTLE_MS).toBe(100)
+  })
+
+  it('caps the pixel and reading caches with bounded LRU eviction', () => {
+    _clearPixelCache()
+    for (let i = 0; i < MAX_PIXEL_CACHE + 64; i++) {
+      _touchPixelCacheEntry(`https://example.invalid/art-${i}.jpg`)
+    }
+    const stats = _pixelCacheStats()
+    expect(stats.pixels).toBe(MAX_PIXEL_CACHE)
+    expect(stats.reading).toBe(MAX_PIXEL_CACHE)
+    _clearPixelCache()
   })
 })

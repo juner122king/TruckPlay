@@ -10,7 +10,7 @@
 //! its stream-in and stream-out events; their vehicles are read in its pre-render event; every call is made on
 //! the game's thread, from inside its callbacks, and each returns at once.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -135,8 +135,11 @@ fn heading_of(p: &Placement) -> f32 {
     (yaw / std::f32::consts::TAU).rem_euclid(1.0)
 }
 
+/// Minimum interval between steady-state `Nearby` publishes (~30 Hz, matching the host's consumption cap).
+const PUBLISH_INTERVAL_MS: u64 = 33;
+
 /// The SDK session: the client's context and tables (alive while the plugin is loaded as TruckersMP's), and
-/// the players streamed in.
+/// the players streamed in (handle -> cached player id, or `-1` until resolved).
 struct Session {
     ctx: Context,
     core: &'static Core,
@@ -144,7 +147,9 @@ struct Session {
     handle: &'static PlayerHandle,
     vehicle: &'static Vehicle,
     network: Option<&'static Network>,
-    streamed: HashSet<u64>,
+    streamed: HashMap<u64, i32>,
+    last_publish_ms: u64,
+    dirty: bool,
 }
 
 // SAFETY: the context and tables are the client's, used only on the game's thread (every SDK callback runs
@@ -225,23 +230,38 @@ unsafe fn init(host: *const Host, desc: *mut PluginDesc) -> bool {
             }
         }
         // The players streamed in already, once: the events follow the rest.
-        let mut streamed = HashSet::new();
+        let mut streamed = HashMap::new();
         let mut list = List { items: std::ptr::null(), count: 0, stride: 0 };
         if (players.get_all_players)(host.ctx, &mut list) && !list.items.is_null() {
             for index in 0..list.count as usize {
-                streamed.insert(std::ptr::read_unaligned(
-                    (list.items as *const u8).add(index * list.stride as usize) as *const u64
-                ));
+                let player =
+                    std::ptr::read_unaligned((list.items as *const u8).add(index * list.stride as usize) as *const u64);
+                if player != 0 {
+                    let mut id = -1i32;
+                    if !(handle.get_player_id)(host.ctx, player, &mut id) {
+                        id = -1;
+                    }
+                    streamed.insert(player, id);
+                }
             }
             if let Some(free) = host.free {
                 free(host.ctx, list.items as *mut c_void);
             }
         }
-        streamed.remove(&0);
         let text = format!("WestPlay {}: the players around you go to its map", env!("CARGO_PKG_VERSION"));
         (core.log_message)(host.ctx, LOG_INFO, SdkString { ptr: text.as_ptr().cast(), size: text.len() as u32 });
         log!("TruckersMP: SDK session open, {} players streamed in", streamed.len());
-        *session() = Some(Session { ctx: host.ctx, core, players, handle, vehicle, network, streamed });
+        *session() = Some(Session {
+            ctx: host.ctx,
+            core,
+            players,
+            handle,
+            vehicle,
+            network,
+            streamed,
+            last_publish_ms: 0,
+            dirty: true,
+        });
         true
     }
 }
@@ -272,6 +292,9 @@ pub unsafe extern "C" fn truckersmp_shutdown() {
 /// # Safety
 /// Called by TruckersMP's client with the event's payload (`size` bytes) alive through the call.
 unsafe extern "C" fn on_event(_user: *mut c_void, event: u64, payload: *mut c_void, size: u32) {
+    if event == EVT_PRE_RENDER && !bridge::host_alive() {
+        return;
+    }
     hooks::contained("a TruckersMP event", (), || {
         let mut guard = session();
         let Some(open) = guard.as_mut() else { return };
@@ -285,12 +308,20 @@ unsafe extern "C" fn on_event(_user: *mut c_void, event: u64, payload: *mut c_vo
         match event {
             EVT_PLAYER_STREAM_IN => {
                 if let Some(handle) = player() {
-                    open.streamed.insert(handle);
+                    let mut id = -1i32;
+                    // SAFETY: on the game's thread inside the client's callback, querying the newly streamed player's id.
+                    if !unsafe { (open.handle.get_player_id)(open.ctx, handle, &mut id) } {
+                        id = -1;
+                    }
+                    open.streamed.insert(handle, id);
+                    open.dirty = true;
                 }
             }
             EVT_PLAYER_STREAM_OUT => {
-                if let Some(handle) = player() {
-                    open.streamed.remove(&handle);
+                if let Some(handle) = player()
+                    && open.streamed.remove(&handle).is_some()
+                {
+                    open.dirty = true;
                 }
             }
             // SAFETY: on the game's thread, inside the client's callback: where the SDK may be called.
@@ -304,8 +335,14 @@ unsafe extern "C" fn on_event(_user: *mut c_void, event: u64, payload: *mut c_vo
 ///
 /// # Safety
 /// On the game's thread, inside one of the client's callbacks.
-unsafe fn publish(open: &Session) {
+unsafe fn publish(open: &mut Session) {
     let Some(bridge) = bridge::get() else { return };
+    let now = bridge::tick_count_ms();
+    if !open.dirty && now.saturating_sub(open.last_publish_ms) < PUBLISH_INTERVAL_MS {
+        return;
+    }
+    open.dirty = false;
+    open.last_publish_ms = now;
     let ctx = open.ctx;
     // SAFETY: the client's tables and context, called as the SDK's header declares, each with its own handles.
     unsafe {
@@ -323,15 +360,23 @@ unsafe fn publish(open: &Session) {
         }
         let mut nearby =
             Nearby { frame: bridge.plugin.heartbeat.load(Ordering::Relaxed), server, local, ..Nearby::default() };
-        for &player in &open.streamed {
+        for (&player, cached_id) in &mut open.streamed {
             if nearby.count as usize == NEARBY_MAX {
                 break;
             }
-            let mut id = -1i32;
+            let id = if *cached_id >= 0 {
+                *cached_id
+            } else {
+                let mut resolved = -1i32;
+                if !(open.handle.get_player_id)(ctx, player, &mut resolved) {
+                    continue;
+                }
+                *cached_id = resolved;
+                resolved
+            };
             let mut vehicle = 0u64;
             let mut placement = Placement::default();
-            if !(open.handle.get_player_id)(ctx, player, &mut id)
-                || id == local
+            if id == local
                 || !(open.handle.get_vehicle)(ctx, player, &mut vehicle)
                 || vehicle == 0
                 || !(open.vehicle.get_placement)(ctx, vehicle, &mut placement)
