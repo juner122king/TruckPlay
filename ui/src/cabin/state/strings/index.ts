@@ -393,6 +393,12 @@ export interface Strings {
     unfavorited: string
     addToLibrary: string
     added: string
+    createStation: string
+    createArtistStation: string
+    creatingStation: string
+    stationStarted: (name: string) => string
+    stationOf: (name: string) => string
+    cantCreateStation: string
     signIn: string
     signOut: string
     /** The account's button (its picture). */
@@ -415,7 +421,7 @@ export interface Strings {
     libraryPitch: { title: string; text: string }
     /** The sign-in prompt, and why. */
     promptTitle: string
-    promptFor: { library: string; favorite: string }
+    promptFor: { library: string; favorite: string; station: string }
     notNow: string
     /** The banner while songs play as their previews. */
     previewBanner: { title: string; text: string }

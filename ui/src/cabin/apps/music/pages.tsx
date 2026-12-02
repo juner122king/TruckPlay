@@ -9,6 +9,7 @@ import {
   type AppleMusicShelf,
   type AppleMusicTrack,
   clearRecent,
+  createStation,
   type LibraryLook,
   noteViewColor,
   openArtist,
@@ -37,12 +38,13 @@ import {
   NoteGlyph,
   PlayGlyph,
   PlusGlyph,
+  RadioGlyph,
   SearchGlyph,
   ShuffleGlyph,
   StarGlyph,
 } from './glyphs'
-import { useKindLine } from './look'
-import { Cover, Explicit, Failed, Loading, Section, SongRow, Tile } from './parts'
+import { stationOptions, useKindLine } from './look'
+import { ActionMenu, Cover, Explicit, Failed, Loading, Section, SongRow, Tile } from './parts'
 
 /** The Music app's pages: each tab's own (Home, New, Radio, the Library, Search), and the pages over them. */
 
@@ -565,14 +567,15 @@ function AddButton({ id, className = '' }: { id: string; className?: string }) {
   )
 }
 
-/** An artist's page: full-bleed picture across the top, their name and white Play on it; their top songs,
- * then their albums and more, colouring the whole screen behind it. */
+/** An artist's page: full-bleed picture across the top, their name, white Play and Create Station on it; their
+ * top songs, then their albums and more, colouring the whole screen behind it. */
 function ArtistPage({ item }: { item: AppleMusicItem }) {
   const text = useText()
   const asked = useAsked({ ask: 'artist', id: item.id })
   const page = asked.answer
   const shown = page?.item ?? item
   const picture = shown.wide ?? shown.image
+  const creating = useAppleMusic((state) => state.creatingStation === shown.id)
   useEffect(() => {
     if (page?.item.color) noteViewColor(item.id, page.item.color)
   }, [item.id, page?.item.color])
@@ -597,6 +600,20 @@ function ArtistPage({ item }: { item: AppleMusicItem }) {
             <PlayGlyph size={32} />
           </button>
           <h1>{shown.name}</h1>
+          <button
+            type="button"
+            className="am-artist-station"
+            disabled={creating}
+            onClick={() =>
+              void createStation(
+                { id: shown.id, kind: 'artist', name: shown.name, image: shown.image, color: shown.color },
+                stationOptions(text),
+              )
+            }
+          >
+            <RadioGlyph size={24} />
+            <span>{text.appleMusic.createStation}</span>
+          </button>
         </div>
       </header>
       {asked.failed && <Failed onRetry={asked.retry} />}
@@ -736,9 +753,57 @@ function LibraryShelfPage({
   )
 }
 
+/** An artist row's ••• menu (Create Station). */
+function ArtistMenuButton({ item }: { item: AppleMusicItem }) {
+  const text = useText()
+  const creating = useAppleMusic((state) => state.creatingStation === item.id)
+  const words = text.appleMusic
+  return (
+    <ActionMenu label={words.more} flipBelow={140}>
+      {(close) => (
+        <button
+          type="button"
+          role="menuitem"
+          className="am-menu-item"
+          disabled={creating}
+          onClick={() => {
+            close()
+            void createStation(
+              { id: item.id, kind: 'artist', name: item.name, image: item.image, color: item.color },
+              stationOptions(text),
+            )
+          }}
+        >
+          <span className="am-menu-glyph">
+            <RadioGlyph size={26} />
+          </span>
+          <span>{words.createStation}</span>
+        </button>
+      )}
+    </ActionMenu>
+  )
+}
+
 /** A row of a Library list: a favourite's star in the margin, the cover, the name (and who it's by), the
- * chevron. */
+ * chevron (and ••• Create Station menu for artists). */
 function ListRow({ item }: { item: AppleMusicItem }) {
+  if (item.kind === 'artist') {
+    return (
+      <div className="am-list-row-wrap">
+        <button type="button" className="am-list-item am-list-main" onClick={() => openItem(item)}>
+          <span className="am-list-star" aria-hidden>
+            {item.favorite && <StarGlyph size={18} on />}
+          </span>
+          <Cover item={item} />
+          <span className="am-song-text">
+            <span className="am-list-name">{item.name}</span>
+          </span>
+          <ChevronRightGlyph size={28} />
+        </button>
+        <ArtistMenuButton item={item} />
+      </div>
+    )
+  }
   return (
     <button type="button" className="am-list-item" onClick={() => openItem(item)}>
       <span className="am-list-star" aria-hidden>

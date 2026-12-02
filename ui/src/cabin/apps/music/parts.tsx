@@ -6,6 +6,7 @@ import {
   type AppleMusicItem,
   type AppleMusicSection,
   type AppleMusicTrack,
+  createStation,
   currentTrack,
   openItem,
   openView,
@@ -16,7 +17,7 @@ import {
   useFavorite,
 } from './appleMusic'
 import { CheckGlyph, ChevronRightGlyph, MoreGlyph, NoteGlyph, PlusGlyph, RadioGlyph, StarGlyph } from './glyphs'
-import { type Covered, trackCover } from './look'
+import { type Covered, stationOptions, trackCover } from './look'
 
 /** The pieces the Music app's pages share: covers, cards and their shelves, Top Picks, Radio tiles, song rows. */
 
@@ -287,54 +288,72 @@ export function Bars({ playing }: { playing: boolean }) {
   )
 }
 
-/** A song's ••• menu (Add to Library, Favorite), portalled into `.am-app` so its glass blurs cleanly. */
-function SongMenuButton({ track }: { track: AppleMusicTrack }) {
-  const text = useText()
-  const added = useAdded(track.id)
-  const favorite = useFavorite(track)
+/** A ••• Liquid Glass popover menu portalled into its nearest `hostSelector` so its backdrop blurs cleanly. */
+export function ActionMenu({
+  label,
+  buttonClass = 'am-song-more',
+  popoverClass = 'am-song-popover',
+  glyphSize = 26,
+  hostSelector = '.am-app',
+  flipBelow = 250,
+  gap = 8,
+  shown = true,
+  children,
+}: {
+  label: string
+  buttonClass?: string
+  popoverClass?: string
+  glyphSize?: number
+  hostSelector?: string
+  flipBelow?: number
+  gap?: number
+  shown?: boolean
+  children(close: () => void): ReactNode
+}) {
   const [open, setOpen] = useState(false)
-  const [place, setPlace] = useState<{ app: HTMLElement; top?: number; bottom?: number; right: number } | null>(null)
+  const [place, setPlace] = useState<{ host: HTMLElement; top?: number; bottom?: number; right: number } | null>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
+  const visible = open && shown
 
   useLayoutEffect(() => {
-    if (!open || !buttonRef.current) return
-    const app = buttonRef.current.closest<HTMLElement>('.am-app')
-    if (!app) return
-    const outer = app.getBoundingClientRect()
+    if (!visible || !buttonRef.current) return
+    const host = buttonRef.current.closest<HTMLElement>(hostSelector)
+    if (!host) return
+    const outer = host.getBoundingClientRect()
     const inner = buttonRef.current.getBoundingClientRect()
-    const scale = outer.width / app.offsetWidth || 1
+    const scale = outer.width / host.offsetWidth || 1
     const spaceBelow = (outer.bottom - inner.bottom) / scale
     const right = Math.max(12, (outer.right - inner.right) / scale)
-    if (spaceBelow < 180) {
-      setPlace({ app, bottom: (outer.bottom - inner.top) / scale + 8, right })
+    if (flipBelow > 0 && spaceBelow < flipBelow) {
+      setPlace({ host, bottom: (outer.bottom - inner.top) / scale + gap, right })
     } else {
-      setPlace({ app, top: (inner.bottom - outer.top) / scale + 8, right })
+      setPlace({ host, top: (inner.bottom - outer.top) / scale + gap, right })
     }
-  }, [open])
+  }, [visible, hostSelector, flipBelow, gap])
 
-  const words = text.appleMusic
+  const close = () => setOpen(false)
   return (
     <>
       <button
         ref={buttonRef}
         type="button"
-        className="am-song-more"
-        aria-label={words.more}
-        aria-expanded={open}
+        className={buttonClass}
+        aria-label={label}
+        aria-expanded={visible}
         onClick={(event) => {
           event.stopPropagation()
           setOpen((was) => !was)
         }}
       >
-        <MoreGlyph size={26} />
+        <MoreGlyph size={glyphSize} />
       </button>
-      {open &&
+      {visible &&
         place &&
         createPortal(
           <>
-            <div className="am-menu-veil" onClick={() => setOpen(false)} />
+            <div className="am-menu-veil" onClick={close} />
             <div
-              className={`am-popover am-song-popover glass${place.bottom !== undefined ? ' up' : ''}`}
+              className={`am-popover ${popoverClass} glass${place.bottom !== undefined ? ' up' : ''}`}
               role="menu"
               style={{
                 ...(place.top !== undefined ? { top: place.top } : {}),
@@ -342,39 +361,83 @@ function SongMenuButton({ track }: { track: AppleMusicTrack }) {
                 right: place.right,
               }}
             >
-              <button
-                type="button"
-                role="menuitem"
-                className="am-menu-item"
-                disabled={added}
-                onClick={() => {
-                  setOpen(false)
-                  addToLibrary(track.id, { added: words.added })
-                }}
-              >
-                <span className="am-menu-glyph">{added ? <CheckGlyph size={26} /> : <PlusGlyph size={26} />}</span>
-                <span>{words.addToLibrary}</span>
-              </button>
-              <hr />
-              <button
-                type="button"
-                role="menuitem"
-                className="am-menu-item"
-                onClick={() => {
-                  setOpen(false)
-                  toggleFavorite(track, favorite, { on: words.favorited, off: words.unfavorited })
-                }}
-              >
-                <span className="am-menu-glyph">
-                  <StarGlyph size={26} on={favorite} />
-                </span>
-                <span>{words.favorite}</span>
-              </button>
+              {children(close)}
             </div>
           </>,
-          place.app,
+          place.host,
         )}
     </>
+  )
+}
+
+/** A song's ••• menu (Add to Library, Favorite, Create Station). */
+function SongMenuButton({ track }: { track: AppleMusicTrack }) {
+  const text = useText()
+  const added = useAdded(track.id)
+  const favorite = useFavorite(track)
+  const creating = useAppleMusic((state) => state.creatingStation === track.id)
+  const words = text.appleMusic
+  return (
+    <ActionMenu label={words.more}>
+      {(close) => (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="am-menu-item"
+            disabled={added}
+            onClick={() => {
+              close()
+              addToLibrary(track.id, { added: words.added })
+            }}
+          >
+            <span className="am-menu-glyph">{added ? <CheckGlyph size={26} /> : <PlusGlyph size={26} />}</span>
+            <span>{words.addToLibrary}</span>
+          </button>
+          <hr />
+          <button
+            type="button"
+            role="menuitem"
+            className="am-menu-item"
+            onClick={() => {
+              close()
+              toggleFavorite(track, favorite, { on: words.favorited, off: words.unfavorited })
+            }}
+          >
+            <span className="am-menu-glyph">
+              <StarGlyph size={26} on={favorite} />
+            </span>
+            <span>{words.favorite}</span>
+          </button>
+          <hr />
+          <button
+            type="button"
+            role="menuitem"
+            className="am-menu-item"
+            disabled={creating}
+            onClick={() => {
+              close()
+              void createStation(
+                {
+                  id: track.id,
+                  kind: 'song',
+                  name: track.name,
+                  by: track.artist,
+                  image: track.image,
+                  color: track.color,
+                },
+                stationOptions(text),
+              )
+            }}
+          >
+            <span className="am-menu-glyph">
+              <RadioGlyph size={26} />
+            </span>
+            <span>{words.createStation}</span>
+          </button>
+        </>
+      )}
+    </ActionMenu>
   )
 }
 

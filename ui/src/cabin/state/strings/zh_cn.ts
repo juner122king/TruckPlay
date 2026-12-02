@@ -405,6 +405,12 @@ export const strings: Strings = {
     unfavorited: '已从喜爱中移除',
     addToLibrary: '添加到资料库',
     added: '已添加到资料库',
+    createStation: '创建电台',
+    createArtistStation: '创建艺人电台',
+    creatingStation: '正在创建电台…',
+    stationStarted: (name) => `正在播放：${name}`,
+    stationOf: (name) => `${name} 电台`,
+    cantCreateStation: '无法为此内容创建电台。',
     signIn: '登录',
     signOut: '退出登录',
     account: '账户',
@@ -432,6 +438,7 @@ export const strings: Strings = {
     promptFor: {
       library: '登录即可将音乐添加到资料库。',
       favorite: '登录即可喜爱歌曲。',
+      station: '登录即可创建电台。',
     },
     notNow: '以后',
     previewBanner: {

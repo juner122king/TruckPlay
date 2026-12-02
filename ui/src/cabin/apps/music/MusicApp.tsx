@@ -291,11 +291,12 @@ export function MusicApp() {
             </div>
           </nav>
         </div>
-
-        {!typing && <Toast />}
-        <SignInPrompt />
       </section>
       <NowPlaying />
+      <div className="am-overlay">
+        {!typing && <Toast />}
+        <SignInPrompt />
+      </div>
     </>
   )
 }

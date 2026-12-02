@@ -178,6 +178,23 @@ pub enum Question {
     Lyrics {
         id: String,
     },
+    /// A station seeded from a song (`songs:…`, `library-songs:…`) or an artist (`artists:…`, `library-artists:…`),
+    /// named in `language` when the storefront has it.
+    Station {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
+    },
+}
+
+fn is_catalog_id(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 20 && key.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_library_id(key: &str) -> bool {
+    (1..=64).contains(&key.len())
+        && !key.contains("..")
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 impl Question {
@@ -201,13 +218,20 @@ impl Question {
             },
             // A song of Apple Music's (its number) or of the Library (`i.` and letters); else none (no words).
             Question::Lyrics { id } => {
-                let sound = id
-                    .strip_prefix("songs:")
-                    .is_some_and(|key| !key.is_empty() && key.len() <= 20 && key.bytes().all(|b| b.is_ascii_digit()))
-                    || id.strip_prefix("library-songs:").is_some_and(|key| {
-                        (1..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
-                    });
+                let sound = id.strip_prefix("songs:").is_some_and(is_catalog_id)
+                    || id.strip_prefix("library-songs:").is_some_and(is_library_id);
                 Question::Lyrics { id: if sound { id } else { String::new() } }
+            }
+            // A song or artist of Apple Music's or the Library's; else none (no station).
+            Question::Station { id, language } => {
+                let sound = id.strip_prefix("songs:").is_some_and(is_catalog_id)
+                    || id.strip_prefix("artists:").is_some_and(is_catalog_id)
+                    || id.strip_prefix("library-songs:").is_some_and(is_library_id)
+                    || id.strip_prefix("library-artists:").is_some_and(is_library_id);
+                Question::Station {
+                    id: if sound { id } else { String::new() },
+                    language: language.filter(|language| crate::is_language_tag(language)),
+                }
             }
             other => other,
         }
@@ -421,6 +445,8 @@ pub struct Answer {
     pub library: Option<LibraryShelf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lyrics: Option<crate::lyrics::Lyrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub station: Option<Item>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
 }
@@ -943,6 +969,52 @@ mod tests {
         assert_eq!(checked("library-songs:i.4ZqWbGRCo0k6"), "library-songs:i.4ZqWbGRCo0k6");
         assert_eq!(checked("songs:1/../me"), "");
         assert_eq!(checked("albums:1"), "");
+    }
+
+    /// Only a song's or artist's id (Apple Music's or the Library's) and a language tag reach a station request.
+    #[test]
+    fn passes_the_page_only_song_or_artist_ids_for_stations() {
+        let asked = |id: &str, language: Option<&str>| {
+            Question::Station { id: id.into(), language: language.map(Into::into) }.checked()
+        };
+        assert_eq!(
+            asked("songs:1440818839", Some("zh-CN")),
+            Question::Station { id: "songs:1440818839".into(), language: Some("zh-CN".into()) }
+        );
+        assert_eq!(
+            asked("artists:1147783278", Some("en-US")),
+            Question::Station { id: "artists:1147783278".into(), language: Some("en-US".into()) }
+        );
+        assert_eq!(
+            asked("library-songs:i.4ZqWbGRCo0k6", None),
+            Question::Station { id: "library-songs:i.4ZqWbGRCo0k6".into(), language: None }
+        );
+        assert_eq!(
+            asked("library-artists:r.abc123", Some("zh-Hans-CN")),
+            Question::Station { id: "library-artists:r.abc123".into(), language: Some("zh-Hans-CN".into()) }
+        );
+        assert_eq!(asked("albums:12345", Some("en&l=x")), Question::Station { id: String::new(), language: None });
+        assert_eq!(
+            asked("library-songs:i.1..2", Some("en")),
+            Question::Station { id: String::new(), language: Some("en".into()) }
+        );
+        let cmd: Command = serde_json::from_str(
+            r#"{"action":"ask","id":7,"question":{"ask":"station","id":"artists:42","language":"zh-CN"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cmd,
+            Command::Ask {
+                id: 7,
+                question: Question::Station { id: "artists:42".into(), language: Some("zh-CN".into()) },
+            }
+        );
+        let page = r##"{"answer":7,"station":{"id":"stations:ra.a-42","kind":"station","name":"Artist Station",
+            "by":"","image":null,"color":"#2c2c2e","secret":"dropped"}}"##;
+        let Some(Message::Answer(answer)) = read_message(page) else { panic!("not an answer") };
+        let serialized = answer_message(&answer);
+        assert!(serialized.contains(r#""id":"stations:ra.a-42""#), "{serialized}");
+        assert!(!serialized.contains("secret"), "{serialized}");
     }
 
     /// Only a sort's name, a folder of the Library's and a language tag reach the page's requests.

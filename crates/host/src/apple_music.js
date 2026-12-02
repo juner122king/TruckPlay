@@ -876,8 +876,36 @@
     return { synced, lines, writers }
   }
 
+  // A radio station seeded from a song or artist (mapping a Library song/artist to its Apple Music catalogue id).
+  const station = async ({ id, language }) => {
+    let [type, key] = split(id)
+    const l =
+      typeof language === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,4}){0,2}$/.test(language) ? language : undefined
+    if (type === 'library-songs') {
+      const found = await api(`/v1/me/library/songs/${key}`, { include: 'catalog' })
+      const entry = found?.data?.[0]
+      const catalogId = entry?.attributes?.playParams?.catalogId ?? entry?.relationships?.catalog?.data?.[0]?.id
+      if (!/^\d+$/.test(String(catalogId ?? ''))) throw new Error('no catalog song')
+      ;[type, key] = ['songs', String(catalogId)]
+    } else if (type === 'library-artists') {
+      const found = await api(`/v1/me/library/artists/${key}`, { include: 'catalog' })
+      const own = found?.data?.[0]?.relationships?.catalog?.data?.[0]
+      if (!/^\d+$/.test(String(own?.id ?? ''))) throw new Error('no catalog artist')
+      ;[type, key] = ['artists', String(own.id)]
+    }
+    if (type !== 'songs' && type !== 'artists') throw new Error('unsupported station seed')
+    const found = await api(await catalog(`/${type}/${key}/station`), {
+      'art[url]': 'c,f',
+      ...(l ? { l } : {}),
+    })
+    const card = item(found?.data?.[0])
+    if (!card) throw new Error('no station')
+    return card
+  }
+
   const QUESTIONS = {
     lyrics,
+    station,
     home,
     new: () => editorial('music'),
     radio: () => editorial('radio'),
@@ -1049,7 +1077,7 @@
     const resumeAt = !station && typeof position === 'number' && Number.isFinite(position) && position > 0 ? position : 0
     await music.setQueue({
       ...queue,
-      startWith: start,
+      ...(!station ? { startWith: start } : {}),
       startPlaying: true,
       ...(resumeAt > 0 ? { startTime: resumeAt } : {}),
     })
@@ -1069,8 +1097,10 @@
         target = music.nowPlayingItemIndex ?? start
       }
     }
-    if (target > 0 && music.nowPlayingItemIndex !== target) await music.changeToMediaAtIndex(target).catch(() => {})
-    if (shuffled) music.shuffleMode = 1
+    if (!station && target > 0 && music.nowPlayingItemIndex !== target) {
+      await music.changeToMediaAtIndex(target).catch(() => {})
+    }
+    if (shuffled && !station) music.shuffleMode = 1
     await music.play().catch(() => {})
     if (resumeAt > 0) {
       const rough = Number(music.currentPlaybackTime) || 0
@@ -1238,8 +1268,11 @@
         if (loading) watchLoading(music)
         const container = now.container
         const from =
-          context.id && (!container?.id || context.id.endsWith(`:${container.id}`))
-            ? { id: context.id, name: context.name, kind: context.kind }
+          context.id &&
+          (!container?.id ||
+            context.id.endsWith(`:${container.id}`) ||
+            (context.kind === 'station' && container?.type === 'stations'))
+            ? { id: context.id, name: context.name || container?.attributes?.name || '', kind: context.kind }
             : null
         const next = []
         const repeatAll = music.repeatMode === 2
