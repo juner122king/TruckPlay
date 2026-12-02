@@ -3,6 +3,13 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.2.1 (2026-12-02)
+- **货源市场接货导航修复与智能调度优化**：修复自由行驶已有 GPS 路线时在「货源」中点击导航接货会追加为沿途途经点的问题，改为直接刷新替换导航至接货公司（仅在锁定货运任务时追加途经点）；同时调优智能调度经济评分模型，并补充郊区货场与卡车经销商的空间坐标兜底匹配。
+- **Apple Music 新增「创建电台」**：支持在 Apple Music 正在播放、歌曲与艺人页面一键创建电台（Create Station）。
+- **数字仪表盘音乐进度修复**：修复纯音频播放来源在全液晶数字仪表盘「音乐」视图中的真实播放进度同步。
+- **全链路性能优化**：全面优化插件热路径（D3D11 帧拷贝、屏幕/仪表渲染、遥测/交通/信号灯与输入）、宿主与媒体桥接、Companion 闲置休眠、数字仪表盘 Zustand 与高频驾驶辅助渲染以及车机地图与前端分包构建性能。
+- Fixed Freight Market pickup navigation appending waypoints instead of refreshing free-roam GPS routes (now uses `go` unless locked on an active job), tuned dispatch scoring and spatial/dealer depot fallback matching, added Apple Music **Create Station** support for songs and artists, synced real audio-only playback progress to the Digital Instrument Cluster music view, and shipped broad runtime performance optimizations across plugin, host, companion, cabin, and cluster.
+
 ## 1.2.0 (2026-12-01)
 - **新增智能调度货运接单大厅（Freight Market）**：在车机「Freight」应用中新增货源市场与快速任务接单大厅，支持真实读取玩家 `def.scs`、`locale.scs`、DLC 及已启用 Mod 的经济规则（`/def/economy_data.sii`、货物/公司/城市本地化名称与运费系数），自动解析存档 `game.sii` 中的可用货源与已发现城市。
 - **智能推荐评分、焦点榜单与多维筛选**：提供 0–100 分智能调度评分（综合空驶净单价、取货距离、总收益、HOS 工时可行性、顺路回总部/车库与加急加成），顶部精选三强榜单（综合最优 / 就近取货 / 最高收益）及荣誉徽章；支持 7 种双向排序、半径筛选、已发现城市/加急/高价值/易碎/ADR 危化品/重货过滤与模糊关键词搜索，以及一键导航至取货点（3 级公司货场坐标精准匹配）。
