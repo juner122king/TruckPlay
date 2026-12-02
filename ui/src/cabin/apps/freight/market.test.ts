@@ -14,6 +14,7 @@ import {
   indexMarketPlaces,
   type MarketFilterState,
   matchPickupPlace,
+  resolvePickupRouteAction,
 } from './market'
 
 function makeBreakdown(total: number, distKm: number): PayoutBreakdown {
@@ -772,5 +773,13 @@ describe('Freight Market smart dispatch engine', () => {
     )
     expect(distantFallback?.place.node).toBe('city-duisburg')
     expect(distantFallback?.matchedDepot).toBe(false)
+  })
+
+  it('replaces free-roam navigation with go when navigating to pickup, and only uses addStop on a locked job', () => {
+    expect(resolvePickupRouteAction(null, [])).toBe('go')
+    expect(resolvePickupRouteAction({ active: false }, [{ locked: false }])).toBe('go')
+    expect(resolvePickupRouteAction(null, [{ locked: false }, { locked: false }])).toBe('go')
+    expect(resolvePickupRouteAction({ active: true }, [])).toBe('addStop')
+    expect(resolvePickupRouteAction(null, [{ locked: false }, { locked: true }])).toBe('addStop')
   })
 })

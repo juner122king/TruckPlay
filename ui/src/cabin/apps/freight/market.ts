@@ -1,4 +1,11 @@
-import type { JobMarketOffer, JobMarketSnapshot, PayoutBreakdown, Telemetry } from '../../../shared/host'
+import type {
+  JobInfo,
+  JobMarketOffer,
+  JobMarketSnapshot,
+  PayoutBreakdown,
+  RouteTargetInfo,
+  Telemetry,
+} from '../../../shared/host'
 import type { MapLabel } from '../../maps/mapData'
 import { type Destination, fold } from '../../maps/places'
 import { metresBetween, toLngLat } from '../../maps/projection'
@@ -1375,6 +1382,21 @@ export function createPreviewJobMarket(isZh: boolean): {
     ownedGarages: ['berlin', 'amsterdam'],
     headquarters: 'berlin',
   }
+}
+
+/**
+ * Chooses the GPS route action when navigating to a Freight Market pickup depot:
+ * - Only when an active job locks the game's GPS destination (`job.active` or a locked navigator target)
+ *   must we keep the destination and append the depot with `'addStop'`.
+ * - In free-roam — even if a previous GPS route or waypoints already exist — navigating to a pickup depot
+ *   replaces/refreshes the active navigation with `'go'`.
+ */
+export function resolvePickupRouteAction(
+  job: Pick<JobInfo, 'active'> | null | undefined,
+  routeTargets?: readonly Pick<RouteTargetInfo, 'locked'>[] | null,
+): 'go' | 'addStop' {
+  const hasLockedJob = Boolean(job?.active || routeTargets?.some((target) => target.locked))
+  return hasLockedJob ? 'addStop' : 'go'
 }
 
 export { formatCurrency, formatDuration }

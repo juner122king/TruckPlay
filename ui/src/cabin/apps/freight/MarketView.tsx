@@ -36,6 +36,7 @@ import {
   type MarketFilterState,
   type MarketSortBy,
   type RadiusFilterKm,
+  resolvePickupRouteAction,
 } from './market'
 
 const PAGE_BATCH = 40
@@ -89,7 +90,7 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
   const liveJobMarket = useLive((state) => state.jobMarket)
   const liveOwnedGarages = useLive((state) => state.ownedGarages)
   const liveHeadquarters = useLive((state) => state.headquarters)
-  const liveRoute = useLive((state) => state.route)
+  const liveRouteTargets = useLive((state) => state.routeTargets)
 
   const previewBundle = useMemo(() => (preview ? createPreviewJobMarket(isZh) : null), [preview, isZh])
   const snapshot: JobMarketSnapshot | null = liveJobMarket ?? previewBundle?.snapshot ?? null
@@ -293,7 +294,8 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
     }
   }
 
-  const hasActiveRouteOrJob = Boolean(job?.active || liveRoute)
+  const pickupRouteAction = resolvePickupRouteAction(job, liveRouteTargets)
+  const isLockedOnJob = pickupRouteAction === 'addStop'
 
   const handleNavigatePickup = async (offer: EnrichedJobOffer) => {
     if (routingId) return
@@ -301,7 +303,7 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
     if (preview && !liveJobMarket) {
       setFeedback({
         tone: 'good',
-        text: hasActiveRouteOrJob ? mk.navSuccessStop(targetLabel) : mk.navSuccessGo(targetLabel),
+        text: isLockedOnJob ? mk.navSuccessStop(targetLabel) : mk.navSuccessGo(targetLabel),
         showMapJump: true,
       })
       return
@@ -312,8 +314,12 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
     }
     setRoutingId(offer.raw.id)
     try {
-      const action = hasActiveRouteOrJob ? 'addStop' : 'go'
-      const answer = await changeRoute(action, offer.pickupPlace.node)
+      let action = pickupRouteAction
+      let answer = await changeRoute(action, offer.pickupPlace.node)
+      if (action === 'go' && answer === 'onJob') {
+        action = 'addStop'
+        answer = await changeRoute(action, offer.pickupPlace.node)
+      }
       if (answer === 'done' || answer === 'alreadyThere') {
         setFeedback({
           tone: 'good',
@@ -556,7 +562,7 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
             onClick={() => void handleNavigatePickup(offer)}
           >
             <NavPinGlyph size={20} />
-            <span>{hasActiveRouteOrJob ? mk.addPickupStop : mk.navigatePickup}</span>
+            <span>{isLockedOnJob ? mk.addPickupStop : mk.navigatePickup}</span>
           </button>
         )}
       </div>
