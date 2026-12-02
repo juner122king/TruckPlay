@@ -1,5 +1,5 @@
 import { useText } from '../../state/text'
-import type { AppleMusicItem, AppleMusicTrack } from './appleMusic'
+import type { AppleMusicItem, AppleMusicTrack, CreateStationOptions } from './appleMusic'
 
 /** What the Music app's pages show alike: a song's cover, what a thing is, a time. */
 
@@ -7,6 +7,18 @@ export type Covered = Pick<AppleMusicItem, 'name' | 'kind' | 'image' | 'color'>
 
 export function trackCover(track: AppleMusicTrack): Covered {
   return { name: track.album, kind: 'album', image: track.image, color: track.color }
+}
+
+/** Localized messages and locale for `createStation`. */
+export function stationOptions(text: ReturnType<typeof useText>): CreateStationOptions {
+  const words = text.appleMusic
+  return {
+    locale: text.locale,
+    starting: words.creatingStation,
+    started: words.stationStarted,
+    stationOf: words.stationOf,
+    failed: words.cantCreateStation,
+  }
 }
 
 /** "Album · Diesel Hearts", "Playlist · Apple Music", "Artist". */

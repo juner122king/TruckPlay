@@ -3,7 +3,9 @@ import { useLook } from '../../state/hooks'
 import { useCabin } from '../../state/store'
 import { useText } from '../../state/text'
 import {
+  addToLibrary,
   type AppleMusicTrack,
+  createStation,
   currentTrack,
   cycleRepeat,
   jumpTo,
@@ -19,6 +21,7 @@ import {
   toggleFavorite,
   toggleShuffle,
   upNextTracks,
+  useAdded,
   useAppleMusic,
   useAsked,
   useFavorite,
@@ -27,14 +30,17 @@ import {
 import { LyricsLines } from '../Lyrics'
 import { Crossfade } from './Crossfade'
 import {
+  CheckGlyph,
   ChevronDownGlyph,
   LyricsGlyph,
   NextGlyph,
   NoteGlyph,
   PauseGlyph,
   PlayGlyph,
+  PlusGlyph,
   PreviousGlyph,
   QueueGlyph,
+  RadioGlyph,
   RepeatGlyph,
   RepeatOneGlyph,
   ShuffleGlyph,
@@ -42,8 +48,8 @@ import {
   StarGlyph,
 } from './glyphs'
 import { useBackdropLight, useCoverLook, useSidebarWords, wordsClass } from './contrast'
-import { clock, trackCover } from './look'
-import { Cover, Explicit, Failed, Loading } from './parts'
+import { clock, stationOptions, trackCover } from './look'
+import { ActionMenu, Cover, Explicit, Failed, Loading } from './parts'
 
 /**
  * The mini player: a glass capsule at the foot of the app (over the tab bar, folding into the same row as
@@ -159,6 +165,7 @@ export function NowPlaying() {
             <button type="button" className="music-corner glass" aria-label={words.close} onClick={close}>
               <ChevronDownGlyph size={32} />
             </button>
+            <NowPlayingMenuButton track={track} shown={open} />
           </div>
 
           <div className="music-info">
@@ -280,6 +287,105 @@ export function NowPlaying() {
         </div>
       </section>
     </div>
+  )
+}
+
+/** Now Playing's top-right ••• menu: Create Station (song / artist) and Add to Library. */
+function NowPlayingMenuButton({ track, shown }: { track: AppleMusicTrack; shown: boolean }) {
+  const text = useText()
+  const added = useAdded(track.id)
+  const creatingStation = useAppleMusic((state) => state.creatingStation)
+  const isSong = track.id.startsWith('songs:') || track.id.startsWith('library-songs:')
+  if (!isSong && !track.artistId) return null
+  const words = text.appleMusic
+  return (
+    <ActionMenu
+      label={words.more}
+      buttonClass="music-corner glass"
+      popoverClass="am-now-popover"
+      glyphSize={30}
+      hostSelector=".am-now"
+      flipBelow={0}
+      gap={10}
+      shown={shown}
+    >
+      {(close) => (
+        <>
+          {isSong && (
+            <button
+              type="button"
+              role="menuitem"
+              className="am-menu-item"
+              disabled={creatingStation === track.id}
+              onClick={() => {
+                close()
+                void createStation(
+                  {
+                    id: track.id,
+                    kind: 'song',
+                    name: track.name,
+                    by: track.artist,
+                    image: track.image,
+                    color: track.color,
+                  },
+                  stationOptions(text),
+                )
+              }}
+            >
+              <span className="am-menu-glyph">
+                <RadioGlyph size={26} />
+              </span>
+              <span>{words.createStation}</span>
+            </button>
+          )}
+          {isSong && track.artistId && <hr />}
+          {track.artistId && (
+            <button
+              type="button"
+              role="menuitem"
+              className="am-menu-item"
+              disabled={creatingStation === track.artistId}
+              onClick={() => {
+                close()
+                void createStation(
+                  {
+                    id: track.artistId!,
+                    kind: 'artist',
+                    name: track.artist,
+                    image: track.image,
+                    color: track.color,
+                  },
+                  stationOptions(text),
+                )
+              }}
+            >
+              <span className="am-menu-glyph">
+                <RadioGlyph size={26} />
+              </span>
+              <span>{words.createArtistStation}</span>
+            </button>
+          )}
+          {isSong && (
+            <>
+              <hr />
+              <button
+                type="button"
+                role="menuitem"
+                className="am-menu-item"
+                disabled={added}
+                onClick={() => {
+                  close()
+                  addToLibrary(track.id, { added: words.added })
+                }}
+              >
+                <span className="am-menu-glyph">{added ? <CheckGlyph size={26} /> : <PlusGlyph size={26} />}</span>
+                <span>{words.addToLibrary}</span>
+              </button>
+            </>
+          )}
+        </>
+      )}
+    </ActionMenu>
   )
 }
 

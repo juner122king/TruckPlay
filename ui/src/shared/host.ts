@@ -446,6 +446,7 @@ export interface JobMarketOffer {
   companyTruck?: string | null
   trailerDefinition?: string | null
   sourceDiscovered: boolean
+  destDiscovered?: boolean
   skillUnlocked: boolean
   estimated: boolean
   freight: PayoutBreakdown
@@ -1764,6 +1765,7 @@ export type AppleMusicQuestion =
   | { ask: 'artist'; id: string }
   | { ask: 'library'; shelf: AppleMusicShelf; sort?: string; folder?: string; language?: string }
   | { ask: 'lyrics'; id: string }
+  | { ask: 'station'; id: string; language?: string }
 
 export interface AppleMusicAnswers {
   home: AppleMusicPage
@@ -1776,6 +1778,7 @@ export interface AppleMusicAnswers {
   artist: AppleMusicArtist
   library: AppleMusicLibrary
   lyrics: Lyrics
+  station: AppleMusicItem
 }
 
 /** A song's words, as answered by the music services (`westplay_host::lyrics::Lyrics`): line by line with

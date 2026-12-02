@@ -122,8 +122,8 @@ const LIBRARY_LOOKS: Record<AppleMusicShelf, LibraryLook> = {
   songs: { view: 'list', sort: null, filter: 'all' },
 }
 
-/** Why the sign-in prompt shows: to play in full, to keep something in the Library, to favourite. */
-export type Prompt = 'library' | 'favorite'
+/** Why the sign-in prompt shows: to play in full, to keep something in the Library, to favourite, or to create a station. */
+export type Prompt = 'library' | 'favorite' | 'station'
 
 interface AppleMusicState {
   /** Whether Apple Music's web player is signed in (the host says): `null` until it knows. */
@@ -147,6 +147,8 @@ interface AppleMusicState {
   favorites: Record<string, boolean>
   /** Added to the Library in this session, by id. */
   added: Record<string, boolean>
+  /** Seed song/artist id currently creating a radio station (`null` when idle). */
+  creatingStation: string | null
   /** "Added to Library": the toast showing. */
   toast: { text: string; id: number } | null
   /** Searches' picks, newest first: Recently Searched. */
@@ -330,6 +332,7 @@ export const useAppleMusic = create<AppleMusicState>()(() => ({
   playback: readSavedPlayback(),
   favorites: {},
   added: {},
+  creatingStation: null,
   toast: null,
   recent: [],
   prompt: null,
@@ -397,9 +400,10 @@ export function signIn(): void {
 }
 
 export function signOut(): void {
+  playRequestGen++
   stopExpecting()
   clearSavedPlayback()
-  useAppleMusic.setState({ playback: null, nowPlaying: false, avatar: null, unplayed: 0 })
+  useAppleMusic.setState({ playback: null, nowPlaying: false, avatar: null, unplayed: 0, creatingStation: null })
   if (isInHost()) appleMusic({ action: 'signOut' })
   else useAppleMusic.setState({ signedIn: false })
 }
@@ -417,6 +421,7 @@ useAppleMusic.subscribe((state, before) => {
   const authChanged = state.signedIn !== before.signedIn && before.signedIn !== null
   const accountSwitched = Boolean(before.avatar && state.avatar && before.avatar !== state.avatar)
   if (authChanged || accountSwitched) {
+    playRequestGen++
     stopExpecting()
     asking.clear()
     clearSavedPlayback()
@@ -426,6 +431,7 @@ useAppleMusic.subscribe((state, before) => {
       unplayed: 0,
       favorites: {},
       added: {},
+      creatingStation: null,
       recent: [],
       views: NO_VIEWS,
       tab: state.signedIn ? state.tab : state.tab === 'library' || state.tab === 'home' ? 'new' : state.tab,
@@ -616,6 +622,9 @@ function lengthOf(track: AppleMusicTrack): number {
   return useAppleMusic.getState().signedIn ? track.duration : Math.min(PREVIEW_LENGTH, track.duration)
 }
 
+/** Monotonic generation incremented on every new play/station/auth action so stale station lookups never override newer playback. */
+let playRequestGen = 0
+
 /** Plays an album's or playlist's songs (or a list of songs: `context` null), from `index` (`null`: from the
  * start, or anywhere on shuffle). */
 export function playFrom(
@@ -625,6 +634,7 @@ export function playFrom(
   shuffle?: boolean,
 ): void {
   if (tracks.length === 0) return
+  playRequestGen++
   const was = useAppleMusic.getState().playback
   const shuffled = shuffle ?? was?.shuffle ?? false
   const start = index ?? (shuffled ? Math.floor(Math.random() * tracks.length) : 0)
@@ -660,14 +670,20 @@ export function playFrom(
     volume: was?.volume ?? (isInHost() ? null : PREVIEW_VOLUME),
     direction: 1,
   }
-  useAppleMusic.setState({ playback: next, unplayed: 0 })
+  useAppleMusic.setState({ playback: next, unplayed: 0, creatingStation: null })
   savePlayback(next)
 }
 
 /** A station or a song on its own (a card): it plays. A song plays from its album, from it. */
 export function play(item: AppleMusicItem): void {
+  playRequestGen++
+  const isStation = item.kind === 'station'
   if (isInHost()) {
-    appleMusic({ action: 'play', id: item.id })
+    appleMusic({
+      action: 'play',
+      id: item.id,
+      ...(isStation ? { shuffle: false, repeat: 'off' as const } : {}),
+    })
     expectPlaying()
     const was = useAppleMusic.getState().playback
     const track: AppleMusicTrack = {
@@ -684,7 +700,7 @@ export function play(item: AppleMusicItem): void {
       number: null,
     }
     const next: Playback = {
-      context: item.kind === 'station' ? { id: item.id, name: item.name, kind: 'station' } : null,
+      context: isStation ? { id: item.id, name: item.name, kind: 'station' } : null,
       tracks: [track],
       index: 0,
       queueIndex: 0,
@@ -696,17 +712,69 @@ export function play(item: AppleMusicItem): void {
       at: performance.now(),
       duration: 0,
       preview: false,
-      shuffle: was?.shuffle ?? false,
-      repeat: was?.repeat ?? 'off',
+      shuffle: isStation ? false : (was?.shuffle ?? false),
+      repeat: isStation ? 'off' : (was?.repeat ?? 'off'),
       volume: was?.volume ?? null,
       direction: 1,
     }
-    useAppleMusic.setState({ playback: next, unplayed: 0 })
+    useAppleMusic.setState({ playback: next, unplayed: 0, creatingStation: null })
     savePlayback(next)
     return
   }
   const queue = previewQueue(item)
-  if (queue) playFrom(queue.context, queue.tracks, Math.max(0, queue.index))
+  if (queue) {
+    playFrom(queue.context, queue.tracks, Math.max(0, queue.index), isStation ? false : undefined)
+    if (isStation) showPlayback({ repeat: 'off' })
+  }
+}
+
+export interface StationSeed {
+  id: string
+  kind: 'song' | 'artist'
+  name: string
+  by?: string
+  image?: string | null
+  color?: string
+}
+
+export interface CreateStationOptions {
+  locale?: string
+  starting: string
+  started: (name: string) => string
+  stationOf: (name: string) => string
+  failed: string
+}
+
+/** Creates and plays an Apple Music radio station seeded from a song or artist. */
+export async function createStation(seed: StationSeed, options: CreateStationOptions): Promise<boolean> {
+  if (!signedInOr('station')) return false
+  const req = ++playRequestGen
+  useAppleMusic.setState({ creatingStation: seed.id })
+  showToast(options.starting)
+  try {
+    const station = await ask({
+      ask: 'station',
+      id: seed.id,
+      ...(options.locale ? { language: options.locale } : {}),
+    })
+    if (req !== playRequestGen) return false
+    const resolved: AppleMusicItem = {
+      ...station,
+      kind: 'station',
+      name: station.name || options.stationOf(seed.name),
+      image: station.image ?? seed.image ?? null,
+      color: station.color || seed.color || '#2c2c2e',
+    }
+    useAppleMusic.setState({ creatingStation: null })
+    play(resolved)
+    showToast(options.started(resolved.name))
+    return true
+  } catch {
+    if (req !== playRequestGen) return false
+    useAppleMusic.setState({ creatingStation: null })
+    showToast(options.failed)
+    return false
+  }
 }
 
 /** Plays or pauses what's playing. */
@@ -1127,6 +1195,7 @@ export function useSongsEnd(): void {
 
 /** Release session data while keeping login, preferences, and the last song waiting paused in the mini player. */
 export function releaseResource(): void {
+  playRequestGen++
   asking.dispose()
   stopExpecting()
   clearTimeout(toastTimer)

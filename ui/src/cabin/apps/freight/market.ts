@@ -12,12 +12,28 @@ import {
 
 /**
  * Smart Dispatch Freight Market Engine (Huolala / Freight Brokerage style):
- * - 3-tier pickup depot coordinate matching (companyId+cityId -> companyName+cityId -> cityId fallback)
- * - Live pickup distance (scaled to ETS2 1:19 / ATS 1:20) and live expiry pruning
- * - 0..100 composite Smart Dispatch scoring (net deadhead rate, pickup proximity, volume dampener, HOS & return-to-garage)
- * - 3 complementary Spotlight picks (Best Overall, Best Nearby, Top Payout) + semantic honor badges
+ * - 4-tier pickup depot matching (companyId+cityId -> name+cityId -> city-radius spatial & dealer fallback -> city fallback)
+ * - Live road-adjusted pickup deadhead (1.25x circuity scaled to ETS2 1:19 / ATS 1:20), HOS ETA & live expiry pruning
+ * - 0..100 composite Smart Dispatch scoring (net deadhead+ferry rate, hardcore proximity, volume dampener, feasibility & outbound liquidity)
+ * - 3 complementary Spotlight picks (Best Overall, Best Nearby / Rate King, Top Payout) + semantic honor badges
  * - 7 bi-directional sort modes + multi-dimensional filtering & folded keyword search
  */
+
+const ROAD_CIRCUITY_FACTOR = 1.25
+const DEPOT_CITY_SEARCH_RADIUS_M = 8_000
+const HOS_REST_STOP_MINUTES = 540
+const MIN_ACTIVE_MARKET_FOR_DEADEND = 15
+
+/** Maps `<brand>_dlr` company tokens to `places.json` truck dealer brand names (`crates/mapdata/src/area.rs`). */
+const DEALER_BRAND_BY_ID: Readonly<Record<string, string>> = {
+  daf: 'daf',
+  iveco: 'iveco',
+  man: 'man truck & bus',
+  mb: 'mercedes-benz truck & van',
+  renault: 'renault trucks',
+  scania: 'scania',
+  volvo: 'volvo trucks',
+}
 
 export type MarketMode = 'freight' | 'quick'
 
@@ -44,6 +60,9 @@ export type RecommendReason =
   | { kind: 'urgentBonus' }
   | { kind: 'valuableCargo' }
   | { kind: 'noFerry' }
+  | { kind: 'newDestination' }
+  | { kind: 'activeHub'; count: number }
+  | { kind: 'pickupExpiring' }
 
 export interface ScoreBreakdown {
   /** Freight: 0..45 net deadhead rate; Quick Jobs: 0..55 pure unit haul rate */
@@ -52,7 +71,7 @@ export interface ScoreBreakdown {
   proximity: number
   /** Freight: 0..15 payout volume; Quick Jobs: 0..30 payout volume (both with micro-haul dampener) */
   volume: number
-  /** 0..15: Freight = HOS + garage/HQ + urgency + expiry; Quick Jobs = HOS + urgency + cargo value + expiry */
+  /** 0..15: Freight = HOS + garage/HQ + outbound hub + exploration + urgency + expiry; Quick Jobs = HOS + urgency + cargo value + expiry */
   feasibility: number
   /** 0..100 composite dispatch recommendation score */
   total: number
@@ -77,7 +96,7 @@ export const DEFAULT_MARKET_FILTER: MarketFilterState = {
   sortBy: 'recommended',
   sortDir: 'desc',
   radiusKm: 'all',
-  discoveredOnly: true,
+  discoveredOnly: false,
   urgentOnly: false,
   valuableOnly: false,
   fragileOnly: false,
@@ -95,7 +114,7 @@ export function countActiveSheetFilters(filter: MarketFilterState): number {
   const isQuick = filter.mode === 'quick'
   let count = 0
   if (!isQuick && filter.radiusKm !== 'all') count += 1
-  if (!filter.discoveredOnly) count += 1
+  if (!isQuick && filter.discoveredOnly) count += 1
   if (filter.urgentOnly) count += 1
   if (filter.valuableOnly) count += 1
   if (filter.fragileOnly) count += 1
@@ -108,6 +127,9 @@ export interface MarketPlaceIndex {
   byCompanyIdAndCity: Map<string, Destination>
   byCompanyNameAndCity: Map<string, Destination>
   byCityId: Map<string, Destination>
+  depotsByCompanyId: Map<string, Destination[]>
+  depotsByCompanyName: Map<string, Destination[]>
+  dealers: Destination[]
 }
 
 export interface MatchedPickup {
@@ -128,15 +150,28 @@ export interface EnrichedJobOffer {
   matchedDepot: boolean
   /** Game-scaled straight-line pickup distance in km (`null` if coordinates unavailable). */
   pickupDistanceKm: number | null
+  /** Road-adjusted pickup deadhead estimate (`pickupDistanceKm * 1.25`, `null` in Quick Jobs or without coords). */
+  estPickupRoadKm: number | null
   /** Total payout minus ferry cost (never negative). */
   netReward: number
-  /** Net reward divided by (haul distance + pickup deadhead distance), currency per km. */
+  /** Net reward divided by (haul distance + road-adjusted pickup deadhead distance), currency per km. */
   effectiveRatePerKm: number
+  /** Scoring rate incorporating ferry time equivalent (`effectiveRatePerKm` adjusted by `(ferryTime/60)*55`). */
+  scoreRatePerKm: number
   /** Remaining offer validity in game minutes (`null` if unknown). */
   remainingMinutes: number | null
+  /** Estimated minutes to reach pickup depot including any required HOS rest (`null` in Quick Jobs or without coords). */
+  pickupEtaMinutes: number | null
+  /** Whether driving to the pickup depot requires an HOS rest stop along the way. */
+  pickupNeedsRest: boolean
+  /** Whether the offer will likely expire before the truck can drive to pickup (`Freight` mode only). */
+  pickupUnreachable: boolean
   destIsHq: boolean
   destHasGarage: boolean
+  /** Count of unlocked outbound offers departing from `destCityId` in the current snapshot. */
+  destOutboundCount: number
   fitsCurrentHos: boolean
+  fitsPickupFuel: boolean
   fitsCurrentFuel: boolean
   score: ScoreBreakdown
   reasons: RecommendReason[]
@@ -160,36 +195,62 @@ export interface ComputedMarketView {
   spotlights: MarketSpotlights
 }
 
-/** Builds O(1) lookup tables over `places.json` for fast depot & city resolution. */
+function pushIndexedDepot(map: Map<string, Destination[]>, key: string, place: Destination): void {
+  const existing = map.get(key)
+  if (existing) {
+    existing.push(place)
+  } else {
+    map.set(key, [place])
+  }
+}
+
+/** Builds O(1) lookup and spatial fallback tables over `places.json` for depot & city resolution. */
 export function indexMarketPlaces(places: readonly Destination[] | null | undefined): MarketPlaceIndex {
   const byCompanyIdAndCity = new Map<string, Destination>()
   const byCompanyNameAndCity = new Map<string, Destination>()
   const byCityId = new Map<string, Destination>()
+  const depotsByCompanyId = new Map<string, Destination[]>()
+  const depotsByCompanyName = new Map<string, Destination[]>()
+  const dealers: Destination[] = []
 
   if (!places || places.length === 0) {
-    return { byCompanyIdAndCity, byCompanyNameAndCity, byCityId }
+    return { byCompanyIdAndCity, byCompanyNameAndCity, byCityId, depotsByCompanyId, depotsByCompanyName, dealers }
   }
 
   for (const place of places) {
     const cityKey = place.cityId?.trim().toLowerCase()
-    if (!cityKey) continue
-
-    if (place.kind === 'city') {
-      byCityId.set(cityKey, place)
-    } else if (!byCityId.has(cityKey)) {
-      byCityId.set(cityKey, place)
+    if (cityKey) {
+      if (place.kind === 'city' || !byCityId.has(cityKey)) {
+        byCityId.set(cityKey, place)
+      }
     }
 
-    if (place.kind === 'company' || place.kind === 'dealer' || place.kind === 'fuel') {
-      if (place.companyId) {
-        const key = `${place.companyId.trim().toLowerCase()}|${cityKey}`
+    if (place.kind !== 'company' && place.kind !== 'dealer' && place.kind !== 'fuel') {
+      continue
+    }
+
+    if (place.kind === 'dealer') {
+      dealers.push(place)
+    }
+
+    if (place.companyId) {
+      const idKey = place.companyId.trim().toLowerCase()
+      pushIndexedDepot(depotsByCompanyId, idKey, place)
+      if (cityKey) {
+        const key = `${idKey}|${cityKey}`
         if (!byCompanyIdAndCity.has(key) || place.kind === 'company') {
           byCompanyIdAndCity.set(key, place)
         }
       }
-      for (const candidateName of [place.name, place.localized]) {
-        if (!candidateName) continue
-        const key = `${fold(candidateName)}|${cityKey}`
+    }
+
+    for (const candidateName of [place.name, place.localized]) {
+      if (!candidateName) continue
+      const folded = fold(candidateName)
+      if (!folded) continue
+      pushIndexedDepot(depotsByCompanyName, folded, place)
+      if (cityKey) {
+        const key = `${folded}|${cityKey}`
         if (!byCompanyNameAndCity.has(key) || place.kind === 'company') {
           byCompanyNameAndCity.set(key, place)
         }
@@ -197,10 +258,54 @@ export function indexMarketPlaces(places: readonly Destination[] | null | undefi
     }
   }
 
-  return { byCompanyIdAndCity, byCompanyNameAndCity, byCityId }
+  return { byCompanyIdAndCity, byCompanyNameAndCity, byCityId, depotsByCompanyId, depotsByCompanyName, dealers }
 }
 
-/** Resolves the best GPS destination for an offer's pickup company (depot preferred, city center fallback). */
+function matchesDealerPlace(place: Destination, brandSlug: string, offerCompanyName: string): boolean {
+  const canonical = DEALER_BRAND_BY_ID[brandSlug]
+  const needles = [canonical, brandSlug.length >= 3 ? brandSlug : '', fold(offerCompanyName)].filter(Boolean)
+  for (const label of [place.name, place.localized]) {
+    if (!label) continue
+    const folded = fold(label)
+    if (!folded) continue
+    for (const needle of needles) {
+      if (folded === needle || folded.startsWith(`${needle} `) || folded.startsWith(`${needle}-`)) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function pickBestSpatialCandidate(
+  candidates: readonly Destination[],
+  cityCenter: [number, number],
+  maxRadiusM: number,
+): Destination | null {
+  let best: Destination | null = null
+  let bestUntagged = 2
+  let bestKindRank = 2
+  let bestDist = Infinity
+
+  for (const candidate of candidates) {
+    const dist = metresBetween(cityCenter, candidate.at)
+    if (dist > maxRadiusM) continue
+    const untaggedRank = candidate.cityId?.trim() ? 1 : 0
+    const kindRank = candidate.kind === 'company' ? 0 : 1
+    if (
+      untaggedRank < bestUntagged ||
+      (untaggedRank === bestUntagged && (kindRank < bestKindRank || (kindRank === bestKindRank && dist < bestDist)))
+    ) {
+      best = candidate
+      bestUntagged = untaggedRank
+      bestKindRank = kindRank
+      bestDist = dist
+    }
+  }
+  return best
+}
+
+/** Resolves the best GPS destination for an offer's pickup company (depot preferred, spatial radius fallback, then city center). */
 export function matchPickupPlace(index: MarketPlaceIndex, offer: JobMarketOffer): MatchedPickup | null {
   const cityKey = offer.sourceCityId.trim().toLowerCase()
   const companyKey = offer.sourceCompanyId.trim().toLowerCase()
@@ -208,14 +313,40 @@ export function matchPickupPlace(index: MarketPlaceIndex, offer: JobMarketOffer)
   const exact = index.byCompanyIdAndCity.get(`${companyKey}|${cityKey}`)
   if (exact) return { place: exact, matchedDepot: true }
 
-  const byName = index.byCompanyNameAndCity.get(`${fold(offer.sourceCompanyName)}|${cityKey}`)
+  const foldedOfferCompany = fold(offer.sourceCompanyName)
+  const foldedCompanyKey = fold(companyKey)
+  const byName = index.byCompanyNameAndCity.get(`${foldedOfferCompany}|${cityKey}`)
   if (byName) return { place: byName, matchedDepot: true }
 
-  const byIdAsName = index.byCompanyNameAndCity.get(`${fold(companyKey)}|${cityKey}`)
+  const byIdAsName = index.byCompanyNameAndCity.get(`${foldedCompanyKey}|${cityKey}`)
   if (byIdAsName) return { place: byIdAsName, matchedDepot: true }
 
-  const cityFallback = index.byCityId.get(cityKey)
-  if (cityFallback) return { place: cityFallback, matchedDepot: false }
+  const cityPlace = index.byCityId.get(cityKey)
+  if (cityPlace) {
+    const idCandidates = index.depotsByCompanyId.get(companyKey)
+    if (idCandidates) {
+      const hit = pickBestSpatialCandidate(idCandidates, cityPlace.at, DEPOT_CITY_SEARCH_RADIUS_M)
+      if (hit) return { place: hit, matchedDepot: true }
+    }
+
+    const nameCandidates = [
+      ...(index.depotsByCompanyName.get(foldedOfferCompany) ?? []),
+      ...(foldedCompanyKey !== foldedOfferCompany ? (index.depotsByCompanyName.get(foldedCompanyKey) ?? []) : []),
+    ]
+    if (nameCandidates.length > 0) {
+      const hit = pickBestSpatialCandidate(nameCandidates, cityPlace.at, DEPOT_CITY_SEARCH_RADIUS_M)
+      if (hit) return { place: hit, matchedDepot: true }
+    }
+
+    if (companyKey.endsWith('_dlr') && index.dealers.length > 0) {
+      const brandSlug = companyKey.slice(0, -4)
+      const dealerCandidates = index.dealers.filter((d) => matchesDealerPlace(d, brandSlug, offer.sourceCompanyName))
+      const hit = pickBestSpatialCandidate(dealerCandidates, cityPlace.at, DEPOT_CITY_SEARCH_RADIUS_M)
+      if (hit) return { place: hit, matchedDepot: true }
+    }
+
+    return { place: cityPlace, matchedDepot: false }
+  }
 
   return null
 }
@@ -262,33 +393,48 @@ export function computeMarketView(opts: ComputeMarketOptions): ComputedMarketVie
   const truckLngLat = !isQuick && truckPos ? toLngLat(truckPos[0], truckPos[1]) : null
   const ownedSet = !isQuick ? new Set(ownedGarages.map((c) => c.toLowerCase())) : null
   const hqLower = !isQuick ? (headquarters?.toLowerCase() ?? null) : null
+  const validFuelRangeKm = !isQuick && fuelRangeKm !== null && fuelRangeKm > 0 ? fuelRangeKm : null
+  const hasFuelRange = validFuelRangeKm !== null
   const queryTokens = fold(filter.query.trim())
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean)
 
-  let totalInMode = 0
-  const filtered: EnrichedJobOffer[] = []
+  // Pre-pass: prune expired / mode-incompatible offers and index city outbound liquidity across the active map.
+  const activeOffers: Array<{ offer: JobMarketOffer; payout: PayoutBreakdown }> = []
+  const outboundByCity = new Map<string, number>()
+  let totalUnlockedInMode = 0
 
   for (const offer of snapshot.offers) {
-    // 1. Prune expired offers against live simulator clock.
     if (nowTime > 0 && offer.expirationTime > 0 && offer.expirationTime <= nowTime) {
       continue
     }
-
-    // 2. Select active market mode payout.
+    if (isQuick && !offer.sourceDiscovered) {
+      continue
+    }
     const payout = isQuick ? (offer.quick ?? null) : offer.freight
     if (!payout) continue
-    totalInMode += 1
+    activeOffers.push({ offer, payout })
 
-    // 3. Attribute filters (cheap checks before distance & localization).
-    if (filter.discoveredOnly && !offer.sourceDiscovered) continue
+    if (offer.skillUnlocked) {
+      totalUnlockedInMode += 1
+      const srcCityLower = offer.sourceCityId.trim().toLowerCase()
+      outboundByCity.set(srcCityLower, (outboundByCity.get(srcCityLower) ?? 0) + 1)
+    }
+  }
+
+  const totalInMode = activeOffers.length
+  const filtered: EnrichedJobOffer[] = []
+
+  for (const { offer, payout } of activeOffers) {
+    // Attribute filters (cheap checks before distance & localization).
+    if (!isQuick && filter.discoveredOnly && !offer.sourceDiscovered) continue
     if (filter.urgentOnly && offer.urgency < 1) continue
     if (filter.valuableOnly && !offer.valuable) continue
     if (filter.fragileOnly && !offer.fragile) continue
     if (filter.adrOnly && offer.adrClass === 0) continue
     if (filter.heavyOnly && !offer.heavy && !offer.overweight) continue
 
-    // 4. Real-time pickup distance (Freight Market only — Quick Jobs teleport straight into employer's truck).
+    // Real-time pickup distance (Freight Market only — Quick Jobs teleport straight into employer's truck).
     const matched = isQuick ? null : matchPickupPlace(placeIndex, offer)
     const pickupDistanceKm =
       !isQuick && matched && truckLngLat ? (metresBetween(truckLngLat, matched.place.at) * mapScale) / 1000 : null
@@ -297,7 +443,7 @@ export function computeMarketView(opts: ComputeMarketOptions): ComputedMarketVie
       if (pickupDistanceKm === null || pickupDistanceKm > filter.radiusKm) continue
     }
 
-    // 5. Localized display strings & keyword search.
+    // Localized display strings & keyword search.
     const sourceCity = resolveMarketCity(offer.sourceCityName, offer.sourceCityNative, labels, isZh)
     const destCity = resolveMarketCity(offer.destCityName, offer.destCityNative, labels, isZh)
     const sourceCompany = resolveLocalizedCompany(offer.sourceCompanyName, isZh)
@@ -310,23 +456,37 @@ export function computeMarketView(opts: ComputeMarketOptions): ComputedMarketVie
       continue
     }
 
-    // Quick Jobs: employer covers truck, fuel, ferry fees, and there is zero deadhead to pickup.
+    // Hardcore deadhead & ferry economics: include 1.25x road circuity and ferry time opportunity cost.
+    const estPickupRoadKm = !isQuick && pickupDistanceKm !== null ? pickupDistanceKm * ROAD_CIRCUITY_FACTOR : null
+    const deadheadRoadKm = isQuick ? 0 : (estPickupRoadKm ?? 0)
     const netReward = isQuick ? payout.totalReward : Math.max(0, payout.totalReward - offer.ferryPrice)
-    const totalTripKm = isQuick
-      ? Math.max(1, offer.distanceKm)
-      : Math.max(1, offer.distanceKm + (pickupDistanceKm ?? 0))
+    const totalTripKm = isQuick ? Math.max(1, offer.distanceKm) : Math.max(1, offer.distanceKm + deadheadRoadKm)
     const effectiveRatePerKm = isQuick ? payout.unitPricePerKm : netReward / totalTripKm
+    const ferryEquivKm = isQuick ? 0 : (offer.ferryTime / 60) * 55
+    const scoreRatePerKm = isQuick ? payout.unitPricePerKm : netReward / Math.max(1, totalTripKm + ferryEquivKm)
     const remainingMinutes =
       nowTime > 0 && offer.expirationTime > 0 ? Math.max(0, offer.expirationTime - nowTime) : null
 
-    const destCityLower = offer.destCityId.toLowerCase()
+    let pickupEtaMinutes: number | null = null
+    let pickupNeedsRest = false
+    let pickupUnreachable = false
+    if (!isQuick && estPickupRoadKm !== null) {
+      const driveMins = Math.ceil((estPickupRoadKm / 65) * 60) + 15
+      pickupNeedsRest = nextRestStopMinutes !== null && nextRestStopMinutes > 0 && driveMins > nextRestStopMinutes
+      pickupEtaMinutes = driveMins + (pickupNeedsRest ? HOS_REST_STOP_MINUTES : 0)
+      pickupUnreachable = remainingMinutes !== null && remainingMinutes < pickupEtaMinutes
+    }
+
+    const destCityLower = offer.destCityId.trim().toLowerCase()
     const destIsHq = !isQuick && hqLower !== null && destCityLower === hqLower
     const destHasGarage = !isQuick && (destIsHq || (ownedSet?.has(destCityLower) ?? false))
+    const destOutboundCount = outboundByCity.get(destCityLower) ?? 0
 
     const estDriveMinutes = Math.round((totalTripKm / 68) * 60) + offer.ferryTime
     const fitsCurrentHos =
       nextRestStopMinutes !== null && nextRestStopMinutes > 0 && estDriveMinutes <= nextRestStopMinutes
-    const fitsCurrentFuel = !isQuick && fuelRangeKm !== null && fuelRangeKm > 0 && totalTripKm <= fuelRangeKm * 0.9
+    const fitsPickupFuel = validFuelRangeKm !== null && deadheadRoadKm <= validFuelRangeKm * 0.85
+    const fitsCurrentFuel = validFuelRangeKm !== null && totalTripKm <= validFuelRangeKm * 0.9
 
     filtered.push({
       raw: offer,
@@ -340,12 +500,19 @@ export function computeMarketView(opts: ComputeMarketOptions): ComputedMarketVie
       pickupPlace: matched?.place ?? null,
       matchedDepot: matched?.matchedDepot ?? false,
       pickupDistanceKm,
+      estPickupRoadKm,
       netReward,
       effectiveRatePerKm,
+      scoreRatePerKm,
       remainingMinutes,
+      pickupEtaMinutes,
+      pickupNeedsRest,
+      pickupUnreachable,
       destIsHq,
       destHasGarage,
+      destOutboundCount,
       fitsCurrentHos,
+      fitsPickupFuel,
       fitsCurrentFuel,
       score: { netRate: 0, proximity: 0, volume: 0, feasibility: 0, total: 0 },
       reasons: [],
@@ -354,10 +521,10 @@ export function computeMarketView(opts: ComputeMarketOptions): ComputedMarketVie
     })
   }
 
-  // 6. Score every candidate in the active pool and elect Hero Spotlights + Honor Badges.
-  const spotlights = scoreAndElectSpotlights(filtered, filter.mode)
+  // Score every candidate in the active pool and elect Hero Spotlights + Honor Badges.
+  const spotlights = scoreAndElectSpotlights(filtered, filter.mode, totalUnlockedInMode, hasFuelRange)
 
-  // 7. Apply requested sort order with stable deterministic tie-breakers.
+  // Apply requested sort order with stable deterministic tie-breakers.
   sortEnrichedOffers(filtered, filter.sortBy, filter.sortDir, filter.mode)
 
   return { totalInMode, items: filtered, spotlights }
@@ -382,37 +549,86 @@ function resolveMarketCity(
 
 function quantile(sortedAsc: readonly number[], q: number): number {
   if (sortedAsc.length === 0) return 0
-  const idx = Math.max(0, Math.min(sortedAsc.length - 1, Math.floor(q * (sortedAsc.length - 1))))
-  return sortedAsc[idx]
+  if (sortedAsc.length === 1) return sortedAsc[0]
+  const pos = Math.max(0, Math.min(sortedAsc.length - 1, q * (sortedAsc.length - 1)))
+  const lo = Math.floor(pos)
+  const hi = Math.min(sortedAsc.length - 1, lo + 1)
+  const frac = pos - lo
+  return sortedAsc[lo] * (1 - frac) + sortedAsc[hi] * frac
 }
 
-function scoreAndElectSpotlights(items: EnrichedJobOffer[], mode: MarketMode): MarketSpotlights {
+/** Selects a clean local rate benchmark pool so distant low-deadhead-efficiency tails don't inflate nearby offers. */
+function computeFreightRateAnchorPool(refPool: readonly EnrichedJobOffer[]): readonly EnrichedJobOffer[] {
+  const withRoadDist = refPool.filter((item) => item.estPickupRoadKm !== null)
+  if (withRoadDist.length === 0) return refPool
+
+  const local = withRoadDist.filter((item) => (item.estPickupRoadKm ?? Infinity) <= 260)
+  if (local.length >= 8) return local
+
+  const targetCount = Math.min(withRoadDist.length, Math.max(8, Math.ceil(refPool.length * 0.2)))
+  return [...withRoadDist]
+    .sort((a, b) => (a.estPickupRoadKm ?? Infinity) - (b.estPickupRoadKm ?? Infinity))
+    .slice(0, targetCount)
+}
+
+function computeFreightFeasibility(item: EnrichedJobOffer, totalUnlockedInMode: number, hasFuelRange: boolean): number {
+  let feas = 5
+  if (item.fitsCurrentHos) feas += 3
+  if (item.fitsCurrentFuel) feas += 1
+  if (hasFuelRange && !item.fitsPickupFuel) feas -= 2
+  if (item.destIsHq) feas += 2
+  else if (item.destHasGarage) feas += 1
+
+  if (item.destOutboundCount >= 8) feas += 2
+  else if (item.destOutboundCount >= 4) feas += 1
+  else if (item.destOutboundCount <= 1 && totalUnlockedInMode >= MIN_ACTIVE_MARKET_FOR_DEADEND) feas -= 2
+
+  if (item.raw.destDiscovered === false) feas += 2
+  if (item.raw.urgency >= 1 && item.raw.skillUnlocked) feas += 2
+  if (item.raw.ferryPrice === 0) feas += 1
+  if (!item.raw.sourceDiscovered && !item.matchedDepot) feas -= 1
+
+  if (item.remainingMinutes !== null && item.pickupEtaMinutes !== null && !item.pickupUnreachable) {
+    if (item.remainingMinutes < item.pickupEtaMinutes + 45) {
+      feas -= 4
+    }
+  }
+  return Math.max(0, Math.min(15, Math.round(feas)))
+}
+
+function scoreAndElectSpotlights(
+  items: EnrichedJobOffer[],
+  mode: MarketMode,
+  totalUnlockedInMode: number,
+  hasFuelRange: boolean,
+): MarketSpotlights {
   if (items.length === 0) {
     return { bestOverall: null, nearbyBest: null, rateKing: null, topPayout: null }
   }
 
   const isQuick = mode === 'quick'
   const eligible = items.filter((item) => item.raw.skillUnlocked)
-  const refPool = eligible.length > 0 ? eligible : items
+  const actionable = items.filter((item) => item.raw.skillUnlocked && (isQuick || !item.pickupUnreachable))
+  const refPool = actionable.length > 0 ? actionable : eligible.length > 0 ? eligible : items
 
-  // For Quick Jobs, exclude <80 km fixed-fee micro-hauls from the rate upper anchor so 1 km jobs don't skew scores.
+  // For Quick Jobs exclude <80 km micro-hauls; for Freight anchor locally so map-wide tails don't skew scores.
   const rateRefPool = isQuick
     ? (() => {
         const nonMicro = refPool.filter((i) => i.raw.distanceKm >= 80)
         return nonMicro.length > 0 ? nonMicro : refPool
       })()
-    : refPool
+    : computeFreightRateAnchorPool(refPool)
 
-  const rates = rateRefPool.map((i) => i.effectiveRatePerKm).sort((a, b) => a - b)
+  const rates = rateRefPool.map((i) => i.scoreRatePerKm).sort((a, b) => a - b)
   const logPays = refPool.map((i) => Math.log1p(Math.max(0, i.netReward))).sort((a, b) => a - b)
 
   const rateLow = quantile(rates, 0.1)
-  const rateHigh = Math.max(rateLow + 1, quantile(rates, 0.96))
+  const rateHigh = Math.max(rateLow + Math.max(0.05, Math.abs(rateLow) * 0.05), quantile(rates, 0.96))
   const payLow = quantile(logPays, 0.1)
   const payHigh = Math.max(payLow + 0.2, quantile(logPays, 0.96))
 
   for (const item of items) {
-    const rateNorm = clamp01((item.effectiveRatePerKm - rateLow) / (rateHigh - rateLow))
+    const rateNorm = clamp01((item.scoreRatePerKm - rateLow) / (rateHigh - rateLow))
     const payNorm = clamp01((Math.log1p(Math.max(0, item.netReward)) - payLow) / (payHigh - payLow))
     const microDampener = item.raw.distanceKm < 120 ? (item.raw.distanceKm / 120) ** 0.7 : 1
 
@@ -443,49 +659,36 @@ function scoreAndElectSpotlights(items: EnrichedJobOffer[], mode: MarketMode): M
       }
       feasibility = Math.max(0, Math.min(15, Math.round(feas)))
     } else {
-      // Freight Market: 45 net deadhead rate + 25 pickup proximity + 15 volume + 15 HOS/garage/expiry.
+      // Freight Market: 45 net deadhead+ferry rate + 25 hardcore proximity + 15 volume + 15 feasibility.
       netRate = Math.round(rateNorm * 45)
 
-      proximity = 15
-      if (item.pickupDistanceKm !== null) {
-        const pickup = item.pickupDistanceKm
-        const nearFactor = Math.exp(-pickup / 190)
+      proximity = 10
+      if (item.estPickupRoadKm !== null) {
+        const pickup = item.estPickupRoadKm
+        const nearFactor = Math.exp(-pickup / 90)
         const deadheadRatio = pickup / Math.max(1, item.raw.distanceKm + pickup)
-        const effFactor = Math.max(0, 1 - deadheadRatio * 1.6)
-        proximity = Math.round(25 * (0.62 * nearFactor + 0.38 * effFactor))
+        const effFactor = Math.max(0, 1 - deadheadRatio * 2.8)
+        proximity = Math.round(25 * (0.6 * nearFactor + 0.4 * effFactor))
       }
 
       volume = Math.round(15 * payNorm * microDampener)
-
-      let feas = 6
-      if (item.fitsCurrentHos) feas += 3
-      if (item.destIsHq) feas += 3
-      else if (item.destHasGarage) feas += 2
-      if (item.raw.urgency >= 1 && item.raw.skillUnlocked) feas += 2
-      if (item.raw.ferryPrice === 0) feas += 1
-
-      if (item.remainingMinutes !== null && item.pickupDistanceKm !== null) {
-        const pickupEtaMins = Math.ceil((item.pickupDistanceKm / 65) * 60) + 15
-        if (item.remainingMinutes < pickupEtaMins) {
-          feas -= 12
-        } else if (item.remainingMinutes < pickupEtaMins + 45) {
-          feas -= 4
-        }
-      }
-      feasibility = Math.max(0, Math.min(15, Math.round(feas)))
+      feasibility = computeFreightFeasibility(item, totalUnlockedInMode, hasFuelRange)
     }
 
     let total = Math.max(1, Math.min(100, netRate + proximity + volume + feasibility))
     if (!item.raw.skillUnlocked) {
       total = Math.min(total, 35)
     }
+    if (!isQuick && item.pickupUnreachable) {
+      total = Math.min(total, 25)
+    }
 
     item.score = { netRate, proximity, volume, feasibility, total }
     item.reasons = buildReasons(item, mode)
   }
 
-  // Elect 3 complementary unlocked Spotlight picks (deduplicated where possible).
-  const unlocked = items.filter((item) => item.raw.skillUnlocked)
+  // Elect 3 complementary unlocked & reachable Spotlight picks (deduplicated where possible).
+  const unlocked = items.filter((item) => item.raw.skillUnlocked && (isQuick || !item.pickupUnreachable))
   if (unlocked.length === 0) {
     return { bestOverall: null, nearbyBest: null, rateKing: null, topPayout: null }
   }
@@ -493,7 +696,7 @@ function scoreAndElectSpotlights(items: EnrichedJobOffer[], mode: MarketMode): M
   const byScore = [...unlocked].sort(
     (a, b) =>
       b.score.total - a.score.total ||
-      b.effectiveRatePerKm - a.effectiveRatePerKm ||
+      b.scoreRatePerKm - a.scoreRatePerKm ||
       b.netReward - a.netReward ||
       a.raw.id.localeCompare(b.raw.id),
   )
@@ -514,12 +717,12 @@ function scoreAndElectSpotlights(items: EnrichedJobOffer[], mode: MarketMode): M
       (a, b) =>
         b.score.total - a.score.total ||
         (a.pickupDistanceKm ?? Infinity) - (b.pickupDistanceKm ?? Infinity) ||
-        b.effectiveRatePerKm - a.effectiveRatePerKm,
+        b.scoreRatePerKm - a.scoreRatePerKm,
     )
     nearbyBest = nearbySorted.find((c) => c.raw.id !== bestOverall?.raw.id) ?? nearbySorted[0] ?? null
   }
 
-  // Rate King: highest unit/net rate (in Quick Jobs prefer >= 100 km hauls to avoid 1 km fixed-fee outliers).
+  // Rate King: highest scoring rate (in Quick Jobs prefer >= 100 km hauls to avoid 1 km fixed-fee outliers).
   const rateKingPool = isQuick
     ? (() => {
         const realHauls = unlocked.filter((i) => i.raw.distanceKm >= 100)
@@ -527,7 +730,8 @@ function scoreAndElectSpotlights(items: EnrichedJobOffer[], mode: MarketMode): M
       })()
     : unlocked
   const rateKingSorted = [...rateKingPool].sort(
-    (a, b) => b.effectiveRatePerKm - a.effectiveRatePerKm || b.netReward - a.netReward,
+    (a, b) =>
+      b.scoreRatePerKm - a.scoreRatePerKm || b.effectiveRatePerKm - a.effectiveRatePerKm || b.netReward - a.netReward,
   )
   const rateKing = isQuick
     ? (rateKingSorted.find((c) => c.raw.id !== bestOverall?.raw.id) ?? rateKingSorted[0] ?? null)
@@ -537,9 +741,7 @@ function scoreAndElectSpotlights(items: EnrichedJobOffer[], mode: MarketMode): M
   const minNetRateForTopPay = isQuick ? 22 : 18
   const highPayPool = unlocked.filter((i) => i.score.netRate >= minNetRateForTopPay)
   const payPool = highPayPool.length > 0 ? highPayPool : unlocked
-  const paySorted = [...payPool].sort(
-    (a, b) => b.netReward - a.netReward || b.effectiveRatePerKm - a.effectiveRatePerKm,
-  )
+  const paySorted = [...payPool].sort((a, b) => b.netReward - a.netReward || b.scoreRatePerKm - a.scoreRatePerKm)
   const secondSlotId = isQuick ? rateKing?.raw.id : nearbyBest?.raw.id
   const topPayout =
     paySorted.find((c) => c.raw.id !== bestOverall?.raw.id && c.raw.id !== secondSlotId) ??
@@ -592,6 +794,9 @@ function buildReasons(item: EnrichedJobOffer, mode: MarketMode): RecommendReason
     return out.slice(0, 3)
   }
 
+  if (item.pickupUnreachable) {
+    return [{ kind: 'pickupExpiring' }]
+  }
   if (item.pickupDistanceKm !== null && item.pickupDistanceKm <= 90) {
     out.push({ kind: 'nearPickup', distanceKm: item.pickupDistanceKm })
   }
@@ -605,6 +810,12 @@ function buildReasons(item: EnrichedJobOffer, mode: MarketMode): RecommendReason
   }
   if (item.fitsCurrentHos) {
     out.push({ kind: 'hosDirect' })
+  }
+  if (item.raw.destDiscovered === false) {
+    out.push({ kind: 'newDestination' })
+  }
+  if (item.destOutboundCount >= 8) {
+    out.push({ kind: 'activeHub', count: item.destOutboundCount })
   }
   if (item.raw.urgency >= 1) {
     out.push({ kind: 'urgentBonus' })
@@ -788,6 +999,15 @@ export function createPreviewJobMarket(isZh: boolean): {
       at: toLngLat(21000, -4000),
       node: '1007',
     },
+    {
+      kind: 'company',
+      companyId: 'posped',
+      name: 'Posped',
+      city: isZh ? '埃森' : 'Essen',
+      cityId: 'essen',
+      at: toLngLat(1400, -900),
+      node: '1008',
+    },
   ]
 
   const makeOffer = (partial: Omit<JobMarketOffer, 'quick'> & { quickRatio?: number | null }): JobMarketOffer => {
@@ -840,6 +1060,7 @@ export function createPreviewJobMarket(isZh: boolean): {
       companyTruck: 'scania_s_2016_4x2',
       trailerDefinition: 'trailer_def.scs.box.single_3.reefer',
       sourceDiscovered: true,
+      destDiscovered: true,
       skillUnlocked: true,
       estimated: false,
       freight: {
@@ -884,6 +1105,7 @@ export function createPreviewJobMarket(isZh: boolean): {
       companyTruck: 'daf_2021_xg_4x2',
       trailerDefinition: 'trailer_def.scs.box.single_3.dryvan',
       sourceDiscovered: true,
+      destDiscovered: true,
       skillUnlocked: true,
       estimated: false,
       freight: {
@@ -894,6 +1116,51 @@ export function createPreviewJobMarket(isZh: boolean): {
         urgencyBonus: 1960,
         totalReward: 19220,
         unitPricePerKm: 77.5,
+      },
+    }),
+    // Near undiscovered origin (~32 km): eligible in Freight Market for driving to depot, hidden in Quick Jobs
+    makeOffer({
+      id: 'preview-undiscovered-near',
+      sourceCompanyId: 'posped',
+      sourceCompanyName: 'Posped',
+      sourceCityId: 'essen',
+      sourceCityName: isZh ? '埃森' : 'Essen',
+      sourceCityNative: 'Essen',
+      destCompanyId: 'transinet',
+      destCompanyName: 'Transinet',
+      destCityId: 'frankfurt',
+      destCityName: isZh ? '法兰克福' : 'Frankfurt',
+      destCityNative: 'Frankfurt',
+      cargoId: 'solar_panels',
+      cargoName: isZh ? '光伏电池板' : 'Solar Panels',
+      cargoMassKg: 12400,
+      unitsCount: 22,
+      distanceKm: 265,
+      urgency: 1,
+      expirationTime: 18360,
+      ferryTime: 0,
+      ferryPrice: 0,
+      adrClass: 0,
+      fragile: true,
+      valuable: false,
+      heavy: false,
+      overweight: false,
+      isArticulated: false,
+      hasCompanyTruck: true,
+      companyTruck: 'man_tgx_2020_4x2',
+      trailerDefinition: 'trailer_def.scs.curtain.single_3',
+      sourceDiscovered: false,
+      destDiscovered: false,
+      skillUnlocked: true,
+      estimated: false,
+      freight: {
+        fixedRevenue: 600,
+        baseRevenue: 9400,
+        levelBonus: 2820,
+        skillBonus: 2820,
+        urgencyBonus: 1880,
+        totalReward: 17520,
+        unitPricePerKm: 66.1,
       },
     }),
     // #3 Top Payout: Huge long haul from Cologne (~88 km away) to Madrid
@@ -928,6 +1195,7 @@ export function createPreviewJobMarket(isZh: boolean): {
       companyTruck: 'volvo_fh16_2024_6x4',
       trailerDefinition: 'trailer_def.scs.lowloader.single_4',
       sourceDiscovered: true,
+      destDiscovered: false,
       skillUnlocked: true,
       estimated: false,
       freight: {
@@ -972,6 +1240,7 @@ export function createPreviewJobMarket(isZh: boolean): {
       companyTruck: null,
       trailerDefinition: 'trailer_def.scs.box.single_3.dryvan',
       sourceDiscovered: true,
+      destDiscovered: false,
       skillUnlocked: true,
       estimated: false,
       freight: {
@@ -1016,6 +1285,7 @@ export function createPreviewJobMarket(isZh: boolean): {
       companyTruck: 'mercedes_actros_2014_4x2',
       trailerDefinition: 'trailer_def.scs.box.single_3.reefer',
       sourceDiscovered: true,
+      destDiscovered: true,
       skillUnlocked: true,
       estimated: false,
       freight: {
@@ -1060,6 +1330,7 @@ export function createPreviewJobMarket(isZh: boolean): {
       companyTruck: null,
       trailerDefinition: 'trailer_def.scs.chem.double',
       sourceDiscovered: true,
+      destDiscovered: false,
       skillUnlocked: false,
       estimated: false,
       freight: {

@@ -8,12 +8,14 @@ import {
   clearSavedPlayback,
   clearToast,
   consumeUnplayed,
+  createStation,
   cycleRepeat,
   jumpTo,
   LAST_PLAYED_KEY,
   playFrom,
   playOrPause,
   readSavedPlayback,
+  receiveAnswer,
   receivePlayback,
   releaseResource,
   savePlayback,
@@ -348,5 +350,175 @@ describe('Apple Music persistence & Repeat Up Next', () => {
     expect(en_us.appleMusic.length(1, 3600)).toBe('1 song, 1 hour')
     expect(en_us.appleMusic.length(20, 7320)).toBe('20 songs, 2 hours 2 minutes')
     expect(en_us.appleMusic.length(1, 60)).toBe('1 song, 1 minute')
+  })
+})
+
+describe('Apple Music Create Station (songs & artists)', () => {
+  const stationWords = {
+    locale: 'en-US',
+    starting: en_us.appleMusic.creatingStation,
+    started: en_us.appleMusic.stationStarted,
+    stationOf: en_us.appleMusic.stationOf,
+    failed: en_us.appleMusic.cantCreateStation,
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', makeMemoryStorage())
+    clearSavedPlayback()
+    useAppleMusic.setState({
+      ...useAppleMusic.getInitialState(),
+      playback: null,
+      signedIn: false,
+    })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('prompts to sign in when creating a station while signed out', async () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('window', { chrome: { webview: { postMessage } } })
+
+    const ok = await createStation({ id: 'songs:110', kind: 'song', name: 'Blue Hour', by: 'Mira Vale' }, stationWords)
+    expect(ok).toBe(false)
+    expect(useAppleMusic.getState().prompt).toBe('station')
+    expect(postMessage).not.toHaveBeenCalled()
+  })
+
+  it('creates and plays song and artist stations in preview mode, resetting shuffle and repeat', async () => {
+    vi.useFakeTimers()
+    try {
+      useAppleMusic.setState({ signedIn: true })
+      // Start with shuffle + repeat one active on a playlist.
+      playFrom(PLAYLIST, [makeTrack(1), makeTrack(2)], 0, true)
+      cycleRepeat()
+      cycleRepeat()
+      expect(useAppleMusic.getState().playback?.repeat).toBe('one')
+
+      // Song station in preview.
+      const songPending = createStation(
+        { id: 'songs:110', kind: 'song', name: 'Blue Hour', by: 'Mira Vale' },
+        stationWords,
+      )
+      expect(useAppleMusic.getState().creatingStation).toBe('songs:110')
+      await vi.advanceTimersByTimeAsync(400)
+      expect(await songPending).toBe(true)
+
+      const songPb = useAppleMusic.getState().playback!
+      expect(useAppleMusic.getState().creatingStation).toBeNull()
+      expect(songPb.context?.kind).toBe('station')
+      expect(songPb.context?.name).toBe('Blue Hour Station')
+      expect(songPb.tracks[0].id).toBe('songs:110')
+      expect(songPb.shuffle).toBe(false)
+      expect(songPb.repeat).toBe('off')
+
+      // Artist station in preview.
+      const artistPending = createStation({ id: 'artists:2', kind: 'artist', name: 'Diesel Hearts' }, stationWords)
+      await vi.advanceTimersByTimeAsync(400)
+      expect(await artistPending).toBe(true)
+
+      const artistPb = useAppleMusic.getState().playback!
+      expect(artistPb.context?.kind).toBe('station')
+      expect(artistPb.context?.name).toBe('Diesel Hearts Station')
+      expect(artistPb.tracks[0].artistId).toBe('artists:2')
+      expect(artistPb.shuffle).toBe(false)
+      expect(artistPb.repeat).toBe('off')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('asks the host for a song/artist station, plays it on success, and handles failure cleanly', async () => {
+    const sent: unknown[] = []
+    vi.stubGlobal('window', {
+      chrome: { webview: { postMessage: (msg: unknown) => sent.push(msg) } },
+    })
+    useAppleMusic.setState({ signedIn: true })
+
+    // Success path (artist station).
+    const pending = createStation({ id: 'artists:900', kind: 'artist', name: 'Tarkan', color: '#445566' }, stationWords)
+    const askMsg = sent.at(-1) as {
+      type: string
+      command: { action: string; id: number; question: { ask: string; id: string; language?: string } }
+    }
+    expect(askMsg.type).toBe('appleMusic')
+    expect(askMsg.command.action).toBe('ask')
+    expect(askMsg.command.question).toEqual({ ask: 'station', id: 'artists:900', language: 'en-US' })
+
+    receiveAnswer({
+      id: askMsg.command.id,
+      station: {
+        id: 'stations:ra.a-900',
+        kind: 'station',
+        name: 'Tarkan Station',
+        by: '',
+        note: '',
+        image: null,
+        wide: null,
+        color: '#445566',
+        explicit: false,
+        live: false,
+      },
+    })
+    expect(await pending).toBe(true)
+
+    const playMsg = sent.at(-1) as { type: string; command: Record<string, unknown> }
+    expect(playMsg).toEqual({
+      type: 'appleMusic',
+      command: { action: 'play', id: 'stations:ra.a-900', shuffle: false, repeat: 'off' },
+    })
+    expect(useAppleMusic.getState().playback?.context).toEqual({
+      id: 'stations:ra.a-900',
+      name: 'Tarkan Station',
+      kind: 'station',
+    })
+    expect(useAppleMusic.getState().toast?.text).toBe('Playing Tarkan Station')
+
+    // Failure path: existing playback stays untouched and failure toast shows immediately.
+    const failedPending = createStation(
+      { id: 'library-songs:i.uploaded', kind: 'song', name: 'Local Demo' },
+      stationWords,
+    )
+    const failAsk = sent.at(-1) as { command: { id: number } }
+    receiveAnswer({ id: failAsk.command.id, failed: true })
+    expect(await failedPending).toBe(false)
+    expect(useAppleMusic.getState().creatingStation).toBeNull()
+    expect(useAppleMusic.getState().playback?.context?.id).toBe('stations:ra.a-900')
+    expect(useAppleMusic.getState().toast?.text).toBe(en_us.appleMusic.cantCreateStation)
+  })
+
+  it('ignores a stale station answer if the user started playing something else in the meantime', async () => {
+    const sent: unknown[] = []
+    vi.stubGlobal('window', {
+      chrome: { webview: { postMessage: (msg: unknown) => sent.push(msg) } },
+    })
+    useAppleMusic.setState({ signedIn: true })
+
+    const pending = createStation({ id: 'songs:555', kind: 'song', name: 'Old Seed' }, stationWords)
+    const askMsg = sent.at(-1) as { command: { id: number } }
+
+    // User immediately plays a playlist before the station resolves.
+    playFrom(PLAYLIST, [makeTrack(1), makeTrack(2)], 0, false)
+    const sentBeforeAnswer = sent.length
+
+    receiveAnswer({
+      id: askMsg.command.id,
+      station: {
+        id: 'stations:ra.q-555',
+        kind: 'station',
+        name: 'Old Seed Station',
+        by: '',
+        note: '',
+        image: null,
+        wide: null,
+        color: '#2c2c2e',
+        explicit: false,
+        live: false,
+      },
+    })
+    expect(await pending).toBe(false)
+    expect(sent.length).toBe(sentBeforeAnswer)
+    expect(useAppleMusic.getState().playback?.context?.id).toBe(PLAYLIST.id)
   })
 })

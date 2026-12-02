@@ -478,6 +478,45 @@ function library(shelf: string, sort?: string): AppleMusicLibrary {
   }
 }
 
+function station(id: string): AppleMusicItem {
+  const at = id.indexOf(':')
+  const type = at > 0 ? id.slice(0, at) : ''
+  const key = at > 0 ? id.slice(at + 1) : ''
+  if (type === 'songs' || type === 'library-songs') {
+    const song = ALL_SONGS.find((each) => each.id === id || each.id === `songs:${key}`)
+    if (!song) throw new Error('not in the preview')
+    return {
+      id: `stations:ra.song.${song.id.slice(6)}`,
+      kind: 'station',
+      name: `${song.name} Station`,
+      by: song.artist,
+      note: '',
+      image: null,
+      wide: null,
+      color: song.color,
+      explicit: false,
+      live: false,
+    }
+  }
+  if (type === 'artists' || type === 'library-artists') {
+    const found = ARTISTS.find((each) => `artists:${each.key}` === id || each.key === key)
+    if (!found) throw new Error('not in the preview')
+    return {
+      id: `stations:ra.artist.${found.key}`,
+      kind: 'station',
+      name: `${found.name} Station`,
+      by: '',
+      note: '',
+      image: null,
+      wide: null,
+      color: found.color,
+      explicit: false,
+      live: false,
+    }
+  }
+  throw new Error('unsupported station seed')
+}
+
 function answer(question: Question): Answers[Question['ask']] {
   switch (question.ask) {
     case 'home':
@@ -506,6 +545,8 @@ function answer(question: Question): Answers[Question['ask']] {
       return library(question.shelf, question.sort)
     case 'lyrics':
       return previewLyrics()
+    case 'station':
+      return station(question.id)
   }
 }
 
@@ -527,7 +568,23 @@ export function previewQueue(
   item: AppleMusicItem,
 ): { context: AppleMusicItem | null; tracks: AppleMusicTrack[]; index: number } | null {
   if (item.kind === 'station') {
-    const start = Number(item.id.slice(-1)) * 5
+    if (item.id.startsWith('stations:ra.song.')) {
+      const seedId = `songs:${item.id.slice('stations:ra.song.'.length)}`
+      const seed = ALL_SONGS.find((each) => each.id === seedId)
+      if (seed) {
+        const sameArtist = ALL_SONGS.filter((each) => each.id !== seed.id && each.artistId === seed.artistId)
+        const others = ALL_SONGS.filter((each) => each.artistId !== seed.artistId)
+        return { context: item, tracks: [seed, ...sameArtist, ...others], index: 0 }
+      }
+    }
+    if (item.id.startsWith('stations:ra.artist.')) {
+      const artistId = `artists:${item.id.slice('stations:ra.artist.'.length)}`
+      const own = ALL_SONGS.filter((each) => each.artistId === artistId)
+      const others = ALL_SONGS.filter((each) => each.artistId !== artistId)
+      if (own.length > 0) return { context: item, tracks: [...own, ...others], index: 0 }
+    }
+    const digit = Number(item.id.slice(-1))
+    const start = Number.isFinite(digit) ? (digit * 5) % ALL_SONGS.length : 0
     return { context: item, tracks: [...ALL_SONGS.slice(start), ...ALL_SONGS.slice(0, start)], index: 0 }
   }
   const song = ALL_SONGS.find((each) => each.id === item.id)
