@@ -63,6 +63,8 @@ pub struct RoadLook {
     /// are. Drawn; routes only go along it to reach what's on it, or to leave it (owner 2026-10-22: WestPlay's routes went
     /// through where the game's GPS never goes).
     pub no_vehicles: bool,
+    /// Uses the city time/distance scale (`slow_time: true` in `road_look` definitions, e.g. rest areas / service roads).
+    pub slow_time: bool,
 }
 
 /// Width of one lane on the map, metres.
@@ -95,6 +97,8 @@ pub struct Definitions {
     /// Prefab model token → its model's descriptor's path (`.pmd`; its `.pmg` beside it): the places'
     /// buildings are part of their prefab's model (buildings.rs).
     pub prefab_models: HashMap<u64, String>,
+    /// Prefab model tokens whose definition specifies `slow_time: true` (city time/distance scale).
+    pub slow_time_prefabs: HashSet<u64>,
     /// City token → the city as the game defines it.
     pub cities: HashMap<u64, City>,
     /// Company token (`company.permanent.*`) → its name as the game shows it (a `@@key@@` reference is
@@ -282,11 +286,17 @@ pub fn load_definitions(files: &GameFiles) -> Result<Definitions, FileError> {
     }
     definitions.barriers = barriers.into_iter().filter_map(|name| token_after(name, "tr_sem_prof.")).collect();
     for unit in sii::read_family(files, "/def/world", "prefab")? {
-        if let (Some(token), Some(path)) = (token_after(&unit.name, "prefab."), unit.get("prefab_desc")) {
+        let token = token_after(&unit.name, "prefab.");
+        if let (Some(token), Some(path)) = (token, unit.get("prefab_desc")) {
             definitions.prefab_paths.insert(token, path.to_owned());
         }
-        if let (Some(token), Some(path)) = (token_after(&unit.name, "prefab."), unit.get("model_desc")) {
+        if let (Some(token), Some(path)) = (token, unit.get("model_desc")) {
             definitions.prefab_models.insert(token, path.trim_matches('"').to_owned());
+        }
+        if let Some(token) = token
+            && unit.get("slow_time") == Some("true")
+        {
+            definitions.slow_time_prefabs.insert(token);
         }
     }
     for unit in sii::read_family(files, "/def/world", "terrain_material")? {
@@ -369,6 +379,7 @@ fn road_look(unit: &sii::Unit) -> RoadLook {
     let class = lanes.iter().map(|lane| lane_class(lane)).max();
     let invisible = unit.get("invisible") == Some("true");
     let no_vehicles = !lanes.is_empty() && lanes.iter().all(|lane| lane.starts_with("traffic_lane.no_vehicles"));
+    let slow_time = unit.get("slow_time") == Some("true");
     match class {
         Some(class) => RoadLook {
             class,
@@ -376,6 +387,7 @@ fn road_look(unit: &sii::Unit) -> RoadLook {
             offset: unit.number("road_offset").unwrap_or(0.0),
             invisible,
             no_vehicles,
+            slow_time,
         },
         // Older looks give their size instead of lanes: one lane per 4.5 m on each side.
         None => {
@@ -386,6 +398,7 @@ fn road_look(unit: &sii::Unit) -> RoadLook {
                 offset: unit.number("road_offset").unwrap_or(0.0),
                 invisible,
                 no_vehicles,
+                slow_time,
             }
         }
     }
@@ -1074,6 +1087,9 @@ mod tests {
         ]));
         assert!(minim.no_vehicles);
         assert!(!motorway.no_vehicles && !local.no_vehicles);
+        assert!(!local.slow_time);
+        let slow = road_look(&unit(&[("lanes_left", "traffic_lane.road.local"), ("slow_time", "true")]));
+        assert!(slow.slow_time);
     }
 
     #[test]

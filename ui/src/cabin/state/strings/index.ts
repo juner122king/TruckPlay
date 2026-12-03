@@ -1005,6 +1005,9 @@ export interface Strings {
       reasonValuableCargo: string
       reasonNoFerry: string
       pickupAway: (dist: string) => string
+      pickupStraightShort: (dist: string) => string
+      pickupStraightParen: (dist: string) => string
+      pickupStraightEst: string
       pickupUnknown: string
       haulLength: string
       pickupDistance: string
@@ -1038,6 +1041,8 @@ export interface Strings {
       loadMore: (remaining: number) => string
       navSuccessGo: (place: string) => string
       navSuccessStop: (place: string) => string
+      navFallbackCityGo: (city: string, company: string) => string
+      navFallbackCityStop: (city: string, company: string) => string
       navNoMapPlace: string
       navFailed: string
       refreshQuickSaveSent: (key?: string | null) => string

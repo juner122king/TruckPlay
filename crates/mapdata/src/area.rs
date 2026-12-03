@@ -212,9 +212,16 @@ pub fn export(
     let mut prefab_places_at: Vec<(Place, Point)> = Vec::new();
     // Rest areas made of roads and models, marked only by their rest triggers: each trigger's middle.
     let mut rest_triggers: Vec<Point> = Vec::new();
-    // Where the player can be routed: each place as found (its kind, name, optional company token, where, and
-    // the junction it's part of), routed once every junction's joined ends and every road are known.
-    type PendingRoute = (Place, Option<String>, Option<u64>, Point, Option<u64>);
+    // Where the player can be routed: each place as found (its kind, name, optional company & authoritative city
+    // tokens, where, and the junction it's part of), routed once every junction's joined ends and every road are known.
+    struct PendingRoute {
+        place: Place,
+        name: Option<String>,
+        company_id: Option<u64>,
+        city: Option<u64>,
+        at: Point,
+        junction: Option<u64>,
+    }
     let mut to_route: Vec<PendingRoute> = Vec::new();
     let mut joined_ends: HashMap<u64, Vec<(u64, Point)>> = HashMap::new();
     // The ways through the prefabs of what a service area offers.
@@ -232,6 +239,7 @@ pub fn export(
 
     crate::phases::mark("area: fuel brands, city areas");
     let fuel_brands = fuel_brands(map, definitions, strings, prefabs);
+    let dealer_companies = dealer_companies(map, prefabs);
     // The cities' areas, for the city each garage belongs to.
     let city_areas: Vec<(u64, [f32; 4])> = map
         .items
@@ -372,16 +380,33 @@ pub fn export(
                                 // A dealer is named after its brand, which its prefab's folder says; a filling station
                                 // a fuel company owns, after the company; any other place (and a dealer of no brand)
                                 // by what it is.
-                                let brand = match place {
+                                let (brand, company_id, explicit_city) = match place {
                                     Place::Dealer => {
-                                        definitions.prefab_paths.get(model).and_then(|path| dealer_brand(path, strings))
+                                        let name = definitions
+                                            .prefab_paths
+                                            .get(model)
+                                            .and_then(|path| dealer_brand(path, strings));
+                                        let (company_id, explicit_city) = dealer_companies
+                                            .get(&item.uid)
+                                            .map_or((None, None), |&(company, city)| (Some(company), city));
+                                        (name, company_id, explicit_city)
                                     }
-                                    Place::Fuel => fuel_brands.stations.get(&item.uid).cloned(),
-                                    _ => None,
+                                    Place::Fuel => match fuel_brands.stations.get(&item.uid) {
+                                        Some(station) => (Some(station.name.clone()), Some(station.company), station.city),
+                                        None => (None, None, None),
+                                    },
+                                    _ => (None, None, None),
                                 };
                                 let at = placement.place(at);
                                 // Routed to under its own name only (a brand's); the page says what it is otherwise.
-                                to_route.push((place, brand.clone(), None, at, Some(item.uid)));
+                                to_route.push(PendingRoute {
+                                    place,
+                                    name: brand.clone(),
+                                    company_id,
+                                    city: explicit_city,
+                                    at,
+                                    junction: Some(item.uid),
+                                });
                                 let name = brand.or_else(|| place.generic_name(strings));
                                 prefab_places_at.push((place, at));
                                 let mut feature = place_feature(at, place, name);
@@ -413,19 +438,27 @@ pub fn export(
                             counts.areas += 1;
                         }
                     }
-                    // A company's depot, named; dealers' own depots (DAF's, Scania's, Volvo's: `*_dlr`) are shown as
-                    // their dealers already, and a fuel company's filling stations as filling stations (named after it).
-                    ItemData::Company { company, prefab, node, .. } => {
-                        let is_dealer = token_to_string(*company).is_some_and(|token| token.ends_with("_dlr"));
+                    // A company's depot, named; truck dealerships whose prefab already emits `Place::Dealer` and fuel
+                    // company sites already matched to a visible `Place::Fuel` station carry their `company_id` and
+                    // authoritative `city` on those places instead, while non-dealer `*_dlr` depots (ATS car/farm
+                    // dealerships) and unmatched fuel sites remain normal `Place::Company` depots.
+                    ItemData::Company { company, city, prefab, node, .. } => {
                         let (Some(name), Some(node)) = (definitions.companies.get(company), map.nodes.get(node)) else {
                             continue;
                         };
-                        if is_dealer || fuel_brands.companies.contains(company) {
+                        if dealer_companies.contains_key(prefab) || fuel_brands.matched_companies.contains(&item.uid) {
                             continue;
                         }
                         let at = [node.position[0], node.position[2]];
                         let name = strings.resolve(name).unwrap_or(name).to_owned();
-                        to_route.push((Place::Company, Some(name.clone()), Some(*company), at, Some(*prefab)));
+                        to_route.push(PendingRoute {
+                            place: Place::Company,
+                            name: Some(name.clone()),
+                            company_id: Some(*company),
+                            city: (*city != 0).then_some(*city),
+                            at,
+                            junction: Some(*prefab),
+                        });
                         features.push(place_feature(at, Place::Company, Some(name)));
                         counts.places += 1;
                     }
@@ -555,7 +588,14 @@ pub fn export(
     }
 
     for at in lone_rests(&rest_triggers, &prefab_places_at) {
-        to_route.push((Place::Parking, None, None, at, None));
+        to_route.push(PendingRoute {
+            place: Place::Parking,
+            name: None,
+            company_id: None,
+            city: None,
+            at,
+            junction: None,
+        });
         features.push(place_feature(at, Place::Parking, Place::Parking.generic_name(strings)));
         counts.places += 1;
     }
@@ -566,7 +606,14 @@ pub fn export(
         let at = docks.iter().fold([0.0, 0.0], |sum, dock| [sum[0] + dock[0] / count, sum[1] + dock[1] / count]);
         let place = if train { Place::Train } else { Place::Ferry };
         let name = definitions.ferries.get(&port).map(|name| strings.resolve(name).unwrap_or(name).to_owned());
-        to_route.push((place, name.clone(), None, at, None));
+        to_route.push(PendingRoute {
+            place,
+            name: name.clone(),
+            company_id: None,
+            city: None,
+            at,
+            junction: None,
+        });
         features.push(place_feature(at, place, name.or_else(|| place.generic_name(strings))));
         counts.places += 1;
     }
@@ -604,7 +651,7 @@ pub fn export(
     crate::phases::mark("area: destinations");
     let mut destinations = Vec::new();
     let reached = |node: u64| access.reaches(node);
-    for (place, name, company_id, at, junction) in to_route {
+    for PendingRoute { place, name, company_id, city, at, junction } in to_route {
         let ends = junction.and_then(|uid| joined_ends.get(&uid)).map_or(&[][..], Vec::as_slice);
         let reached_ends: Vec<(u64, Point)> = ends.iter().copied().filter(|&(node, _)| reached(node)).collect();
         let through = junction.and_then(|uid| ways_through.get(&uid)).map_or(&[][..], Vec::as_slice);
@@ -621,7 +668,7 @@ pub fn export(
                 kind: place.name(),
                 name,
                 localized: None,
-                city: city_of(at, &city_areas),
+                city: resolve_destination_city(city, at, &city_areas, &definitions.cities),
                 company_id,
                 at,
                 node,
@@ -1794,32 +1841,80 @@ impl Place {
     }
 }
 
+/// Metadata attached to a filling station owned by a fuel company.
+struct FuelStationBrand {
+    name: String,
+    company: u64,
+    city: Option<u64>,
+}
+
 /// The fuel companies (Ini in Italy, ÉCO in France, Primel and TQG in Scandinavia, Medas in Greece): the
 /// game puts them on filling stations, where fuel is delivered to them, so every site of theirs is a filling
 /// station of that brand rather than a depot.
 struct FuelBrands {
-    /// The companies, by token.
-    companies: HashSet<u64>,
-    /// Their filling stations, by prefab item: the company's name.
-    stations: HashMap<u64, String>,
+    /// Their filling stations, by prefab item: the company's name, permanent company token, and authoritative city.
+    stations: HashMap<u64, FuelStationBrand>,
+    /// `ItemData::Company` item UIDs whose site is already represented by a visible `Place::Fuel` station.
+    matched_companies: HashSet<u64>,
+}
+
+/// Maps visible truck-dealership prefabs (those containing `SpawnKind::Dealer`) to the `ItemData::Company`
+/// `(company_token, explicit_city)` linked to them. Non-dealer `*_dlr` companies (such as ATS car or farm
+/// equipment dealerships) are NOT in this map and remain regular `Place::Company` depots.
+fn dealer_companies(map: &Map, prefabs: &mut Prefabs) -> HashMap<u64, (u64, Option<u64>)> {
+    let mut visible_dealer_prefabs = HashSet::new();
+    for item in &map.items {
+        let ItemData::Prefab { flags, model, .. } = &item.data else { continue };
+        if flags.hidden || flags.secret {
+            continue;
+        }
+        let Some(prefab) = prefabs.get(*model) else { continue };
+        if prefab.spawn_points.iter().any(|point| Place::of(point.kind) == Some(Place::Dealer)) {
+            visible_dealer_prefabs.insert(item.uid);
+        }
+    }
+    dealer_companies_from(&map.items, &visible_dealer_prefabs)
+}
+
+fn dealer_companies_from(
+    items: &[crate::sector::Item],
+    visible_dealer_prefabs: &HashSet<u64>,
+) -> HashMap<u64, (u64, Option<u64>)> {
+    let mut linked = HashMap::new();
+    for item in items {
+        let ItemData::Company { company, city, prefab, .. } = &item.data else { continue };
+        if visible_dealer_prefabs.contains(prefab) {
+            linked.insert(*prefab, (*company, (*city != 0).then_some(*city)));
+        }
+    }
+    linked
 }
 
 fn fuel_brands(map: &Map, definitions: &Definitions, strings: &Strings, prefabs: &mut Prefabs) -> FuelBrands {
     let mut models = HashMap::new();
+    let mut shown_prefabs = HashSet::new();
     let mut stations = Vec::new();
+    let mut station_pos = HashMap::new();
     for item in &map.items {
-        let ItemData::Prefab { model, .. } = &item.data else { continue };
+        let ItemData::Prefab { flags, model, .. } = &item.data else { continue };
         models.insert(item.uid, *model);
+        if !flags.hidden && !flags.secret {
+            shown_prefabs.insert(item.uid);
+        }
         let Some(prefab) = prefabs.get(*model) else { continue };
         let points = &prefab.spawn_points;
         if !points.is_empty() && points.iter().all(|point| point.kind == SpawnKind::Fuel) {
             let [x0, z0, x1, z1] = item.bounds;
-            stations.push((item.uid, [(x0 + x1) / 2.0, (z0 + z1) / 2.0]));
+            let middle = [(x0 + x1) / 2.0, (z0 + z1) / 2.0];
+            stations.push((item.uid, middle));
+            station_pos.insert(item.uid, middle);
         }
     }
     let mut sites = Vec::new();
+    // Per company token: `(company_item_uid, explicit_city, site)` for attributing owned stations back to their depot.
+    let mut company_sites: HashMap<u64, Vec<(u64, Option<u64>, Site)>> = HashMap::new();
     for item in &map.items {
-        let ItemData::Company { company, prefab, node, .. } = &item.data else { continue };
+        let ItemData::Company { company, city, prefab, node, .. } = &item.data else { continue };
         let site = match models.get(prefab).and_then(|model| prefabs.get(*model)) {
             Some(own) if own.spawn_points.iter().any(|point| point.kind == SpawnKind::Fuel) => Site::Station(*prefab),
             Some(own) if own.spawn_points.is_empty() => match map.nodes.get(node) {
@@ -1829,13 +1924,36 @@ fn fuel_brands(map: &Map, definitions: &Definitions, strings: &Strings, prefabs:
             _ => Site::Depot,
         };
         sites.push((*company, site));
+        company_sites.entry(*company).or_default().push((item.uid, (*city != 0).then_some(*city), site));
     }
-    let mut brands = FuelBrands { companies: HashSet::new(), stations: HashMap::new() };
+    let mut brands = FuelBrands { stations: HashMap::new(), matched_companies: HashSet::new() };
     for (company, owned) in brand_stations(&sites, &stations) {
         let Some(name) = definitions.companies.get(&company) else { continue };
         let name = strings.resolve(name).unwrap_or(name);
-        brands.stations.extend(owned.into_iter().map(|station| (station, name.to_owned())));
-        brands.companies.insert(company);
+        let candidates = company_sites.get(&company).map_or(&[][..], Vec::as_slice);
+        for station in owned {
+            let matched_site = candidates
+                .iter()
+                .filter_map(|&(item_uid, explicit_city, site)| {
+                    let away = match site {
+                        Site::Station(prefab) if prefab == station => Some(0.0f32),
+                        Site::Open(at) => station_pos
+                            .get(&station)
+                            .map(|&middle| (middle[0] - at[0]).hypot(middle[1] - at[1]))
+                            .filter(|&d| d <= STATION_REACH),
+                        _ => None,
+                    }?;
+                    Some((away, item_uid, explicit_city))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let explicit_city = matched_site.and_then(|(_, _, city)| city);
+            brands.stations.insert(station, FuelStationBrand { name: name.to_owned(), company, city: explicit_city });
+            if shown_prefabs.contains(&station)
+                && let Some((_, item_uid, _)) = matched_site
+            {
+                brands.matched_companies.insert(item_uid);
+            }
+        }
     }
     brands
 }
@@ -1963,6 +2081,19 @@ pub fn has_places(prefab: &Prefab) -> bool {
     !prefab_places(prefab, false).is_empty()
 }
 
+/// Resolves a destination's city token: prefers the authoritative `explicit_city` from `ItemData::Company`
+/// when it names a known city, falling back to geometric `city_of` proximity otherwise.
+fn resolve_destination_city(
+    explicit_city: Option<u64>,
+    at: Point,
+    city_areas: &[(u64, [f32; 4])],
+    known_cities: &HashMap<u64, City>,
+) -> Option<u64> {
+    explicit_city
+        .filter(|token| *token != 0 && known_cities.contains_key(token))
+        .or_else(|| city_of(at, city_areas))
+}
+
 /// The city a place at `at` belongs to: the city whose area it's in, or the nearest within reach (some
 /// garages and depots stand just outside their city's area).
 fn city_of(at: Point, areas: &[(u64, [f32; 4])]) -> Option<u64> {
@@ -2002,6 +2133,7 @@ fn one_each(destinations: Vec<Destination>) -> Vec<Destination> {
                     let other: &Destination = &each[i];
                     other.kind == destination.kind
                         && other.name == destination.name
+                        && other.company_id == destination.company_id
                         && distance(other.at, destination.at) <= SAME_DESTINATION
                 })
             })
@@ -2635,6 +2767,54 @@ mod tests {
             place("company", Some("Polaris Lines"), 10.0, 6),
         ]);
         assert_eq!(each.iter().map(|d| d.node).collect::<Vec<_>>(), [1, 3, 4, 5, 6]);
+        // Same display name within SAME_DESTINATION with distinct `company_id`s are both kept (e.g.
+        // `sanbuilders` + `sanbuild_cem`), while identical `(kind, name, company_id)` still deduplicate.
+        let mut with_ids = vec![
+            Destination { company_id: Some(10), ..place("company", Some("Sanbuilders"), 0.0, 10) },
+            Destination { company_id: Some(11), ..place("company", Some("Sanbuilders"), 30.0, 11) },
+            Destination { company_id: Some(10), ..place("company", Some("Sanbuilders"), 40.0, 12) },
+        ];
+        with_ids = one_each(with_ids);
+        assert_eq!(with_ids.iter().map(|d| d.node).collect::<Vec<_>>(), [10, 11]);
+    }
+
+    #[test]
+    fn prefers_authoritative_company_city_over_geometric_proximity() {
+        let areas = [(1, [0.0, 0.0, 100.0, 100.0]), (2, [1000.0, 0.0, 1100.0, 100.0])];
+        let known: HashMap<u64, City> = [1u64, 2]
+            .into_iter()
+            .map(|id| (id, City { name: format!("city_{id}"), population: 0, localized: None }))
+            .collect();
+        // Remote quarry 15 km away from every city box keeps its authoritative city token (1).
+        assert_eq!(resolve_destination_city(Some(1), [15_000.0, 0.0], &areas, &known), Some(1));
+        // Border depot closer to city 2 still keeps its authoritative city token (1).
+        assert_eq!(resolve_destination_city(Some(1), [950.0, 0.0], &areas, &known), Some(1));
+        // Unknown or zero city token falls back to geometric proximity.
+        assert_eq!(resolve_destination_city(Some(999), [700.0, 50.0], &areas, &known), Some(2));
+        assert_eq!(resolve_destination_city(None, [700.0, 50.0], &areas, &known), Some(2));
+    }
+
+    #[test]
+    fn dealer_companies_only_claims_visible_truck_dealer_prefabs() {
+        let scania_dlr = token::string_to_token("scania_dlr").unwrap();
+        let ali_car_dlr = token::string_to_token("ali_car_dlr").unwrap();
+        let milano = token::string_to_token("milano").unwrap();
+        let phoenix = token::string_to_token("phoenix").unwrap();
+        let company_item = |uid, company, city, prefab| crate::sector::Item {
+            item_type: crate::sector::item_type::COMPANY,
+            uid,
+            bounds: [0.0; 4],
+            data: ItemData::Company { dlc_guard: 0, company, city, prefab, node: uid },
+        };
+        let items = [
+            company_item(1, scania_dlr, milano, 100),
+            company_item(2, ali_car_dlr, phoenix, 200),
+        ];
+        // Only prefab 100 has SpawnKind::Dealer; ATS car dealership prefab 200 does not.
+        let visible_dealers = HashSet::from([100u64]);
+        let linked = dealer_companies_from(&items, &visible_dealers);
+        assert_eq!(linked.get(&100), Some(&(scania_dlr, Some(milano))));
+        assert!(!linked.contains_key(&200));
     }
 
     #[test]

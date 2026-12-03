@@ -1751,6 +1751,24 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         );
                     }
                 }
+                Some(PageMessage::RoadDistances { id, nodes }) => {
+                    let targets: Vec<u64> = nodes.iter().map(|hex| u64::from_str_radix(hex, 16).unwrap_or(0)).collect();
+                    let queued = match (&map_shown.0, &last_telemetry) {
+                        (Some(folder), Some(t)) => planner.ask_road_distances(
+                            id,
+                            &maps_dir,
+                            folder,
+                            (t.x as f32, t.z as f32, t.heading),
+                            targets,
+                        ),
+                        _ => false,
+                    };
+                    if !queued {
+                        let _ = webview.post_raw(
+                            &serde_json::json!({ "type": "roadDistances", "id": id, "distances": [] }).to_string(),
+                        );
+                    }
+                }
                 Some(PageMessage::Follow { id, index }) => {
                     let picked = planner.last.as_ref().filter(|last| last.id == id).and_then(|last| {
                         Some((
@@ -1856,6 +1874,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         }
         if let Some(preview) = planner.preview() {
             let _ = webview.post_raw(&preview);
+        }
+        if let Some(distances) = planner.road_distances() {
+            let _ = webview.post_raw(&distances);
         }
         if let Some(answer) = route_changes.answer(&bridge.bridge().route, now) {
             let reply: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
@@ -4181,6 +4202,14 @@ enum PageMessage {
         nodes: Vec<String>,
         #[serde(default)]
         positions: Vec<[f32; 2]>,
+    },
+    /// Batch fastest-path road lengths & times from the truck to each target map node UID (hex) (`planner`);
+    /// `{"type":"roadDistances"}` comes back with `id`.
+    #[serde(rename = "roadDistances")]
+    RoadDistances {
+        id: u32,
+        #[serde(default)]
+        nodes: Vec<String>,
     },
     /// An in-game action triggered by the Phone / Freight apps (roadside assistance, hazards, garage manager,
     /// desktop menu, quick save).

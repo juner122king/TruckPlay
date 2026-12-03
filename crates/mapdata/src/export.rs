@@ -314,12 +314,31 @@ fn world_cut(world: &WorldPicture) -> [Option<f64>; 4] {
 /// `/map/<map>.mbd`: ETS2's europe 19, ATS's usa 20 (2026-10-28: a float at 0x3c of the 69-byte file, the cities'
 /// 3 after it). `None` if the file isn't there or doesn't hold one that makes sense.
 pub fn world_scale(files: &GameFiles, map: &str) -> Option<f32> {
-    scale_in(&files.read(&format!("map/{map}.mbd")).ok()??)
+    world_scales(files, map).map(|(normal, _)| normal)
 }
 
+/// The map `map`'s `(normal, city)` scales from `/map/<map>.mbd` (`0x3c` normal intercity scale, `0x40` city scale).
+pub fn world_scales(files: &GameFiles, map: &str) -> Option<(f32, f32)> {
+    scales_in(&files.read(&format!("map/{map}.mbd")).ok()??)
+}
+
+fn scales_in(mbd: &[u8]) -> Option<(f32, f32)> {
+    let normal = f32::from_le_bytes(mbd.get(0x3c..0x40)?.try_into().ok()?);
+    if !(1.0..=100.0).contains(&normal) {
+        return None;
+    }
+    let city = mbd
+        .get(0x40..0x44)
+        .and_then(|b| b.try_into().ok())
+        .map(f32::from_le_bytes)
+        .filter(|s| (1.0..=100.0).contains(s))
+        .unwrap_or(routing::DEFAULT_CITY_SCALE);
+    Some((normal, city))
+}
+
+#[cfg(test)]
 fn scale_in(mbd: &[u8]) -> Option<f32> {
-    let scale = f32::from_le_bytes(mbd.get(0x3c..0x40)?.try_into().ok()?);
-    (1.0..=100.0).contains(&scale).then_some(scale)
+    scales_in(mbd).map(|(normal, _)| normal)
 }
 
 /// Exports `options.map` from `files` into `out`, telling `progress` along the way.
@@ -403,10 +422,13 @@ pub fn export(
     // The road network for WestPlay's own route planner (routing.rs), written beside the tiles.
     // Drawing, from 0.15 to 0.6 of the whole: the route network to 0.2, the surfaces to 0.45, the rest from there.
     crate::phases::mark("route network");
-    let graph = routing::build_telling(&map, &definitions, &mut prefabs, files, &mut |done| {
+    let (normal_scale, city_scale) =
+        world_scales(files, &options.map).unwrap_or((routing::DEFAULT_SCALE, routing::DEFAULT_CITY_SCALE));
+    let uk_enabled = options.map == "europe";
+    let graph = routing::build_telling_for_map(&map, &definitions, &mut prefabs, files, uk_enabled, &mut |done| {
         tell(Stage::Drawing, share::READING + (share::SURFACES - share::READING) * done)
     })?
-    .with_scale(world_scale(files, &options.map).unwrap_or(routing::DEFAULT_SCALE));
+    .with_scales(normal_scale, city_scale, routing::UK_SCALE);
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
     let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos();
     let folder = format!("tiles-{seconds}-{unique}");
@@ -651,7 +673,8 @@ pub fn export(
     let manifest = json!({
         "map": options.map,
         // `null`: not read (the cab takes ETS2's).
-        "scale": world_scale(files, &options.map),
+        "scale": world_scales(files, &options.map).map(|(normal, _)| normal),
+        "cityScale": world_scales(files, &options.map).map(|(_, city)| city),
         "minzoom": tile_options.min_zoom,
         "maxzoom": tile_options.max_zoom,
         "bounds": [west, south, east, north],

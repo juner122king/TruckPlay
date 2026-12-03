@@ -1108,6 +1108,13 @@
   opacity: 0.45;
 }
 
+.shell .fr-mk-meta-sub {
+  color: var(--apple-label-tertiary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .shell .fr-mk-card-pills {
   display: inline-flex;
   align-items: center;
@@ -1318,6 +1325,16 @@
   font-size: clamp(18px, calc(21px * var(--text-scale, 1)), 28px);
   font-weight: 740;
   color: var(--apple-label);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shell .fr-mk-kpi-sub {
+  font-size: clamp(12.5px, calc(13.5px * var(--text-scale, 1)), 17px);
+  font-weight: 550;
+  color: var(--apple-label-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;

@@ -1048,6 +1048,9 @@ export const strings: Strings = {
       reasonValuableCargo: 'High-value freight',
       reasonNoFerry: 'Direct road · no ferry',
       pickupAway: (dist) => `${dist} to pickup`,
+      pickupStraightShort: (dist) => `${dist} straight`,
+      pickupStraightParen: (dist) => `(${dist} straight)`,
+      pickupStraightEst: 'Straight-line est.',
       pickupUnknown: 'Pickup distance pending',
       haulLength: 'Haul Distance',
       pickupDistance: 'Pickup Distance',
@@ -1081,6 +1084,8 @@ export const strings: Strings = {
       loadMore: (remaining) => `Load more (${remaining} left)`,
       navSuccessGo: (place) => `GPS set to ${place}`,
       navSuccessStop: (place) => `Added ${place} as a waypoint`,
+      navFallbackCityGo: (city, company) => `Exact ${company} depot not found — GPS set to ${city} center`,
+      navFallbackCityStop: (city, company) => `Exact ${company} depot not found — added ${city} center as a waypoint`,
       navNoMapPlace: 'Pickup depot coordinates unavailable. Prepare the offline map in Companion first.',
       navFailed: 'Could not update game GPS. Ensure the game is unpaused and not elevated.',
       refreshQuickSaveSent: (key) =>

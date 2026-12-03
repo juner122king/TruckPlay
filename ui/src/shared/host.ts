@@ -587,7 +587,17 @@ export type HostMessage =
    * ground, in the order asked; `null`: not known). */
   | { type: 'detours'; id: number; seconds: (number | null)[] }
   /** Offline road-graph preview route through ordered stops (`previewStops` request `id`). */
-  | { type: 'routePreview'; id: number; line: [number, number][]; length: number; seconds: number }
+  | {
+      type: 'routePreview'
+      id: number
+      line: [number, number][]
+      length: number
+      seconds: number
+      gameLength?: number
+      gameSeconds?: number
+    }
+  /** Batch fastest-path road distances (`[gameLengthM, gameSeconds, physLengthM]` or legacy `[lengthM, seconds]`). */
+  | { type: 'roadDistances'; id: number; distances: ([number, number, number] | [number, number] | null)[] }
   /** What the player typed on their own keyboard, oldest first (a paste comes as its text). */
   | { type: 'typed'; events: TypedEvent[] }
   /** Whether the player's own keyboard types into the field selected. */
@@ -845,6 +855,8 @@ export type PageMessage =
   | { type: 'detours'; id: number; nodes: string[] }
   /** Ask the host planner for an offline multi-stop route preview without touching the game's GPS. */
   | { type: 'previewStops'; id: number; nodes: string[]; positions?: [number, number][] }
+  /** Ask the host planner for batch fastest-path road lengths & times from the truck to each map node UID (hex). */
+  | { type: 'roadDistances'; id: number; nodes: string[] }
   /** The text field selected, a number that changes with every selection (0: none), for the player's own
    * keyboard to type into while the truck stands still. */
   | { type: 'typing'; selection: number }
@@ -1985,6 +1997,8 @@ export interface PlannedRoute {
   plan: 'fastest' | 'shortest' | 'smallRoads' | 'other'
   length: number
   seconds: number
+  gameLength?: number
+  gameSeconds?: number
   line: [number, number][]
 }
 

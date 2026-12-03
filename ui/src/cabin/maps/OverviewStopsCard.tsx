@@ -465,8 +465,8 @@ export function OverviewStopsCard({
       if (result.length > 0) {
         const live = useLive.getState()
         const words = textRef.current
-        const dist = formatTripDistance(result.length * scale, words.decimal, live.mph)
-        const time = formatTripTime(Math.max(1, (result.seconds * scale) / 60), words)
+        const dist = formatTripDistance(result.gameLength ?? result.length * scale, words.decimal, live.mph)
+        const time = formatTripTime(Math.max(1, (result.gameSeconds ?? result.seconds * scale) / 60), words)
         setPreviewEstimate({ key: previewKey, summary: words.destinations.overviewStops.previewSummary(dist, time) })
       }
     })

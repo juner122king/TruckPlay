@@ -27,19 +27,42 @@ import {
  */
 
 const ROAD_CIRCUITY_FACTOR = 1.25
-const DEPOT_CITY_SEARCH_RADIUS_M = 8_000
+/** Untagged depots (> CITY_REACH outside every city box): remote mines, quarries, farms, oilfields, ports. */
+const DEPOT_UNTAGGED_SEARCH_RADIUS_M = 25_000
+/** Cross-city-tagged depots in tight metro/border clusters (e.g. Ruhr, Benelux, Bay Area). */
+const DEPOT_BORDER_SEARCH_RADIUS_M = 10_000
+/** Cross-city-tagged outskirts depots whose distance from their tagged city center >= TAGGED_CITY_CORE_GUARD_M. */
+const DEPOT_OUTSKIRTS_SEARCH_RADIUS_M = 20_000
+const TAGGED_CITY_CORE_GUARD_M = 2_500
+/** Effective-distance bonuses (metres) so nearby border depots aren't beaten by far untagged depots. */
+const UNTAGGED_PRIORITY_BONUS_M = 1_500
+const COMPANY_KIND_PRIORITY_BONUS_M = 500
 const HOS_REST_STOP_MINUTES = 540
 const MIN_ACTIVE_MARKET_FOR_DEADEND = 15
 
-/** Maps `<brand>_dlr` company tokens to `places.json` truck dealer brand names (`crates/mapdata/src/area.rs`). */
-const DEALER_BRAND_BY_ID: Readonly<Record<string, string>> = {
-  daf: 'daf',
-  iveco: 'iveco',
-  man: 'man truck & bus',
-  mb: 'mercedes-benz truck & van',
-  renault: 'renault trucks',
-  scania: 'scania',
-  volvo: 'volvo trucks',
+/** Maps ETS2 & ATS truck-dealer company slugs to `places.json` truck dealer brand names (`crates/mapdata/src/area.rs`). */
+const DEALER_BRAND_BY_ID: Readonly<Record<string, readonly string[]>> = {
+  daf: ['daf'],
+  iveco: ['iveco'],
+  man: ['man truck & bus', 'man'],
+  mb: ['mercedes-benz truck & van', 'mercedes-benz', 'mercedes'],
+  renault: ['renault trucks', 'renault'],
+  scania: ['scania'],
+  volvo: ['volvo trucks', 'volvo'],
+  vlv: ['volvo trucks', 'volvo'],
+  kenworth: ['kenworth'],
+  kw: ['kenworth'],
+  peterbilt: ['peterbilt'],
+  pt: ['peterbilt'],
+  westernstar: ['western star'],
+  ws: ['western star'],
+  mack: ['mack'],
+  mk: ['mack'],
+  freightliner: ['freightliner'],
+  frt: ['freightliner'],
+  international: ['international'],
+  int: ['international'],
+  ath: ['international', 'freightliner', 'western star'],
 }
 
 export type MarketMode = 'freight' | 'quick'
@@ -133,15 +156,26 @@ export function countActiveSheetFilters(filter: MarketFilterState): number {
 export interface MarketPlaceIndex {
   byCompanyIdAndCity: Map<string, Destination>
   byCompanyNameAndCity: Map<string, Destination>
+  byCompactNameAndCity: Map<string, Destination>
   byCityId: Map<string, Destination>
+  byCityName: Map<string, Destination>
   depotsByCompanyId: Map<string, Destination[]>
   depotsByCompanyName: Map<string, Destination[]>
+  depotsByCompactName: Map<string, Destination[]>
+  dealersByCity: Map<string, Destination[]>
   dealers: Destination[]
 }
 
 export interface MatchedPickup {
   place: Destination
   matchedDepot: boolean
+}
+
+/** Fastest-path road-graph metrics from the truck to a pickup node (game-scaled metres & seconds + physical metres). */
+export interface RoadDistanceMetric {
+  gameLengthM: number
+  gameSeconds: number
+  physLengthM: number
 }
 
 export interface EnrichedJobOffer {
@@ -155,9 +189,13 @@ export interface EnrichedJobOffer {
   cargoMassText: string
   pickupPlace: Destination | null
   matchedDepot: boolean
-  /** Game-scaled straight-line pickup distance in km (`null` if coordinates unavailable). */
+  /** Effective pickup distance in km used for sorting & radius filtering (`pickupRoadDistanceKm ?? pickupStraightDistanceKm`). */
   pickupDistanceKm: number | null
-  /** Road-adjusted pickup deadhead estimate (`pickupDistanceKm * 1.25`, `null` in Quick Jobs or without coords). */
+  /** Real road-graph driving distance to pickup in km (`null` when offline road graph is unavailable or unreachable). */
+  pickupRoadDistanceKm: number | null
+  /** Game-scaled straight-line Euclidean pickup distance in km (`null` if coordinates unavailable). */
+  pickupStraightDistanceKm: number | null
+  /** Road-adjusted pickup deadhead estimate (`pickupRoadDistanceKm` when available, else `pickupStraightDistanceKm * 1.25`). */
   estPickupRoadKm: number | null
   /** Total payout minus ferry cost (never negative). */
   netReward: number
@@ -202,6 +240,10 @@ export interface ComputedMarketView {
   spotlights: MarketSpotlights
 }
 
+function foldCompact(text: string): string {
+  return fold(text).replace(/[^\p{L}\p{N}]+/gu, '')
+}
+
 function pushIndexedDepot(map: Map<string, Destination[]>, key: string, place: Destination): void {
   const existing = map.get(key)
   if (existing) {
@@ -215,13 +257,28 @@ function pushIndexedDepot(map: Map<string, Destination[]>, key: string, place: D
 export function indexMarketPlaces(places: readonly Destination[] | null | undefined): MarketPlaceIndex {
   const byCompanyIdAndCity = new Map<string, Destination>()
   const byCompanyNameAndCity = new Map<string, Destination>()
+  const byCompactNameAndCity = new Map<string, Destination>()
   const byCityId = new Map<string, Destination>()
+  const byCityName = new Map<string, Destination>()
   const depotsByCompanyId = new Map<string, Destination[]>()
   const depotsByCompanyName = new Map<string, Destination[]>()
+  const depotsByCompactName = new Map<string, Destination[]>()
+  const dealersByCity = new Map<string, Destination[]>()
   const dealers: Destination[] = []
 
   if (!places || places.length === 0) {
-    return { byCompanyIdAndCity, byCompanyNameAndCity, byCityId, depotsByCompanyId, depotsByCompanyName, dealers }
+    return {
+      byCompanyIdAndCity,
+      byCompanyNameAndCity,
+      byCompactNameAndCity,
+      byCityId,
+      byCityName,
+      depotsByCompanyId,
+      depotsByCompanyName,
+      depotsByCompactName,
+      dealersByCity,
+      dealers,
+    }
   }
 
   for (const place of places) {
@@ -231,6 +288,15 @@ export function indexMarketPlaces(places: readonly Destination[] | null | undefi
         byCityId.set(cityKey, place)
       }
     }
+    if (place.kind === 'city') {
+      for (const cityLabel of [place.name, place.localized]) {
+        if (!cityLabel) continue
+        const foldedCity = fold(cityLabel)
+        if (foldedCity && !byCityName.has(foldedCity)) {
+          byCityName.set(foldedCity, place)
+        }
+      }
+    }
 
     if (place.kind !== 'company' && place.kind !== 'dealer' && place.kind !== 'fuel') {
       continue
@@ -238,6 +304,9 @@ export function indexMarketPlaces(places: readonly Destination[] | null | undefi
 
     if (place.kind === 'dealer') {
       dealers.push(place)
+      if (cityKey) {
+        pushIndexedDepot(dealersByCity, cityKey, place)
+      }
     }
 
     if (place.companyId) {
@@ -251,26 +320,66 @@ export function indexMarketPlaces(places: readonly Destination[] | null | undefi
       }
     }
 
+    const seenFolded = new Set<string>()
+    const seenCompact = new Set<string>()
     for (const candidateName of [place.name, place.localized]) {
       if (!candidateName) continue
       const folded = fold(candidateName)
-      if (!folded) continue
-      pushIndexedDepot(depotsByCompanyName, folded, place)
-      if (cityKey) {
-        const key = `${folded}|${cityKey}`
-        if (!byCompanyNameAndCity.has(key) || place.kind === 'company') {
-          byCompanyNameAndCity.set(key, place)
+      if (folded && !seenFolded.has(folded)) {
+        seenFolded.add(folded)
+        pushIndexedDepot(depotsByCompanyName, folded, place)
+        if (cityKey) {
+          const key = `${folded}|${cityKey}`
+          if (!byCompanyNameAndCity.has(key) || place.kind === 'company') {
+            byCompanyNameAndCity.set(key, place)
+          }
+        }
+      }
+      const compact = foldCompact(candidateName)
+      if (compact && !seenCompact.has(compact)) {
+        seenCompact.add(compact)
+        pushIndexedDepot(depotsByCompactName, compact, place)
+        if (cityKey) {
+          const key = `${compact}|${cityKey}`
+          if (!byCompactNameAndCity.has(key) || place.kind === 'company') {
+            byCompactNameAndCity.set(key, place)
+          }
         }
       }
     }
   }
 
-  return { byCompanyIdAndCity, byCompanyNameAndCity, byCityId, depotsByCompanyId, depotsByCompanyName, dealers }
+  return {
+    byCompanyIdAndCity,
+    byCompanyNameAndCity,
+    byCompactNameAndCity,
+    byCityId,
+    byCityName,
+    depotsByCompanyId,
+    depotsByCompanyName,
+    depotsByCompactName,
+    dealersByCity,
+    dealers,
+  }
+}
+
+/** Extracts the truck-dealer brand slug from ETS2 (`<brand>_dlr`) or ATS (`<brand>_trk_dlr`) company tokens. */
+function truckDealerBrandSlug(companyKey: string): string | null {
+  if (companyKey.endsWith('_car_dlr') || companyKey.endsWith('_frm_dlr')) {
+    return null
+  }
+  if (companyKey.endsWith('_trk_dlr')) {
+    return companyKey.slice(0, -8) || null
+  }
+  if (companyKey.endsWith('_dlr')) {
+    return companyKey.slice(0, -4) || null
+  }
+  return null
 }
 
 function matchesDealerPlace(place: Destination, brandSlug: string, offerCompanyName: string): boolean {
-  const canonical = DEALER_BRAND_BY_ID[brandSlug]
-  const needles = [canonical, brandSlug.length >= 3 ? brandSlug : '', fold(offerCompanyName)].filter(Boolean)
+  const canonicals = DEALER_BRAND_BY_ID[brandSlug] ?? []
+  const needles = [...canonicals, brandSlug.length >= 3 ? brandSlug : '', fold(offerCompanyName)].filter(Boolean)
   for (const label of [place.name, place.localized]) {
     if (!label) continue
     const folded = fold(label)
@@ -287,32 +396,62 @@ function matchesDealerPlace(place: Destination, brandSlug: string, offerCompanyN
 function pickBestSpatialCandidate(
   candidates: readonly Destination[],
   cityCenter: [number, number],
-  maxRadiusM: number,
+  cityKey: string,
+  byCityId: ReadonlyMap<string, Destination>,
 ): Destination | null {
   let best: Destination | null = null
-  let bestUntagged = 2
-  let bestKindRank = 2
-  let bestDist = Infinity
+  let bestEffectiveDist = Infinity
+  let bestRawDist = Infinity
 
   for (const candidate of candidates) {
     const dist = metresBetween(cityCenter, candidate.at)
-    if (dist > maxRadiusM) continue
-    const untaggedRank = candidate.cityId?.trim() ? 1 : 0
-    const kindRank = candidate.kind === 'company' ? 0 : 1
-    if (
-      untaggedRank < bestUntagged ||
-      (untaggedRank === bestUntagged && (kindRank < bestKindRank || (kindRank === bestKindRank && dist < bestDist)))
-    ) {
+    const taggedCityKey = candidate.cityId?.trim().toLowerCase() ?? ''
+    const isUntagged = !taggedCityKey
+
+    if (isUntagged) {
+      if (dist > DEPOT_UNTAGGED_SEARCH_RADIUS_M) continue
+    } else if (taggedCityKey !== cityKey) {
+      if (dist > DEPOT_OUTSKIRTS_SEARCH_RADIUS_M) continue
+      if (dist > DEPOT_BORDER_SEARCH_RADIUS_M) {
+        const taggedCity = byCityId.get(taggedCityKey)
+        if (taggedCity && metresBetween(taggedCity.at, candidate.at) < TAGGED_CITY_CORE_GUARD_M) {
+          continue
+        }
+      }
+    } else if (dist > DEPOT_UNTAGGED_SEARCH_RADIUS_M) {
+      continue
+    }
+
+    const effectiveDist =
+      dist -
+      (isUntagged ? UNTAGGED_PRIORITY_BONUS_M : 0) -
+      (candidate.kind === 'company' ? COMPANY_KIND_PRIORITY_BONUS_M : 0)
+
+    if (effectiveDist < bestEffectiveDist || (effectiveDist === bestEffectiveDist && dist < bestRawDist)) {
       best = candidate
-      bestUntagged = untaggedRank
-      bestKindRank = kindRank
-      bestDist = dist
+      bestEffectiveDist = effectiveDist
+      bestRawDist = dist
     }
   }
   return best
 }
 
-/** Resolves the best GPS destination for an offer's pickup company (depot preferred, spatial radius fallback, then city center). */
+function dedupeCandidates(lists: readonly (readonly Destination[] | undefined)[]): Destination[] {
+  const out: Destination[] = []
+  const seen = new Set<Destination>()
+  for (const list of lists) {
+    if (!list) continue
+    for (const item of list) {
+      if (!seen.has(item)) {
+        seen.add(item)
+        out.push(item)
+      }
+    }
+  }
+  return out
+}
+
+/** Resolves the best GPS destination for an offer's pickup company (exact depot -> tiered spatial fallback -> city center). */
 export function matchPickupPlace(index: MarketPlaceIndex, offer: JobMarketOffer): MatchedPickup | null {
   const cityKey = offer.sourceCityId.trim().toLowerCase()
   const companyKey = offer.sourceCompanyId.trim().toLowerCase()
@@ -328,27 +467,54 @@ export function matchPickupPlace(index: MarketPlaceIndex, offer: JobMarketOffer)
   const byIdAsName = index.byCompanyNameAndCity.get(`${foldedCompanyKey}|${cityKey}`)
   if (byIdAsName) return { place: byIdAsName, matchedDepot: true }
 
-  const cityPlace = index.byCityId.get(cityKey)
+  const compactOfferCompany = foldCompact(offer.sourceCompanyName)
+  const compactCompanyKey = foldCompact(companyKey)
+  if (compactOfferCompany) {
+    const byCompactName = index.byCompactNameAndCity.get(`${compactOfferCompany}|${cityKey}`)
+    if (byCompactName) return { place: byCompactName, matchedDepot: true }
+  }
+  if (compactCompanyKey && compactCompanyKey !== compactOfferCompany) {
+    const byCompactId = index.byCompactNameAndCity.get(`${compactCompanyKey}|${cityKey}`)
+    if (byCompactId) return { place: byCompactId, matchedDepot: true }
+  }
+
+  const brandSlug = truckDealerBrandSlug(companyKey)
+  if (brandSlug) {
+    const cityDealers = index.dealersByCity.get(cityKey)
+    if (cityDealers) {
+      const exactDealer = cityDealers.find((d) => matchesDealerPlace(d, brandSlug, offer.sourceCompanyName))
+      if (exactDealer) return { place: exactDealer, matchedDepot: true }
+    }
+  }
+
+  const cityPlace =
+    index.byCityId.get(cityKey) ??
+    index.byCityName.get(fold(offer.sourceCityNative)) ??
+    index.byCityName.get(fold(offer.sourceCityName))
+
   if (cityPlace) {
     const idCandidates = index.depotsByCompanyId.get(companyKey)
     if (idCandidates) {
-      const hit = pickBestSpatialCandidate(idCandidates, cityPlace.at, DEPOT_CITY_SEARCH_RADIUS_M)
+      const hit = pickBestSpatialCandidate(idCandidates, cityPlace.at, cityKey, index.byCityId)
       if (hit) return { place: hit, matchedDepot: true }
     }
 
-    const nameCandidates = [
-      ...(index.depotsByCompanyName.get(foldedOfferCompany) ?? []),
-      ...(foldedCompanyKey !== foldedOfferCompany ? (index.depotsByCompanyName.get(foldedCompanyKey) ?? []) : []),
-    ]
+    const nameCandidates = dedupeCandidates([
+      index.depotsByCompanyName.get(foldedOfferCompany),
+      foldedCompanyKey !== foldedOfferCompany ? index.depotsByCompanyName.get(foldedCompanyKey) : undefined,
+      compactOfferCompany ? index.depotsByCompactName.get(compactOfferCompany) : undefined,
+      compactCompanyKey && compactCompanyKey !== compactOfferCompany
+        ? index.depotsByCompactName.get(compactCompanyKey)
+        : undefined,
+    ])
     if (nameCandidates.length > 0) {
-      const hit = pickBestSpatialCandidate(nameCandidates, cityPlace.at, DEPOT_CITY_SEARCH_RADIUS_M)
+      const hit = pickBestSpatialCandidate(nameCandidates, cityPlace.at, cityKey, index.byCityId)
       if (hit) return { place: hit, matchedDepot: true }
     }
 
-    if (companyKey.endsWith('_dlr') && index.dealers.length > 0) {
-      const brandSlug = companyKey.slice(0, -4)
+    if (brandSlug && index.dealers.length > 0) {
       const dealerCandidates = index.dealers.filter((d) => matchesDealerPlace(d, brandSlug, offer.sourceCompanyName))
-      const hit = pickBestSpatialCandidate(dealerCandidates, cityPlace.at, DEPOT_CITY_SEARCH_RADIUS_M)
+      const hit = pickBestSpatialCandidate(dealerCandidates, cityPlace.at, cityKey, index.byCityId)
       if (hit) return { place: hit, matchedDepot: true }
     }
 
@@ -356,6 +522,17 @@ export function matchPickupPlace(index: MarketPlaceIndex, offer: JobMarketOffer)
   }
 
   return null
+}
+
+/** Collects sorted, deduplicated lowercase hex pickup node UIDs across all offers in `snapshot`. */
+export function collectPickupNodeIds(snapshot: JobMarketSnapshot, placeIndex: MarketPlaceIndex): string[] {
+  const unique = new Set<string>()
+  for (const offer of snapshot.offers) {
+    const matched = matchPickupPlace(placeIndex, offer)
+    const node = matched?.place.node?.trim().toLowerCase()
+    if (node) unique.add(node)
+  }
+  return [...unique].sort()
 }
 
 export interface ComputeMarketOptions {
@@ -366,7 +543,11 @@ export interface ComputeMarketOptions {
   nextRestStopMinutes: number | null
   fuelRangeKm: number | null
   placeIndex: MarketPlaceIndex
+  /** Optional batch road-graph distances keyed by lowercase hex map node UID (`askRoadDistances`). */
+  roadDistances?: ReadonlyMap<string, RoadDistanceMetric> | null
   mapScale: number
+  /** Current area scale (`telemetry.localScale`, ~3 in cities/depots, 15..20 on highways), used for local straight fallback. */
+  localScale?: number | null
   labels: readonly MapLabel[] | undefined
   ownedGarages: readonly string[]
   headquarters: string | null
@@ -387,7 +568,9 @@ export function computeMarketView(opts: ComputeMarketOptions): ComputedMarketVie
     nextRestStopMinutes,
     fuelRangeKm,
     placeIndex,
+    roadDistances,
     mapScale,
+    localScale = null,
     labels,
     ownedGarages,
     headquarters,
@@ -443,8 +626,34 @@ export function computeMarketView(opts: ComputeMarketOptions): ComputedMarketVie
 
     // Real-time pickup distance (Freight Market only — Quick Jobs teleport straight into employer's truck).
     const matched = isQuick ? null : matchPickupPlace(placeIndex, offer)
-    const pickupDistanceKm =
-      !isQuick && matched && truckLngLat ? (metresBetween(truckLngLat, matched.place.at) * mapScale) / 1000 : null
+    const straightPhysM = !isQuick && matched && truckLngLat ? metresBetween(truckLngLat, matched.place.at) : null
+    const roadMetric =
+      !isQuick && matched && roadDistances ? (roadDistances.get(matched.place.node.trim().toLowerCase()) ?? null) : null
+    const pickupRoadDistanceKm =
+      roadMetric && Number.isFinite(roadMetric.gameLengthM) && roadMetric.gameLengthM >= 0
+        ? roadMetric.gameLengthM / 1000
+        : null
+    let pickupStraightDistanceKm: number | null = null
+    if (straightPhysM !== null) {
+      if (pickupRoadDistanceKm !== null) {
+        const effectiveScale =
+          roadMetric && Number.isFinite(roadMetric.physLengthM) && roadMetric.physLengthM > 1
+            ? roadMetric.gameLengthM / roadMetric.physLengthM
+            : mapScale
+        pickupStraightDistanceKm = Math.min(pickupRoadDistanceKm, (straightPhysM * effectiveScale) / 1000)
+      } else {
+        const fallbackScale =
+          localScale !== null &&
+          Number.isFinite(localScale) &&
+          localScale > 0 &&
+          localScale <= 5 &&
+          straightPhysM <= 2500
+            ? localScale
+            : mapScale
+        pickupStraightDistanceKm = (straightPhysM * fallbackScale) / 1000
+      }
+    }
+    const pickupDistanceKm = pickupRoadDistanceKm ?? pickupStraightDistanceKm
 
     if (!isQuick && filter.radiusKm !== 'all') {
       if (pickupDistanceKm === null || pickupDistanceKm > filter.radiusKm) continue
@@ -463,8 +672,11 @@ export function computeMarketView(opts: ComputeMarketOptions): ComputedMarketVie
       continue
     }
 
-    // Hardcore deadhead & ferry economics: include 1.25x road circuity and ferry time opportunity cost.
-    const estPickupRoadKm = !isQuick && pickupDistanceKm !== null ? pickupDistanceKm * ROAD_CIRCUITY_FACTOR : null
+    // Hardcore deadhead & ferry economics: prefer exact offline road-graph distance/time, else 1.25x straight circuity.
+    const estPickupRoadKm = !isQuick
+      ? (pickupRoadDistanceKm ??
+        (pickupStraightDistanceKm !== null ? pickupStraightDistanceKm * ROAD_CIRCUITY_FACTOR : null))
+      : null
     const deadheadRoadKm = isQuick ? 0 : (estPickupRoadKm ?? 0)
     const netReward = isQuick ? payout.totalReward : Math.max(0, payout.totalReward - offer.ferryPrice)
     const totalTripKm = isQuick ? Math.max(1, offer.distanceKm) : Math.max(1, offer.distanceKm + deadheadRoadKm)
@@ -478,7 +690,10 @@ export function computeMarketView(opts: ComputeMarketOptions): ComputedMarketVie
     let pickupNeedsRest = false
     let pickupUnreachable = false
     if (!isQuick && estPickupRoadKm !== null) {
-      const driveMins = Math.ceil((estPickupRoadKm / 65) * 60) + 15
+      const driveMins =
+        roadMetric && Number.isFinite(roadMetric.gameSeconds) && roadMetric.gameSeconds >= 0
+          ? Math.ceil(roadMetric.gameSeconds / 60) + 15
+          : Math.ceil((estPickupRoadKm / 65) * 60) + 15
       pickupNeedsRest = nextRestStopMinutes !== null && nextRestStopMinutes > 0 && driveMins > nextRestStopMinutes
       pickupEtaMinutes = driveMins + (pickupNeedsRest ? HOS_REST_STOP_MINUTES : 0)
       pickupUnreachable = remainingMinutes !== null && remainingMinutes < pickupEtaMinutes
@@ -507,6 +722,8 @@ export function computeMarketView(opts: ComputeMarketOptions): ComputedMarketVie
       pickupPlace: matched?.place ?? null,
       matchedDepot: matched?.matchedDepot ?? false,
       pickupDistanceKm,
+      pickupRoadDistanceKm,
+      pickupStraightDistanceKm,
       estPickupRoadKm,
       netReward,
       effectiveRatePerKm,

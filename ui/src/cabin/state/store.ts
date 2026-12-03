@@ -83,6 +83,7 @@ import { receiveMapFolder } from '../maps/mapData'
 import {
   receiveDetours,
   receiveFollowed,
+  receiveRoadDistances,
   receiveRouteAnswer,
   receiveRoutePreview,
   receiveRoutes,
@@ -717,7 +718,12 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
           line: message.line,
           length: message.length,
           seconds: message.seconds,
+          gameLength: message.gameLength,
+          gameSeconds: message.gameSeconds,
         })
+        break
+      case 'roadDistances':
+        receiveRoadDistances(message.id, message.distances)
         break
       case 'typed':
         for (const event of message.events) useKeyboard.getState().typed(event)

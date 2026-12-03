@@ -3,6 +3,7 @@ import type { JobMarketOffer, JobMarketSnapshot, PayoutBreakdown } from '../../.
 import type { Destination } from '../../maps/places'
 import { toLngLat } from '../../maps/projection'
 import {
+  collectPickupNodeIds,
   computeMarketView,
   countActiveSheetFilters,
   createPreviewJobMarket,
@@ -15,6 +16,7 @@ import {
   type MarketFilterState,
   matchPickupPlace,
   resolvePickupRouteAction,
+  type RoadDistanceMetric,
 } from './market'
 
 function makeBreakdown(total: number, distKm: number): PayoutBreakdown {
@@ -773,6 +775,357 @@ describe('Freight Market smart dispatch engine', () => {
     )
     expect(distantFallback?.place.node).toBe('city-duisburg')
     expect(distantFallback?.matchedDepot).toBe(false)
+  })
+
+  it('matches untagged remote depots up to 25km, outskirts border depots up to 20km, and guards neighbor city cores', () => {
+    const places: Destination[] = [
+      { kind: 'city', name: 'Phoenix', cityId: 'phoenix', at: toLngLat(0, 0), node: 'city-phoenix' },
+      { kind: 'city', name: 'Tucson', cityId: 'tucson', at: toLngLat(16_000, 0), node: 'city-tucson' },
+      // Remote untagged mine 19,000 m from Phoenix (<= 25,000 m) -> should match!
+      { kind: 'company', companyId: 'coast_mine', name: 'Coastline Mining', at: toLngLat(19_000, 0), node: 'phx-mine' },
+      // Extremely distant untagged depot 28,000 m away (> 25,000 m) -> should fall back to city center.
+      { kind: 'company', companyId: 'far_farm', name: 'Far Farm', at: toLngLat(28_000, 0), node: 'too-far-farm' },
+      // Border depot at 9,200 m (<= 10,000 m) tagged to neighboring city -> matches unconditionally.
+      {
+        kind: 'company',
+        companyId: 'wallbert',
+        name: 'Wallbert',
+        cityId: 'tucson',
+        at: toLngLat(9_200, 0),
+        node: 'border-wallbert',
+      },
+      // Outskirts depot at 12,500 m from Phoenix, tagged to Tucson, 3,500 m from Tucson (>= 2,500 m core guard) -> matches!
+      {
+        kind: 'company',
+        companyId: 'bushnell',
+        name: 'Bushnell Farms',
+        cityId: 'tucson',
+        at: toLngLat(12_500, 0),
+        node: 'outskirts-bushnell',
+      },
+      // Downtown Tucson depot at 15,500 m from Phoenix, only 500 m from Tucson center (< 2,500 m core guard) -> rejected!
+      {
+        kind: 'company',
+        companyId: 'voltison',
+        name: 'Voltison Motors',
+        cityId: 'tucson',
+        at: toLngLat(15_500, 0),
+        node: 'tucson-downtown-voltison',
+      },
+      // Effective-distance ranking: close border depot (3,600 m) beats far untagged depot (22,000 m).
+      {
+        kind: 'company',
+        companyId: 'bitumen',
+        name: 'Bitumen',
+        cityId: 'tucson',
+        at: toLngLat(3_600, 0),
+        node: 'near-border-bitumen',
+      },
+      {
+        kind: 'company',
+        companyId: 'bitumen',
+        name: 'Bitumen',
+        at: toLngLat(22_000, 0),
+        node: 'far-untagged-bitumen',
+      },
+    ]
+    const index = indexMarketPlaces(places)
+
+    const remoteMine = matchPickupPlace(
+      index,
+      makeOffer({
+        id: 'mine',
+        sourceCompanyId: 'coast_mine',
+        sourceCompanyName: 'Coastline Mining',
+        sourceCityId: 'phoenix',
+      }),
+    )
+    expect(remoteMine?.place.node).toBe('phx-mine')
+    expect(remoteMine?.matchedDepot).toBe(true)
+
+    const tooFar = matchPickupPlace(
+      index,
+      makeOffer({ id: 'far', sourceCompanyId: 'far_farm', sourceCompanyName: 'Far Farm', sourceCityId: 'phoenix' }),
+    )
+    expect(tooFar?.place.node).toBe('city-phoenix')
+    expect(tooFar?.matchedDepot).toBe(false)
+
+    const borderHit = matchPickupPlace(
+      index,
+      makeOffer({ id: 'wb', sourceCompanyId: 'wallbert', sourceCompanyName: 'Wallbert', sourceCityId: 'phoenix' }),
+    )
+    expect(borderHit?.place.node).toBe('border-wallbert')
+    expect(borderHit?.matchedDepot).toBe(true)
+
+    const outskirtsHit = matchPickupPlace(
+      index,
+      makeOffer({
+        id: 'bf',
+        sourceCompanyId: 'bushnell',
+        sourceCompanyName: 'Bushnell Farms',
+        sourceCityId: 'phoenix',
+      }),
+    )
+    expect(outskirtsHit?.place.node).toBe('outskirts-bushnell')
+    expect(outskirtsHit?.matchedDepot).toBe(true)
+
+    const coreGuarded = matchPickupPlace(
+      index,
+      makeOffer({
+        id: 'vm',
+        sourceCompanyId: 'voltison',
+        sourceCompanyName: 'Voltison Motors',
+        sourceCityId: 'phoenix',
+      }),
+    )
+    expect(coreGuarded?.place.node).toBe('city-phoenix')
+    expect(coreGuarded?.matchedDepot).toBe(false)
+
+    const closerBorderBeatsFarUntagged = matchPickupPlace(
+      index,
+      makeOffer({ id: 'bt', sourceCompanyId: 'bitumen', sourceCompanyName: 'Bitumen', sourceCityId: 'phoenix' }),
+    )
+    expect(closerBorderBeatsFarUntagged?.place.node).toBe('near-border-bitumen')
+    expect(closerBorderBeatsFarUntagged?.matchedDepot).toBe(true)
+  })
+
+  it('matches ATS truck dealers, excludes car/farm dealerships from truck dealers, and normalizes punctuation', () => {
+    const places: Destination[] = [
+      { kind: 'city', name: 'Phoenix', cityId: 'phoenix', at: toLngLat(0, 0), node: 'city-phoenix' },
+      { kind: 'dealer', name: 'Kenworth', cityId: 'phoenix', at: toLngLat(1200, 0), node: 'dealer-kw-phoenix' },
+      { kind: 'dealer', name: 'Peterbilt', at: toLngLat(4800, 0), node: 'dealer-pt-phoenix' },
+      { kind: 'company', name: 'Tree-ET', cityId: 'phoenix', at: toLngLat(900, 0), node: 'comp-tree-et' },
+    ]
+    const index = indexMarketPlaces(places)
+
+    // Exact-city ATS truck dealer (`kw_trk_dlr`)
+    const kwHit = matchPickupPlace(
+      index,
+      makeOffer({
+        id: 'kw',
+        sourceCompanyId: 'kw_trk_dlr',
+        sourceCompanyName: 'Kenworth Truck Center',
+        sourceCityId: 'phoenix',
+      }),
+    )
+    expect(kwHit?.place.node).toBe('dealer-kw-phoenix')
+    expect(kwHit?.matchedDepot).toBe(true)
+
+    // Spatial untagged ATS truck dealer (`pt_trk_dlr`)
+    const ptHit = matchPickupPlace(
+      index,
+      makeOffer({
+        id: 'pt',
+        sourceCompanyId: 'pt_trk_dlr',
+        sourceCompanyName: 'Peterbilt Dealer',
+        sourceCityId: 'phoenix',
+      }),
+    )
+    expect(ptHit?.place.node).toBe('dealer-pt-phoenix')
+    expect(ptHit?.matchedDepot).toBe(true)
+
+    // ATS car dealership (`ali_car_dlr`) must NOT match a truck dealer when absent from places.json
+    const carDlrFallback = matchPickupPlace(
+      index,
+      makeOffer({
+        id: 'car',
+        sourceCompanyId: 'ali_car_dlr',
+        sourceCompanyName: 'Kenworth Car Sales',
+        sourceCityId: 'phoenix',
+      }),
+    )
+    expect(carDlrFallback?.place.node).toBe('city-phoenix')
+    expect(carDlrFallback?.matchedDepot).toBe(false)
+
+    // Punctuation/underscore compact normalization (`tree_et` matches `Tree-ET` even if companyName differs)
+    const compactHit = matchPickupPlace(
+      index,
+      makeOffer({
+        id: 'tree',
+        sourceCompanyId: 'tree_et',
+        sourceCompanyName: 'Tree ET Logistics',
+        sourceCityId: 'phoenix',
+      }),
+    )
+    expect(compactHit?.place.node).toBe('comp-tree-et')
+    expect(compactHit?.matchedDepot).toBe(true)
+  })
+
+  it('uses real offline road-graph distance & ETA when available while preserving straight-line distance and fallback', () => {
+    // Milano garage -> Tesoro Gustoso: 1,895 m straight-line (~36 km at 1:19), but 5,474 m motorway loop (~104 km)!
+    const places: Destination[] = [
+      {
+        kind: 'company',
+        companyId: 'tesore_gust',
+        name: 'Tesoro Gustoso',
+        cityId: 'milano',
+        at: toLngLat(1895, 0),
+        node: '80f42d0aef50009',
+      },
+      {
+        kind: 'company',
+        companyId: 'ika_bohag',
+        name: 'Ika Bohag',
+        cityId: 'milano',
+        at: toLngLat(1000, 0),
+        node: '76d2ef9e9860000',
+      },
+    ]
+    const placeIndex = indexMarketPlaces(places)
+    const offers = [
+      makeOffer({
+        id: 'loop-detour',
+        sourceCompanyId: 'tesore_gust',
+        sourceCompanyName: 'Tesoro Gustoso',
+        sourceCityId: 'milano',
+        distanceKm: 908,
+        expirationTime: 10_110, // 110m left: straight 36km (57m ETA) looks reachable, real 104km (115m ETA) is unreachable!
+        freight: makeBreakdown(1531, 908),
+      }),
+      makeOffer({
+        id: 'fallback-straight',
+        sourceCompanyId: 'ika_bohag',
+        sourceCompanyName: 'Ika Bohag',
+        sourceCityId: 'milano',
+        distanceKm: 500,
+        expirationTime: 10_300,
+        freight: makeBreakdown(900, 500),
+      }),
+    ]
+    const snapshot = makeSnapshot(offers, 10_000)
+    expect(collectPickupNodeIds(snapshot, placeIndex)).toEqual(['76d2ef9e9860000', '80f42d0aef50009'])
+
+    // Supply road distance ONLY for Tesoro Gustoso (5,473.68 m ground * 19 = 104 km, 315.8 s * 19 = 6,000.2 s -> ceil 101 + 15 = 116 min ETA).
+    const roadDistances = new Map<string, RoadDistanceMetric>([
+      ['80f42d0aef50009', { gameLengthM: 5473.68 * 19, gameSeconds: 315.8 * 19, physLengthM: 5473.68 }],
+    ])
+
+    const allView = computeMarketView({
+      snapshot,
+      filter: DEFAULT_MARKET_FILTER,
+      truckPos: [0, 0],
+      liveGameTime: 10_000,
+      nextRestStopMinutes: 600,
+      fuelRangeKm: 2000,
+      placeIndex,
+      roadDistances,
+      mapScale: 19,
+      labels: undefined,
+      ownedGarages: [],
+      headquarters: null,
+      mph: false,
+      isZh: true,
+    })
+
+    const detour = allView.items.find((i) => i.raw.id === 'loop-detour')!
+    expect(detour.pickupStraightDistanceKm).toBeCloseTo(36, 0)
+    expect(detour.pickupRoadDistanceKm).toBeCloseTo(104, 0)
+    expect(detour.pickupDistanceKm).toBeCloseTo(104, 0)
+    // Real road distance is NOT multiplied by 1.25x circuity again.
+    expect(detour.estPickupRoadKm).toBeCloseTo(104, 0)
+    expect(detour.pickupEtaMinutes).toBe(116)
+    expect(detour.pickupUnreachable).toBe(true)
+
+    // Node missing from roadDistances seamlessly falls back to straight-line + 1.25x circuity.
+    const fallback = allView.items.find((i) => i.raw.id === 'fallback-straight')!
+    expect(fallback.pickupRoadDistanceKm).toBeNull()
+    expect(fallback.pickupStraightDistanceKm).toBeCloseTo(19, 0)
+    expect(fallback.pickupDistanceKm).toBeCloseTo(19, 0)
+    expect(fallback.estPickupRoadKm).toBeCloseTo(19 * 1.25, 1)
+
+    // Radius <= 100 km filter excludes the 104 km real-road detour even though its straight-line is 36 km.
+    const within100 = computeMarketView({
+      snapshot,
+      filter: { ...DEFAULT_MARKET_FILTER, radiusKm: 100 },
+      truckPos: [0, 0],
+      liveGameTime: 10_000,
+      nextRestStopMinutes: 600,
+      fuelRangeKm: 2000,
+      placeIndex,
+      roadDistances,
+      mapScale: 19,
+      labels: undefined,
+      ownedGarages: [],
+      headquarters: null,
+      mph: false,
+      isZh: true,
+    })
+    expect(within100.items.map((i) => i.raw.id)).toEqual(['fallback-straight'])
+  })
+
+  it('scales urban/mixed-scale pickup and straight-line distances without overstating against game GPS', () => {
+    // Reproduces Milano A51 -> Cargotras: 910 m physical straight line, 2,738 m physical road via ACI SRL roundabout,
+    // 12,756 m game-scaled navigation distance (highway ramp @19x + city streets @3x).
+    const places: Destination[] = [
+      {
+        kind: 'company',
+        companyId: 'cargotras',
+        name: 'Cargotras',
+        cityId: 'milano',
+        at: toLngLat(910, 0),
+        node: '76d06a452960003',
+      },
+      {
+        kind: 'company',
+        companyId: 'ika_bohag',
+        name: 'Ika Bohag',
+        cityId: 'milano',
+        at: toLngLat(800, 0),
+        node: '76d2ef9e9860000',
+      },
+    ]
+    const placeIndex = indexMarketPlaces(places)
+    const offers = [
+      makeOffer({
+        id: 'milan-city',
+        sourceCompanyId: 'cargotras',
+        sourceCompanyName: 'Cargotras',
+        sourceCityId: 'milano',
+        distanceKm: 1023,
+        expirationTime: 11_000,
+        freight: makeBreakdown(1733, 1023),
+      }),
+      makeOffer({
+        id: 'milan-fallback',
+        sourceCompanyId: 'ika_bohag',
+        sourceCompanyName: 'Ika Bohag',
+        sourceCityId: 'milano',
+        distanceKm: 500,
+        expirationTime: 11_000,
+        freight: makeBreakdown(900, 500),
+      }),
+    ]
+    const roadDistances = new Map<string, RoadDistanceMetric>([
+      ['76d06a452960003', { gameLengthM: 12_756, gameSeconds: 1620, physLengthM: 2738 }],
+    ])
+    const view = computeMarketView({
+      snapshot: makeSnapshot(offers, 10_000),
+      filter: DEFAULT_MARKET_FILTER,
+      truckPos: [0, 0],
+      liveGameTime: 10_000,
+      nextRestStopMinutes: 600,
+      fuelRangeKm: 2000,
+      placeIndex,
+      roadDistances,
+      mapScale: 19,
+      localScale: 3,
+      labels: undefined,
+      ownedGarages: [],
+      headquarters: null,
+      mph: false,
+      isZh: true,
+    })
+
+    const milan = view.items.find((i) => i.raw.id === 'milan-city')!
+    expect(milan.pickupRoadDistanceKm).toBeCloseTo(12.756, 2)
+    expect(milan.pickupStraightDistanceKm).toBeCloseTo((910 * (12_756 / 2738)) / 1000, 2)
+    expect(milan.pickupStraightDistanceKm!).toBeLessThanOrEqual(milan.pickupRoadDistanceKm!)
+    expect(milan.pickupEtaMinutes).toBe(42)
+
+    // Without roadDistances while inside a 3x city, straight fallback respects localScale=3 (2.4 km, not 15.2 km).
+    const fallback = view.items.find((i) => i.raw.id === 'milan-fallback')!
+    expect(fallback.pickupRoadDistanceKm).toBeNull()
+    expect(fallback.pickupStraightDistanceKm).toBeCloseTo(2.4, 2)
   })
 
   it('replaces free-roam navigation with go when navigating to pickup, and only uses addStop on a locked job', () => {

@@ -507,18 +507,20 @@ function PlaceCard({
       {typeof directions === 'object' &&
         directions !== null &&
         (() => {
-          const fastestSeconds = Math.min(...directions.routes.map((r) => r.seconds))
+          const fastestGameSeconds = Math.min(...directions.routes.map((r) => r.gameSeconds ?? r.seconds * scale))
           return (
             // The route in focus carries Go in its own row, with relative time delta vs fastest option.
             <div className="directions">
               {directions.routes.map((route, index) => {
-                const deltaMinutes = Math.round(((route.seconds - fastestSeconds) * scale) / 60)
-                const isFastest = route.seconds <= fastestSeconds + 1
+                const routeGameSeconds = route.gameSeconds ?? route.seconds * scale
+                const routeGameLength = route.gameLength ?? route.length * scale
+                const deltaMinutes = Math.round((routeGameSeconds - fastestGameSeconds) / 60)
+                const isFastest = routeGameSeconds <= fastestGameSeconds + scale
                 return (
                   <div key={index} className="direction" data-picked={index === directions.picked || undefined}>
                     <button type="button" className="direction-pick" onClick={() => pick(index)}>
                       <span className="direction-top">
-                        <span className="direction-time">{formatTripTime((route.seconds * scale) / 60, text)}</span>
+                        <span className="direction-time">{formatTripTime(routeGameSeconds / 60, text)}</span>
                         {directions.routes.length > 1 && (
                           <span className={`direction-delta${isFastest ? ' best' : ''}`}>
                             {isFastest
@@ -531,7 +533,7 @@ function PlaceCard({
                       </span>
                       <span className="direction-detail">
                         <span className="direction-plan-tag">{text.destinations.plans[route.plan]}</span>
-                        <span>{formatTripDistance(route.length * scale, text.decimal, mph)}</span>
+                        <span>{formatTripDistance(routeGameLength, text.decimal, mph)}</span>
                       </span>
                     </button>
                     {index === directions.picked && (

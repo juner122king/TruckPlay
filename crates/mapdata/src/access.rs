@@ -237,12 +237,34 @@ mod tests {
 
     fn road(from: u32, to: u32, item: u32, class: RoadClass, invisible: bool) -> [Way; 2] {
         let length = 100.0;
-        let way = |from, to| Way { from, to, item, length, class, kind: Kind::Road, minutes: 0.0, invisible, private: false };
+        let way = |from, to| Way {
+            from,
+            to,
+            item,
+            length,
+            class,
+            kind: Kind::Road,
+            minutes: 0.0,
+            invisible,
+            private: false,
+            scale_kind: crate::routing::ScaleKind::Normal,
+        };
         [way(from, to), way(to, from)]
     }
 
     fn lane(from: u32, to: u32, item: u32) -> Way {
-        Way { from, to, item, length: 100.0, class: RoadClass::Local, kind: Kind::Junction, minutes: 0.0, invisible: false, private: false }
+        Way {
+            from,
+            to,
+            item,
+            length: 100.0,
+            class: RoadClass::Local,
+            kind: Kind::Junction,
+            minutes: 0.0,
+            invisible: false,
+            private: false,
+            scale_kind: crate::routing::ScaleKind::Normal,
+        }
     }
 
     /// A motorway east 0 → 1 → 2 and round again, its exit 1 → 3, a lane 3 — 4 — 5 over the paving at z 100..200, and its way

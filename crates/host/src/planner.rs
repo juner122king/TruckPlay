@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use westplay_mapdata::routing::{self, Graph, Kind, Plan};
+use westplay_mapdata::routing::{self, Graph, Kind, Plan, StartOrigin};
 
 use crate::handover::Hold;
 
@@ -33,6 +33,8 @@ enum AskKind {
     Detours { to: u64, stops: Vec<u64> },
     /// Chained multi-stop preview route through ordered targets (`(uid, optional [x, z] fallback)`).
     Preview { targets: Vec<(u64, Option<[f32; 2]>)> },
+    /// Batch fastest-path road lengths & times from the truck to each target node UID (Freight Market).
+    RoadDistances { targets: Vec<u64> },
 }
 
 /// A request: where the truck is and faces, the map folder to look up on the worker thread, and what to plan.
@@ -86,9 +88,14 @@ pub struct Planner {
     detoured: Receiver<String>,
     /// Multi-stop overview route preview worked out, for the page.
     previewed: Receiver<String>,
+    /// Batch road distances worked out, for the page.
+    distances: Receiver<String>,
     /// The last request's routes, by their place in its list: the one picked is handed to the game.
     pub last: Option<Planned>,
 }
+
+type GraphManifest = (PathBuf, f32, f32);
+type CachedManifest = (Option<std::time::SystemTime>, Option<GraphManifest>);
 
 impl Planner {
     pub fn start() -> Self {
@@ -96,13 +103,12 @@ impl Planner {
         let (answer, planned) = mpsc::channel();
         let (detour_answer, detoured) = mpsc::channel();
         let (preview_answer, previewed) = mpsc::channel();
+        let (distances_answer, distances) = mpsc::channel();
         std::thread::spawn(move || {
             let mut loaded: Option<(PathBuf, Arc<LoadedGraph>)> = None;
-            // Cache `(map_dir -> (manifest_mtime, resolved (graph_path, scale)))` on the worker thread so the STA never does disk I/O.
-            let mut manifest_cache: std::collections::HashMap<
-                PathBuf,
-                (Option<std::time::SystemTime>, Option<(PathBuf, f32)>),
-            > = std::collections::HashMap::new();
+            // Cache `(map_dir -> (manifest_mtime, resolved (graph_path, normal_scale, city_scale)))` on the worker thread so the STA never does disk I/O.
+            let mut manifest_cache: std::collections::HashMap<PathBuf, CachedManifest> =
+                std::collections::HashMap::new();
             loop {
                 let first = if loaded.is_some() {
                     match asked.recv_timeout(IDLE_RELEASE) {
@@ -121,15 +127,16 @@ impl Planner {
                     }
                 };
                 // Only the newest of each kind: the page asks again as the player drags or picks another place.
-                let (mut routes, mut detours_ask, mut preview_ask) = (None, None, None);
+                let (mut routes, mut detours_ask, mut preview_ask, mut distances_ask) = (None, None, None, None);
                 for ask in std::iter::once(first).chain(asked.try_iter()) {
                     match ask.kind {
                         AskKind::Routes { .. } => routes = Some(ask),
                         AskKind::Detours { .. } => detours_ask = Some(ask),
                         AskKind::Preview { .. } => preview_ask = Some(ask),
+                        AskKind::RoadDistances { .. } => distances_ask = Some(ask),
                     }
                 }
-                for ask in routes.into_iter().chain(detours_ask).chain(preview_ask) {
+                for ask in routes.into_iter().chain(detours_ask).chain(preview_ask).chain(distances_ask) {
                     let mtime = std::fs::metadata(ask.map_dir.join("map.json")).and_then(|m| m.modified()).ok();
                     let resolved = match manifest_cache.get(&ask.map_dir) {
                         Some((cached_mtime, cached)) if *cached_mtime == mtime => cached.clone(),
@@ -145,9 +152,9 @@ impl Planner {
                             found
                         }
                     };
-                    if let Some((graph_path, scale)) = resolved {
+                    if let Some((graph_path, normal_scale, city_scale)) = resolved {
                         if loaded.as_ref().is_none_or(|(path, _)| *path != graph_path) {
-                            loaded = read(&graph_path, scale)
+                            loaded = read(&graph_path, normal_scale, city_scale)
                                 .map(|graph| (graph_path, Arc::new(LoadedGraph::from_graph(graph))));
                         }
                     } else {
@@ -165,9 +172,18 @@ impl Planner {
                         AskKind::Preview { targets } => {
                             let message = match &loaded {
                                 Some((_, lg)) => plan_preview(lg, &ask, targets),
-                                None => preview_message(ask.id, &[], 0.0, 0.0),
+                                None => preview_message(ask.id, &[], 0.0, 0.0, 0.0, 0.0),
                             };
                             preview_answer.send(message).is_ok()
+                        }
+                        AskKind::RoadDistances { targets } => {
+                            let pairs = loaded
+                                .as_ref()
+                                .map(|(_, lg)| road_distances(lg, &ask, targets))
+                                .unwrap_or_else(|| vec![None; targets.len()]);
+                            let message =
+                                serde_json::json!({ "type": "roadDistances", "id": ask.id, "distances": pairs });
+                            distances_answer.send(message.to_string()).is_ok()
                         }
                         AskKind::Routes { to, also } => {
                             let planned = match &loaded {
@@ -189,7 +205,7 @@ impl Planner {
                 }
             }
         });
-        Self { asks, planned, detoured, previewed, last: None }
+        Self { asks, planned, detoured, previewed, distances, last: None }
     }
 
     /// Asks for the routes from the truck (at `x`, `z`, facing `heading`, the game's turns) to the map node
@@ -240,6 +256,23 @@ impl Planner {
         self.asks.send(Ask { id, map_dir: maps.join(folder), x, z, facing, kind: AskKind::Preview { targets } }).is_ok()
     }
 
+    /// Asks for batch fastest-path road lengths & times from the truck to each target node UID.
+    /// Returns `false` if the planner thread has stopped.
+    pub fn ask_road_distances(
+        &self,
+        id: u32,
+        maps: &Path,
+        folder: &str,
+        (x, z, heading): (f32, f32, f32),
+        targets: Vec<u64>,
+    ) -> bool {
+        let turn = heading * std::f32::consts::TAU;
+        let facing = [-turn.sin(), -turn.cos()];
+        self.asks
+            .send(Ask { id, map_dir: maps.join(folder), x, z, facing, kind: AskKind::RoadDistances { targets } })
+            .is_ok()
+    }
+
     /// Detours worked out since last asked, for the page.
     pub fn detours(&self) -> Option<String> {
         self.detoured.try_iter().last()
@@ -248,6 +281,11 @@ impl Planner {
     /// Latest multi-stop overview preview worked out, for the page.
     pub fn preview(&self) -> Option<String> {
         self.previewed.try_iter().last()
+    }
+
+    /// Latest batch road distances worked out, for the page.
+    pub fn road_distances(&self) -> Option<String> {
+        self.distances.try_iter().last()
     }
 
     /// Routes planned since last asked, for the page.
@@ -259,28 +297,43 @@ impl Planner {
     }
 }
 
-/// The road graph beside the map in `folder` (the tiles its `map.json` names), and the map's scale between towns
-/// (its `scale`: `null`, not read, is ETS2's, as the cab takes it).
-fn graph_of(folder: &Path) -> Option<(PathBuf, f32)> {
+/// The road graph beside the map in `folder` (the tiles its `map.json` names), and the map's scales
+/// (`scale`: intercity scale, `cityScale`: urban/slow-time scale).
+fn graph_of(folder: &Path) -> Option<GraphManifest> {
     let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(folder.join("map.json")).ok()?).ok()?;
     let path = folder.join(manifest.get("tiles")?.as_str()?).join(routing::FILE);
     let scale = manifest.get("scale").and_then(serde_json::Value::as_f64).map_or(routing::DEFAULT_SCALE, |s| s as f32);
-    path.is_file().then_some((path, scale))
+    let city_scale =
+        manifest.get("cityScale").and_then(serde_json::Value::as_f64).map_or(routing::DEFAULT_CITY_SCALE, |s| s as f32);
+    path.is_file().then_some((path, scale, city_scale))
 }
 
-fn read(path: &Path, scale: f32) -> Option<Graph> {
+fn read(path: &Path, normal_scale: f32, city_scale: f32) -> Option<Graph> {
     let started = std::time::Instant::now();
     let file = std::fs::File::open(path).ok()?;
     match Graph::read(&mut std::io::BufReader::new(file)) {
         Ok(graph) => {
             crate::log!("routes: road graph read in {:.1?}: {} nodes", started.elapsed(), graph.nodes.len());
-            Some(graph.with_scale(scale))
+            Some(graph.with_scales(normal_scale, city_scale, routing::UK_SCALE))
         }
         Err(e) => {
             crate::log!("routes: road graph unreadable: {e}");
             None
         }
     }
+}
+
+fn without_approach(origin: StartOrigin) -> StartOrigin {
+    StartOrigin { approach_phys_m: 0.0, approach_phys_s: 0.0, approach_game_m: 0.0, approach_game_s: 0.0, ..origin }
+}
+
+fn candidate_starts(loaded: &LoadedGraph, ask: &Ask) -> impl Iterator<Item = StartOrigin> {
+    let all = starts(loaded, ask);
+    let mut out: Vec<StartOrigin> = all.iter().copied().take(STARTS_TRIED).collect();
+    if let Some(fallback) = all.into_iter().skip(STARTS_TRIED).find(|o| o.incoming_item.is_none()) {
+        out.push(fallback);
+    }
+    out.into_iter()
 }
 
 fn plan(loaded: &LoadedGraph, ask: &Ask, to_uid: u64, also_uid: Option<u64>) -> Planned {
@@ -297,10 +350,11 @@ fn plan(loaded: &LoadedGraph, ask: &Ask, to_uid: u64, also_uid: Option<u64>) -> 
     // From the likeliest start on: one cut off from the roads (a hidden road over the motorway, owner
     // 2026-10-22: no routes at all) reaches nothing, and the next is tried.
     let also = also_uid.and_then(|also| graph.node(also));
-    let offered = starts(loaded, ask)
-        .into_iter()
-        .take(STARTS_TRIED)
-        .map(|from| graph.routes(from, also.map_or(to, |also| graph.further_end(from, to, also)), ROUTES))
+    let offered = candidate_starts(loaded, ask)
+        .map(|from| {
+            let from = without_approach(from);
+            graph.routes_from(from, also.map_or(to, |also| graph.further_end(from.node, to, also)), ROUTES)
+        })
         .find(|offered| !offered.is_empty())
         .unwrap_or_default();
     crate::log!("routes: {} planned in {:.1?}", offered.len(), started.elapsed());
@@ -329,7 +383,7 @@ fn plan(loaded: &LoadedGraph, ask: &Ask, to_uid: u64, also_uid: Option<u64>) -> 
 fn plan_preview(loaded: &LoadedGraph, ask: &Ask, targets: &[(u64, Option<[f32; 2]>)]) -> String {
     let graph = &loaded.graph;
     if targets.is_empty() {
-        return preview_message(ask.id, &[], 0.0, 0.0);
+        return preview_message(ask.id, &[], 0.0, 0.0, 0.0, 0.0);
     }
     let resolved: Option<Vec<u32>> = targets
         .iter()
@@ -338,30 +392,34 @@ fn plan_preview(loaded: &LoadedGraph, ask: &Ask, targets: &[(u64, Option<[f32; 2
         })
         .collect();
     let Some(target_nodes) = resolved else {
-        return preview_message(ask.id, &[], 0.0, 0.0);
+        return preview_message(ask.id, &[], 0.0, 0.0, 0.0, 0.0);
     };
     let started = std::time::Instant::now();
     let no_penalty = std::collections::HashMap::new();
-    for start in starts(loaded, ask).into_iter().take(STARTS_TRIED) {
-        let mut cur = start;
+    for start in candidate_starts(loaded, ask) {
+        let mut cur = without_approach(start);
         let mut line: Vec<[f32; 2]> = Vec::new();
         let mut length = 0.0_f32;
         let mut seconds = 0.0_f32;
+        let mut game_length = 0.0_f32;
+        let mut game_seconds = 0.0_f32;
         let mut ok = true;
         for &next in &target_nodes {
-            if cur == next {
+            if cur.node == next {
                 if line.is_empty() {
-                    let node = graph.nodes[cur as usize];
+                    let node = graph.nodes[cur.node as usize];
                     line.push([node.x, node.z]);
                 }
                 continue;
             }
-            let Some(leg) = graph.route(cur, next, Plan::Fastest, &no_penalty) else {
+            let Some(leg) = graph.route_from(cur, next, Plan::Fastest, &no_penalty) else {
                 ok = false;
                 break;
             };
             length += leg.length;
             seconds += leg.seconds;
+            game_length += leg.game_length;
+            game_seconds += leg.game_seconds;
             if let Some(&first) = leg.ways.first() {
                 let node = graph.nodes[graph.ways[first as usize].from as usize];
                 let pt = [node.x, node.z];
@@ -373,7 +431,7 @@ fn plan_preview(loaded: &LoadedGraph, ask: &Ask, targets: &[(u64, Option<[f32; 2
                 let node = graph.nodes[graph.ways[way as usize].to as usize];
                 line.push([node.x, node.z]);
             }
-            cur = next;
+            cur = StartOrigin::at_node(next);
         }
         if ok && line.len() >= 2 {
             crate::log!(
@@ -382,21 +440,59 @@ fn plan_preview(loaded: &LoadedGraph, ask: &Ask, targets: &[(u64, Option<[f32; 2
                 line.len(),
                 started.elapsed()
             );
-            return preview_message(ask.id, &line, length, seconds);
+            return preview_message(ask.id, &line, length, seconds, game_length, game_seconds);
         }
     }
-    preview_message(ask.id, &[], 0.0, 0.0)
+    preview_message(ask.id, &[], 0.0, 0.0, 0.0, 0.0)
 }
 
-fn preview_message(id: u32, line: &[[f32; 2]], length: f32, seconds: f32) -> String {
+fn preview_message(
+    id: u32,
+    line: &[[f32; 2]],
+    length: f32,
+    seconds: f32,
+    game_length: f32,
+    game_seconds: f32,
+) -> String {
     serde_json::json!({
         "type": "routePreview",
         "id": id,
         "line": line,
         "length": length,
         "seconds": seconds,
+        "gameLength": game_length,
+        "gameSeconds": game_seconds,
     })
     .to_string()
+}
+
+/// Fastest-path `[game_length_m, game_seconds, phys_length_m]` from the truck to each target UID.
+fn road_distances(loaded: &LoadedGraph, ask: &Ask, targets: &[u64]) -> Vec<Option<[f32; 3]>> {
+    let graph = &loaded.graph;
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let nodes: Vec<Option<u32>> = targets.iter().map(|&uid| (uid != 0).then(|| graph.node(uid)).flatten()).collect();
+    let known: Vec<u32> = nodes.iter().flatten().copied().collect();
+    if known.is_empty() {
+        return vec![None; targets.len()];
+    }
+    let started = std::time::Instant::now();
+    for start in candidate_starts(loaded, ask) {
+        let found = graph.road_distances_from(start, &known);
+        let reached = found.iter().filter(|entry| entry.is_some()).count();
+        if reached > 0 {
+            crate::log!("routes: road distances ({reached}/{} targets) in {:.1?}", targets.len(), started.elapsed());
+            let mut iter = found.into_iter();
+            return nodes
+                .iter()
+                .map(|node| {
+                    node.and_then(|_| iter.next().flatten().map(|d| [d.game_length, d.game_seconds, d.phys_length]))
+                })
+                .collect();
+        }
+    }
+    vec![None; targets.len()]
 }
 
 /// What stopping at each of `stops` adds to the trip (seconds on the map's ground; `None`: unknown).
@@ -407,7 +503,7 @@ fn detours(loaded: &LoadedGraph, ask: &Ask, to_uid: u64, stops: &[u64]) -> Vec<O
     };
     let nodes: Vec<Option<u32>> = stops.iter().map(|&uid| graph.node(uid)).collect();
     let known: Vec<u32> = nodes.iter().flatten().copied().collect();
-    let mut found = graph.detours(from, to, &known).into_iter();
+    let mut found = graph.detours(from.node, to, &known).into_iter();
     nodes.iter().map(|node| node.and_then(|_| found.next().flatten())).collect()
 }
 
@@ -415,11 +511,11 @@ fn detours(loaded: &LoadedGraph, ask: &Ask, to_uid: u64, stops: &[u64]) -> Vec<O
 /// nearest road first (owner 2026-10-22: the nearest node ahead was a hidden road's over the motorway, 58 m
 /// off, the motorway's own 238 m on); then the nodes within reach a way leaves, those ahead of it first,
 /// each nearest first; then the nearest.
-fn starts(loaded: &LoadedGraph, ask: &Ask) -> Vec<u32> {
+fn starts(loaded: &LoadedGraph, ask: &Ask) -> Vec<StartOrigin> {
     let graph = &loaded.graph;
     let ahead = |x: f32, z: f32| (x - ask.x) * ask.facing[0] + (z - ask.z) * ask.facing[1] > 0.0;
     let on_road_sq = ON_ROAD * ON_ROAD;
-    let mut on: Vec<(u32, f32)> = graph
+    let mut on: Vec<(StartOrigin, f32)> = graph
         .ways
         .iter()
         .filter(|way| way.kind != Kind::Ferry)
@@ -447,7 +543,24 @@ fn starts(loaded: &LoadedGraph, ask: &Ask) -> Vec<u32> {
             let ox = a.x + along * dx - ask.x;
             let oz = a.z + along * dz - ask.z;
             let off_sq = ox * ox + oz * oz;
-            (off_sq <= on_road_sq).then_some((way.to, off_sq.sqrt()))
+            if off_sq > on_road_sq {
+                return None;
+            }
+            let rem_phys = if way.length > 0.0 { (1.0 - along) * way.length } else { 0.0 };
+            let rem_phys_s = rem_phys / Graph::way_speed(way);
+            let w_scale = graph.way_scale(way);
+            Some((
+                StartOrigin {
+                    node: way.to,
+                    incoming_item: Some(way.item),
+                    incoming_private: Some(way.private),
+                    approach_phys_m: rem_phys,
+                    approach_phys_s: rem_phys_s,
+                    approach_game_m: rem_phys * w_scale,
+                    approach_game_s: rem_phys_s * w_scale,
+                },
+                off_sq.sqrt(),
+            ))
         })
         .collect();
     on.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -474,11 +587,14 @@ fn starts(loaded: &LoadedGraph, ask: &Ask) -> Vec<u32> {
         })
         .collect();
     near.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)));
-    let mut starts: Vec<u32> = Vec::new();
-    let near = near.into_iter().map(|(n, _, distance)| (n, distance));
-    for n in on.into_iter().chain(near).map(|(n, _)| n).chain(graph.nearest(ask.x, ask.z)) {
-        if !starts.contains(&n) {
-            starts.push(n);
+    let mut starts: Vec<StartOrigin> = Vec::new();
+    let unrestricted = near
+        .into_iter()
+        .map(|(n, _, _)| StartOrigin::at_node(n))
+        .chain(graph.nearest(ask.x, ask.z).map(StartOrigin::at_node));
+    for origin in on.into_iter().map(|(o, _)| o).chain(unrestricted) {
+        if !starts.iter().any(|known| known.node == origin.node && known.incoming_item == origin.incoming_item) {
+            starts.push(origin);
         }
     }
     starts
@@ -516,6 +632,8 @@ fn routes_message(id: u32, planned: Option<(&Graph, &Vec<(Plan, routing::Route)>
                         "plan": plan_name(*plan),
                         "length": route.length,
                         "seconds": route.seconds,
+                        "gameLength": route.game_length,
+                        "gameSeconds": route.game_seconds,
                         "line": line,
                     })
                 })
@@ -537,7 +655,7 @@ fn plan_name(plan: Plan) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use westplay_mapdata::routing::{Kind, Node, Way};
+    use westplay_mapdata::routing::{Kind, Node, ScaleKind, Way};
     use westplay_mapdata::world::RoadClass;
 
     #[test]
@@ -554,6 +672,7 @@ mod tests {
             minutes: 0.0,
             invisible: false,
             private: false,
+            scale_kind: ScaleKind::Normal,
         };
         let loaded = LoadedGraph::from_graph(Graph::new(
             nodes,
@@ -569,7 +688,7 @@ mod tests {
             facing: [-turn.sin(), -turn.cos()],
             kind: AskKind::Routes { to: 102, also: None },
         };
-        assert_eq!(starts(&loaded, &ask).first(), Some(&1));
+        assert_eq!(starts(&loaded, &ask).first().map(|o| o.node), Some(1));
         let planned = plan(&loaded, &ask, 102, None);
         assert_eq!(planned.routes, vec![vec![101, 102]]);
         let message: serde_json::Value = serde_json::from_str(&planned.message).unwrap();
@@ -599,6 +718,7 @@ mod tests {
             minutes: 0.0,
             invisible: false,
             private: false,
+            scale_kind: ScaleKind::Normal,
         };
         let ways = vec![
             road(0, 1, 0, 400.0),
@@ -618,12 +738,13 @@ mod tests {
             facing: [-turn.sin(), -turn.cos()],
             kind: AskKind::Routes { to: 104, also: None },
         };
-        assert_eq!(starts(&loaded, &ask).first(), Some(&1));
+        assert_eq!(starts(&loaded, &ask).first().map(|o| o.node), Some(1));
         assert_eq!(plan(&loaded, &ask, 104, None).routes, vec![vec![101, 104]]);
         // Off every road (a yard beside the overpass's node 3): the nodes near, nearest first; 3 reaches
         // nothing, so the route comes from the next, the motorway's 0.
         let ask = Ask { x: 50.0, z: 40.0, ..ask };
-        assert_eq!(starts(&loaded, &ask)[..2], [3, 0]);
+        let first_two: Vec<u32> = starts(&loaded, &ask).into_iter().take(2).map(|o| o.node).collect();
+        assert_eq!(first_two, [3, 0]);
         assert_eq!(plan(&loaded, &ask, 104, None).routes, vec![vec![100, 101, 104]]);
     }
 
@@ -641,6 +762,7 @@ mod tests {
             minutes: 0.0,
             invisible: false,
             private: false,
+            scale_kind: ScaleKind::Normal,
         };
         let loaded = LoadedGraph::from_graph(Graph::new(
             nodes,
@@ -697,6 +819,112 @@ mod tests {
     /// crossing, and no routes at all on a toll plaza's approach). `WESTPLAY_GRAPH`: the map's
     /// `route-graph.bin`; `WESTPLAY_ROUTES`: the game's routes as `examples/route_dump` wrote them;
     /// `WESTPLAY_CASE`: `<route number> <truck x> <truck z> <destination uid hex>`, the truck heading along
+    #[test]
+    fn road_distances_falls_back_from_cutoff_start_and_maps_unknown_targets_to_none() {
+        // Cutoff overpass 2-3 beside motorway 0 -> 1 -> 4; truck parked near cutoff node 3.
+        let nodes = vec![
+            Node { uid: 100, x: 0.0, z: 0.0 },
+            Node { uid: 101, x: 400.0, z: 0.0 },
+            Node { uid: 102, x: 50.0, z: -200.0 },
+            Node { uid: 103, x: 50.0, z: 50.0 },
+            Node { uid: 104, x: 900.0, z: 0.0 },
+        ];
+        let road = |from, to, item, length| Way {
+            from,
+            to,
+            item,
+            length,
+            class: RoadClass::Local,
+            kind: Kind::Road,
+            minutes: 0.0,
+            invisible: false,
+            private: false,
+            scale_kind: ScaleKind::Normal,
+        };
+        let ways = vec![
+            road(0, 1, 0, 400.0),
+            road(1, 0, 0, 400.0),
+            road(1, 4, 1, 500.0),
+            road(4, 1, 1, 500.0),
+            road(2, 3, 2, 250.0),
+            road(3, 2, 2, 250.0),
+        ];
+        let loaded = LoadedGraph::from_graph(Graph::new(nodes, ways));
+        let turn = 0.75 * std::f32::consts::TAU;
+        let ask = Ask {
+            id: 7,
+            map_dir: PathBuf::new(),
+            x: 50.0,
+            z: 40.0,
+            facing: [-turn.sin(), -turn.cos()],
+            kind: AskKind::RoadDistances { targets: vec![104, 999, 101] },
+        };
+        let pairs = road_distances(&loaded, &ask, &[104, 999, 101]);
+        // [game_length_m, game_seconds, phys_length_m]
+        assert!((pairs[0].unwrap()[2] - 900.0).abs() < 1e-3);
+        assert!((pairs[0].unwrap()[0] - 900.0 * 19.0).abs() < 1e-2);
+        assert!(pairs[1].is_none());
+        assert!((pairs[2].unwrap()[2] - 400.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn road_distances_avoids_illegal_u_turn_uses_mixed_scale_and_falls_back_on_dead_end() {
+        // Highway 0(x=0) <-> 1(x=100) (item 0, 19x) -> junction loop 1 -> 2(100,100) -> 0 (19x, 150m each)
+        // -> city road 0 -> 3(-500,0) (item 3, 3x, 500m).
+        // Truck at x=60 facing east (40m before node 1 on item 0). Target 3 is behind it: must go via loop!
+        let nodes = vec![
+            Node { uid: 100, x: 0.0, z: 0.0 },
+            Node { uid: 101, x: 100.0, z: 0.0 },
+            Node { uid: 102, x: 50.0, z: 100.0 },
+            Node { uid: 103, x: -500.0, z: 0.0 },
+        ];
+        let way = |from, to, item, length, kind, scale_kind| Way {
+            from,
+            to,
+            item,
+            length,
+            class: RoadClass::Local,
+            kind,
+            minutes: 0.0,
+            invisible: false,
+            private: false,
+            scale_kind,
+        };
+        let ways = vec![
+            way(0, 1, 0, 100.0, Kind::Road, ScaleKind::Normal),
+            way(1, 0, 0, 100.0, Kind::Road, ScaleKind::Normal),
+            way(1, 2, 1, 150.0, Kind::Junction, ScaleKind::Normal),
+            way(2, 0, 2, 150.0, Kind::Junction, ScaleKind::Normal),
+            way(0, 3, 3, 500.0, Kind::Road, ScaleKind::City),
+            way(3, 0, 3, 500.0, Kind::Road, ScaleKind::City),
+        ];
+        let loaded = LoadedGraph::from_graph(Graph::new(nodes, ways));
+        let turn = 0.75 * std::f32::consts::TAU;
+        let ask = Ask {
+            id: 1,
+            map_dir: PathBuf::new(),
+            x: 60.0,
+            z: 0.0,
+            facing: [-turn.sin(), -turn.cos()],
+            kind: AskKind::RoadDistances { targets: vec![103] },
+        };
+        let res = road_distances(&loaded, &ask, &[103])[0].unwrap();
+        // phys: 40 (approach) + 150 + 150 + 500 = 840m; game: 340*19 + 500*3 = 6460 + 1500 = 7960m.
+        assert!((res[2] - 840.0).abs() < 1e-2, "phys={}", res[2]);
+        assert!((res[0] - 7960.0).abs() < 1e-1, "game={}", res[0]);
+
+        // Dead-end road: 0 <-> 1 only; truck at x=60 facing east (toward dead-end node 1) asking for node 0.
+        // The directional start (1, Some(0)) cannot reach 0, so candidate_starts falls back to (1, None).
+        let dead_nodes = vec![Node { uid: 100, x: 0.0, z: 0.0 }, Node { uid: 101, x: 100.0, z: 0.0 }];
+        let dead_ways = vec![
+            way(0, 1, 0, 100.0, Kind::Road, ScaleKind::Normal),
+            way(1, 0, 0, 100.0, Kind::Road, ScaleKind::Normal),
+        ];
+        let dead_loaded = LoadedGraph::from_graph(Graph::new(dead_nodes, dead_ways));
+        let dead_res = road_distances(&dead_loaded, &ask, &[100])[0].unwrap();
+        assert!((dead_res[2] - 100.0).abs() < 1e-2);
+    }
+
     /// the game's route from it.
     #[test]
     #[ignore = "reads a player's map and recorded routes"]
@@ -705,8 +933,9 @@ mod tests {
         // The map's scale: its map.json's, beside the graph's folder.
         let path = PathBuf::from(var("WESTPLAY_GRAPH"));
         let manifest = path.parent().and_then(Path::parent).and_then(graph_of);
-        let scale = manifest.map_or(routing::DEFAULT_SCALE, |(_, scale)| scale);
-        let loaded = LoadedGraph::from_graph(read(&path, scale).expect("the graph"));
+        let (scale, city_scale) =
+            manifest.map_or((routing::DEFAULT_SCALE, routing::DEFAULT_CITY_SCALE), |(_, s, c)| (s, c));
+        let loaded = LoadedGraph::from_graph(read(&path, scale, city_scale).expect("the graph"));
         let graph = &loaded.graph;
         let case = var("WESTPLAY_CASE");
         let words: Vec<&str> = case.split_whitespace().collect();
@@ -720,8 +949,8 @@ mod tests {
         let length = (on.1 - first.1).hypot(on.2 - first.2);
         let facing = [(on.1 - first.1) / length, (on.2 - first.2) / length];
         let ask = Ask { id: 1, map_dir: PathBuf::new(), x, z, facing, kind: AskKind::Routes { to, also: None } };
-        for &n in starts(&loaded, &ask).iter().take(3) {
-            let node = graph.nodes[n as usize];
+        for origin in starts(&loaded, &ask).iter().take(3) {
+            let node = graph.nodes[origin.node as usize];
             println!("start candidate {:x} ({:.0}, {:.0})", node.uid, node.x, node.z);
         }
         let planned = plan(&loaded, &ask, to, None);

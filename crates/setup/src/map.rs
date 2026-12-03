@@ -66,7 +66,8 @@ use crate::profiles::{Mod, Profile};
 /// 45: resolve actual model/material overrides from the full active mod stack and read older PMD/PMG layouts.
 /// 46: upstream 2.4.0's damaged-mod tolerance, dependency manifests and indexed sea tiles.
 /// 47: fixed speed cameras extracted from hookup locators (speed_cameras.json).
-pub const BUILDER_VERSION: u32 = 47;
+/// 48: route-graph.bin v2 embeds per-segment map scale kinds (City 3x / UK 15x / Normal) and cityScale.
+pub const BUILDER_VERSION: u32 = 48;
 /// The builders whose change reached only maps that left a mod out (15: mods read that were left out before): a map that
 /// left none out, built by a builder since which there were only these, is as today's, and is kept (a mod's old prefabs
 /// it skipped are drawn once it's built again for another reason). Every other builder builds every map again. (Until

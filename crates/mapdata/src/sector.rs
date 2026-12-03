@@ -265,6 +265,8 @@ pub enum ItemData {
         dlc_guard: u8,
         /// The company (`company.permanent.*`), a token.
         company: u64,
+        /// The city (`city.*`) this depot belongs to in the game economy, a token (0 if unset).
+        city: u64,
         prefab: u64,
         node: u64,
     },
@@ -621,32 +623,32 @@ fn parse_item(
         // its spots in six lists.
         COMPANY if version < COMPANY_SPOTS => {
             let company = r.u64()?;
-            r.skip(8)?; // the city it belongs to
+            let city = r.u64()?;
             let prefab = r.u64()?;
             let node = r.u64()?;
             for _ in 0..OLD_COMPANY_SPOT_LISTS {
                 let spots = r.count()?;
                 r.skip_records(spots, 8)?;
             }
-            ItemData::Company { dlc_guard: flags[1], company, prefab, node }
+            ItemData::Company { dlc_guard: flags[1], company, city, prefab, node }
         }
         COMPANY if version < REORDERED => {
             let company = r.u64()?;
-            r.skip(8)?; // the city it belongs to
+            let city = r.u64()?;
             let prefab = r.u64()?;
             let node = r.u64()?;
             let spots = r.count()?;
             r.skip_records(spots, 0x0c)?;
-            ItemData::Company { dlc_guard: flags[1], company, prefab, node }
+            ItemData::Company { dlc_guard: flags[1], company, city, prefab, node }
         }
         COMPANY => {
-            r.skip(8)?; // the city it belongs to
+            let city = r.u64()?;
             let prefab = r.u64()?;
             let company = r.u64()?;
             let node = r.u64()?;
             let spots = r.count()?;
             r.skip_records(spots, 0x0c)?;
-            ItemData::Company { dlc_guard: flags[1], company, prefab, node }
+            ItemData::Company { dlc_guard: flags[1], company, city, prefab, node }
         }
         FERRY => {
             let port = r.u64()?;
@@ -1148,14 +1150,24 @@ mod tests {
             item(item_type::TERRAIN, 2, [0; 4], &terrain_fields(OLD_TERRAIN_FIELDS)),
         ];
         let parsed = parse(&sector(901, &items, &[])).unwrap();
-        let ItemData::Company { dlc_guard, company, prefab, node } = parsed.items[0].data else { panic!() };
-        assert_eq!((dlc_guard, company, prefab, node), (4, 0xC0, 0xC2, 0xC3));
+        let ItemData::Company { dlc_guard, company, city, prefab, node } = parsed.items[0].data else { panic!() };
+        assert_eq!((dlc_guard, company, city, prefab, node), (4, 0xC0, 0xC1, 0xC2, 0xC3));
         // Its terrain stepped over by size, the file read to its end.
         assert!(matches!(parsed.items[1].data, ItemData::Other));
-        // Today's company order and terrain size, from 903 on.
-        let today = [item(item_type::TERRAIN, 2, [0; 4], &terrain_fields(0xEE))];
-        assert!(parse(&sector(903, &today, &[])).is_ok());
-        assert!(parse(&sector(901, &today, &[])).is_err());
+        // Today's company order (city, prefab, company, node) and terrain size, from 903 on.
+        let mut modern_company = Vec::new();
+        for value in [0xC1u64, 0xC2, 0xC0, 0xC3] {
+            modern_company.extend(value.to_le_bytes());
+        }
+        modern_company.extend(0u32.to_le_bytes());
+        let today = [
+            item(item_type::COMPANY, 3, [0, 7, 0, 0], &modern_company),
+            item(item_type::TERRAIN, 2, [0; 4], &terrain_fields(0xEE)),
+        ];
+        let parsed_today = parse(&sector(903, &today, &[])).unwrap();
+        let ItemData::Company { dlc_guard, company, city, prefab, node } = parsed_today.items[0].data else { panic!() };
+        assert_eq!((dlc_guard, company, city, prefab, node), (7, 0xC0, 0xC1, 0xC2, 0xC3));
+        assert!(parse(&sector(901, &[item(item_type::TERRAIN, 2, [0; 4], &terrain_fields(0xEE))], &[])).is_err());
     }
 
     /// An item's box that can't be one (not finite, the wrong way round, past the game's reach) is a damaged item,
@@ -1220,8 +1232,8 @@ mod tests {
         }
         let items = [item(item_type::COMPANY, 1, [0, 4, 0, 0], &company), map_area(&[1], 0, 0)];
         let parsed = parse(&sector(898, &items, &[])).unwrap();
-        let ItemData::Company { dlc_guard, company, prefab, node } = parsed.items[0].data else { panic!() };
-        assert_eq!((dlc_guard, company, prefab, node), (4, 0xC0, 0xC2, 0xC3));
+        let ItemData::Company { dlc_guard, company, city, prefab, node } = parsed.items[0].data else { panic!() };
+        assert_eq!((dlc_guard, company, city, prefab, node), (4, 0xC0, 0xC1, 0xC2, 0xC3));
         // The item after it found where it starts.
         assert!(matches!(parsed.items[1].data, ItemData::MapArea { .. }));
         // Read as 900's (one list of 12-byte spots), it doesn't fit.

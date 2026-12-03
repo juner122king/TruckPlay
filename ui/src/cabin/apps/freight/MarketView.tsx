@@ -3,7 +3,7 @@ import type { JobInfo, JobMarketSnapshot, Telemetry } from '../../../shared/host
 import type { MapLabel } from '../../maps/mapData'
 import { useMapScale } from '../../maps/mapData'
 import { type Destination, usePlaces } from '../../maps/places'
-import { changeRoute } from '../../maps/routeChange'
+import { askRoadDistances, changeRoute } from '../../maps/routeChange'
 import { requestJobMarketRefresh } from '../../state/gameAction'
 import { go, useLive } from '../../state/store'
 import { useText } from '../../state/text'
@@ -21,6 +21,7 @@ import {
   RouteArrowGlyph,
 } from './glyphs'
 import {
+  collectPickupNodeIds,
   computeMarketView,
   countActiveSheetFilters,
   createPreviewJobMarket,
@@ -37,12 +38,15 @@ import {
   type MarketSortBy,
   type RadiusFilterKm,
   resolvePickupRouteAction,
+  type RoadDistanceMetric,
 } from './market'
 
 const PAGE_BATCH = 40
 const DEFER_RENDER_AFTER = 8
-/** Recompute pickup distances when truck moves more than 20 physical ground metres (~380m game distance). */
+/** Recompute straight-line pickup distances when truck moves more than 20 physical ground metres (~380m game distance). */
 const TRUCK_MOVE_THRESHOLD_M = 20
+/** Re-query offline road-graph distances when truck moves >= 40 physical ground metres (~760m game distance). */
+const ROAD_QUERY_MOVE_M = 40
 /** Below this container width, switch from split master-detail to CarPlay pushed detail view. */
 const NARROW_WIDTH_PX = 780
 
@@ -66,6 +70,7 @@ const QUICK_SORT_OPTIONS: readonly MarketSortBy[] = [
 
 const RADIUS_OPTIONS: readonly RadiusFilterKm[] = ['all', 100, 300, 500]
 const EMPTY_ITEMS: EnrichedJobOffer[] = []
+const EMPTY_NODES: string[] = []
 
 interface MarketViewProps {
   job: JobInfo | null
@@ -160,8 +165,64 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
   const quantizedGameTime = rawGameTime > 0 ? Math.floor(rawGameTime / 5) * 5 : 0
   const nextRestStop = telemetry?.nextRestStop ?? previewBundle?.telemetry.nextRestStop ?? null
   const fuelRangeKm = telemetry?.fuelRange ?? previewBundle?.telemetry.fuelRange ?? null
+  const localScale = telemetry?.localScale ?? null
 
   const placeIndex = useMemo(() => indexMarketPlaces(places), [places])
+  const isQuick = filter.mode === 'quick'
+
+  // Batch-query real road-graph driving distances & travel times for all Freight Market pickup depots.
+  const roadQueryX = livePosX !== null ? Math.round(livePosX / ROAD_QUERY_MOVE_M) * ROAD_QUERY_MOVE_M : null
+  const roadQueryZ = livePosZ !== null ? Math.round(livePosZ / ROAD_QUERY_MOVE_M) * ROAD_QUERY_MOVE_M : null
+  const rawHeading = telemetry?.heading ?? null
+  const roadHeadingBucket = rawHeading !== null ? ((Math.round(rawHeading * 8) % 8) + 8) % 8 : null
+  const pickupNodes = useMemo(
+    () => (snapshot && !isQuick ? collectPickupNodeIds(snapshot, placeIndex) : EMPTY_NODES),
+    [snapshot, placeIndex, isQuick],
+  )
+  const pickupNodesKey = useMemo(() => pickupNodes.join(','), [pickupNodes])
+  const [roadCache, setRoadCache] = useState<{
+    places: readonly Destination[] | null | undefined
+    distances: ReadonlyMap<string, RoadDistanceMetric>
+  } | null>(null)
+  const roadDistances = roadCache && roadCache.places === places ? roadCache.distances : null
+
+  useEffect(() => {
+    if (
+      isQuick ||
+      pickupNodes.length === 0 ||
+      roadQueryX === null ||
+      roadQueryZ === null ||
+      (preview && !liveJobMarket)
+    ) {
+      return
+    }
+    let cancelled = false
+    void askRoadDistances(pickupNodes).then((pairs) => {
+      if (cancelled || pairs.length !== pickupNodes.length) return
+      const next = new Map<string, RoadDistanceMetric>()
+      for (let i = 0; i < pickupNodes.length; i++) {
+        const entry = pairs[i]
+        if (entry && Number.isFinite(entry[0]) && Number.isFinite(entry[1])) {
+          const physM = entry[2]
+          if (physM !== undefined && Number.isFinite(physM)) {
+            next.set(pickupNodes[i], { gameLengthM: entry[0], gameSeconds: entry[1], physLengthM: physM })
+          } else {
+            next.set(pickupNodes[i], {
+              gameLengthM: entry[0] * mapScale,
+              gameSeconds: entry[1] * mapScale,
+              physLengthM: entry[0],
+            })
+          }
+        }
+      }
+      if (next.size > 0) {
+        setRoadCache({ places, distances: next })
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [isQuick, pickupNodesKey, pickupNodes, places, roadQueryX, roadQueryZ, roadHeadingBucket, preview, liveJobMarket])
 
   const computed = useMemo(() => {
     if (!snapshot) return null
@@ -173,7 +234,9 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
       nextRestStopMinutes: nextRestStop,
       fuelRangeKm,
       placeIndex,
+      roadDistances,
       mapScale,
+      localScale,
       labels,
       ownedGarages,
       headquarters,
@@ -188,7 +251,9 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
     nextRestStop,
     fuelRangeKm,
     placeIndex,
+    roadDistances,
     mapScale,
+    localScale,
     labels,
     ownedGarages,
     headquarters,
@@ -196,7 +261,6 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
     isZh,
   ])
 
-  const isQuick = filter.mode === 'quick'
   const sortOptions = isQuick ? QUICK_SORT_OPTIONS : FREIGHT_SORT_OPTIONS
   const items = computed?.items ?? EMPTY_ITEMS
 
@@ -321,9 +385,16 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
         answer = await changeRoute(action, offer.pickupPlace.node)
       }
       if (answer === 'done' || answer === 'alreadyThere') {
+        const isCityFallback = !offer.matchedDepot
         setFeedback({
-          tone: 'good',
-          text: action === 'addStop' ? mk.navSuccessStop(targetLabel) : mk.navSuccessGo(targetLabel),
+          tone: isCityFallback ? 'warn' : 'good',
+          text: isCityFallback
+            ? action === 'addStop'
+              ? mk.navFallbackCityStop(offer.sourceCity, offer.sourceCompany)
+              : mk.navFallbackCityGo(offer.sourceCity, offer.sourceCompany)
+            : action === 'addStop'
+              ? mk.navSuccessStop(targetLabel)
+              : mk.navSuccessGo(targetLabel),
           showMapJump: true,
         })
       } else {
@@ -424,6 +495,13 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
                   : '--'
                 : formatMarketDistance(offer.pickupDistanceKm, mph)}
             </strong>
+            {!isQuick && offer.pickupStraightDistanceKm !== null && (
+              <span className="fr-mk-kpi-sub">
+                {offer.pickupRoadDistanceKm !== null
+                  ? mk.pickupStraightShort(formatMarketDistance(offer.pickupStraightDistanceKm, mph))
+                  : mk.pickupStraightEst}
+              </span>
+            )}
           </div>
         </div>
 
@@ -703,8 +781,15 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
                             ·
                           </span>
                           <span className={item.pickupDistanceKm <= 80 ? 'tone-good' : undefined}>
-                            {mk.pickupAway(formatMarketDistance(item.pickupDistanceKm, mph))}
+                            {item.pickupRoadDistanceKm !== null
+                              ? mk.pickupAway(formatMarketDistance(item.pickupRoadDistanceKm, mph))
+                              : mk.pickupStraightShort(formatMarketDistance(item.pickupDistanceKm, mph))}
                           </span>
+                          {item.pickupRoadDistanceKm !== null && item.pickupStraightDistanceKm !== null && (
+                            <span className="fr-mk-meta-sub">
+                              {mk.pickupStraightParen(formatMarketDistance(item.pickupStraightDistanceKm, mph))}
+                            </span>
+                          )}
                         </>
                       )}
                       {isQuick && item.remainingMinutes !== null && (

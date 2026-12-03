@@ -32,7 +32,21 @@ use crate::world::{Definitions, Map, Prefabs, RoadClass};
 /// The graph's file, beside the map's tiles.
 pub const FILE: &str = "route-graph.bin";
 const MAGIC: &[u8; 4] = b"WPRG";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+const LEGACY_VERSION: u32 = 1;
+
+/// Which map-scale regime applies to a road or junction segment, matching the game's `Node.flags` / `slow_time` rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ScaleKind {
+    /// Intercity scale (`map/<map>.mbd` normal scale: 19.0 in ETS2, 20.0 in ATS).
+    #[default]
+    Normal = 0,
+    /// Urban / slow-time scale (`Node.flags` bit 25 or `slow_time: true`: 3.0).
+    City = 1,
+    /// United Kingdom scale on the ETS2 `europe` map (`country_id == 10`: 15.0).
+    Uk = 2,
+}
 
 /// A place the graph's ways meet: a map node.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,6 +82,8 @@ pub struct Way {
     pub invisible: bool,
     /// A private road: only a route that starts or ends on it goes along it ([`Stage`]); a waypoint never goes on it.
     pub private: bool,
+    /// Which distance/time scale regime the game applies to this segment.
+    pub scale_kind: ScaleKind,
 }
 
 pub struct Graph {
@@ -82,6 +98,10 @@ pub struct Graph {
     /// How many times faster the game's clock runs than the map's ground is driven between towns: its crossings' times
     /// are in its clock ([`Graph::with_scale`]).
     scale: f32,
+    /// Urban / slow-time scale (`Node.flags` bit 25, typically 3.0).
+    city_scale: f32,
+    /// United Kingdom scale on the `europe` map (`country_id == 10`, 15.0).
+    uk_scale: f32,
     /// The least each plan can cost a metre in a straight line, by [`Plan::index`]: A*'s estimate (made when first
     /// needed).
     least: std::sync::OnceLock<[f32; 4]>,
@@ -89,6 +109,12 @@ pub struct Graph {
 
 /// A map's scale between towns where its own isn't known ([`Graph::with_scale`]): ETS2's, as the cab takes it.
 pub const DEFAULT_SCALE: f32 = 19.0;
+/// Urban / slow-time scale used inside cities and rest/service areas.
+pub const DEFAULT_CITY_SCALE: f32 = 3.0;
+/// United Kingdom scale used on ETS2's `europe` map (`country_id == 10`).
+pub const UK_SCALE: f32 = 15.0;
+/// SCS `country_id` for United Kingdom (`def/country/uk.sui`).
+pub const UK_COUNTRY_ID: u8 = 10;
 
 impl Graph {
     pub fn new(nodes: Vec<Node>, ways: Vec<Way>) -> Self {
@@ -107,7 +133,18 @@ impl Graph {
         }
         let by_uid = nodes.iter().enumerate().map(|(index, node)| (node.uid, index as u32)).collect();
         let (arriving, least) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
-        Self { nodes, ways, start: counts, leaving, by_uid, arriving, scale: DEFAULT_SCALE, least }
+        Self {
+            nodes,
+            ways,
+            start: counts,
+            leaving,
+            by_uid,
+            arriving,
+            scale: DEFAULT_SCALE,
+            city_scale: DEFAULT_CITY_SCALE,
+            uk_scale: UK_SCALE,
+            least,
+        }
     }
 
     /// The graph of a map whose scale between towns is `scale` (its `.mbd`'s, as export.rs reads it: ETS2's 19,
@@ -117,6 +154,61 @@ impl Graph {
         self.scale = scale;
         self.least = std::sync::OnceLock::new();
         self
+    }
+
+    /// Sets the intercity, urban (`slow_time` / bit 25), and UK (`country_id == 10`) map scales.
+    pub fn with_scales(mut self, normal: f32, city: f32, uk: f32) -> Self {
+        self.scale = normal;
+        self.city_scale = city;
+        self.uk_scale = uk;
+        self.least = std::sync::OnceLock::new();
+        self
+    }
+
+    /// The configured `(normal, city, uk)` map scales.
+    pub fn scales(&self) -> (f32, f32, f32) {
+        (self.scale, self.city_scale, self.uk_scale)
+    }
+
+    /// The game-world scale multiplier for `way`.
+    pub fn way_scale(&self, way: &Way) -> f32 {
+        match way.scale_kind {
+            ScaleKind::Normal => self.scale,
+            ScaleKind::City => self.city_scale,
+            ScaleKind::Uk => self.uk_scale,
+        }
+    }
+
+    /// Game-scaled length of `way` in metres (ferry/train crossings contribute `0.0`, matching GPS `navigation.distance`).
+    pub fn way_game_length(&self, way: &Way) -> f32 {
+        if way.kind == Kind::Ferry { 0.0 } else { way.length * self.way_scale(way) }
+    }
+
+    /// Game-clock travel time of `way` in seconds (crossings use `way.minutes * 60.0`; roads/junctions scale physical time).
+    pub fn way_game_seconds(&self, way: &Way) -> f32 {
+        if way.kind == Kind::Ferry { way.minutes * 60.0 } else { seconds(way, self.scale) * self.way_scale(way) }
+    }
+
+    /// Typical physical speed of `way` on the map's ground (metres per second).
+    pub fn way_speed(way: &Way) -> f32 {
+        speed(way)
+    }
+
+    /// Effective scale at `node` from its incident non-ferry ways (`city_scale` if any urban way touches it, else `uk_scale` / `normal`).
+    pub fn node_scale(&self, node: u32) -> f32 {
+        let mut found_uk = false;
+        for &way_idx in self.leaving(node).iter().chain(self.arriving(node)) {
+            let way = &self.ways[way_idx as usize];
+            if way.kind == Kind::Ferry {
+                continue;
+            }
+            match way.scale_kind {
+                ScaleKind::City => return self.city_scale,
+                ScaleKind::Uk => found_uk = true,
+                ScaleKind::Normal => {}
+            }
+        }
+        if found_uk { self.uk_scale } else { self.scale }
     }
 
     /// The node of a map node uid.
@@ -153,6 +245,18 @@ impl Graph {
     }
 }
 
+/// Determines the game's per-segment scale regime from `item.nodes[0]` flags and `slow_time` definitions.
+fn scale_kind_of(node0: Option<&crate::sector::Node>, slow_time: bool, uk_enabled: bool) -> ScaleKind {
+    let flags = node0.map_or(0, |n| n.flags);
+    if slow_time || (flags & (1 << 25)) != 0 {
+        ScaleKind::City
+    } else if uk_enabled && ((flags >> 8) & 0xff) as u8 == UK_COUNTRY_ID {
+        ScaleKind::Uk
+    } else {
+        ScaleKind::Normal
+    }
+}
+
 /// Builds the graph of `map` (its junctions' lanes from `prefabs`, its crossings from the game's files).
 pub fn build(
     map: &Map,
@@ -160,7 +264,7 @@ pub fn build(
     prefabs: &mut Prefabs,
     files: &GameFiles,
 ) -> Result<Graph, FileError> {
-    build_telling(map, definitions, prefabs, files, &mut |_| {})
+    build_telling_for_map(map, definitions, prefabs, files, false, &mut |_| {})
 }
 
 /// [`build`], telling how far it has gone through the map's items (0 to 1) as it goes.
@@ -169,6 +273,18 @@ pub fn build_telling(
     definitions: &Definitions,
     prefabs: &mut Prefabs,
     files: &GameFiles,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Graph, FileError> {
+    build_telling_for_map(map, definitions, prefabs, files, false, progress)
+}
+
+/// [`build_telling`], with `uk_enabled` indicating whether `country_id == 10` (UK) uses the 1:15 scale (`europe` map).
+pub fn build_telling_for_map(
+    map: &Map,
+    definitions: &Definitions,
+    prefabs: &mut Prefabs,
+    files: &GameFiles,
+    uk_enabled: bool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Graph, FileError> {
     let mut nodes: Vec<Node> = Vec::new();
@@ -212,6 +328,8 @@ pub fn build_telling(
                 }
                 let invisible = look.is_some_and(|look| look.invisible);
                 let private = look.is_some_and(|look| look.no_vehicles);
+                let slow_time = look.is_some_and(|look| look.slow_time);
+                let scale_kind = scale_kind_of(Some(start), slow_time, uk_enabled);
                 let (Some(a), Some(b)) = (node(*start_node), node(*end_node)) else { continue };
                 for (from, to) in [(a, b), (b, a)] {
                     ways.push(Way {
@@ -224,6 +342,7 @@ pub fn build_telling(
                         minutes: 0.0,
                         invisible,
                         private,
+                        scale_kind,
                     });
                 }
             }
@@ -242,6 +361,11 @@ pub fn build_telling(
                 if count == 0 {
                     continue;
                 }
+                let scale_kind = scale_kind_of(
+                    ends.first().and_then(|uid| map.nodes.get(uid)),
+                    definitions.slow_time_prefabs.contains(model),
+                    uk_enabled,
+                );
                 let world = |own: usize| geometry::prefab_world_node(own, *origin as usize, count);
                 for &(from, to, length) in lanes.iter() {
                     let (Some(&a), Some(&b)) = (ends.get(world(from)), ends.get(world(to))) else { continue };
@@ -256,6 +380,7 @@ pub fn build_telling(
                         minutes: 0.0,
                         invisible: false,
                         private: false,
+                        scale_kind,
                     });
                 }
             }
@@ -285,6 +410,8 @@ pub fn build_telling(
             .map(|n| (n, (nodes[n].x - at.x).hypot(nodes[n].z - at.z)))
             .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((road, length)) = nearest.filter(|&(_, length)| length <= PORT_REACH) {
+            let port_scale =
+                scale_kind_of(map.nodes.get(&at.uid).or_else(|| map.nodes.get(&nodes[road].uid)), false, uk_enabled);
             for (from, to) in [(port, road as u32), (road as u32, port)] {
                 ways.push(Way {
                     from,
@@ -296,6 +423,7 @@ pub fn build_telling(
                     minutes: 0.0,
                     invisible: true,
                     private: false,
+                    scale_kind: port_scale,
                 });
             }
             item += 1;
@@ -315,6 +443,7 @@ pub fn build_telling(
                 minutes,
                 invisible: false,
                 private: false,
+                scale_kind: ScaleKind::Normal,
             });
         }
     }
@@ -376,6 +505,9 @@ impl Graph {
     pub fn write(&self, out: &mut impl Write) -> io::Result<()> {
         out.write_all(MAGIC)?;
         out.write_all(&VERSION.to_le_bytes())?;
+        out.write_all(&self.scale.to_le_bytes())?;
+        out.write_all(&self.city_scale.to_le_bytes())?;
+        out.write_all(&self.uk_scale.to_le_bytes())?;
         out.write_all(&(self.nodes.len() as u32).to_le_bytes())?;
         for node in &self.nodes {
             out.write_all(&node.uid.to_le_bytes())?;
@@ -389,8 +521,12 @@ impl Graph {
             }
             out.write_all(&way.length.to_le_bytes())?;
             out.write_all(&way.minutes.to_le_bytes())?;
-            // A way the player doesn't see in the kind byte's top bit: a graph written before reads as all seen.
-            out.write_all(&[class_byte(way.class), kind_byte(way.kind) | (u8::from(way.private) << 6) | (u8::from(way.invisible) << 7)])?;
+            // bits 0..4: kind, bits 4..6: scale_kind, bit 6: private, bit 7: invisible.
+            let kind_flags = kind_byte(way.kind)
+                | ((way.scale_kind as u8) << 4)
+                | (u8::from(way.private) << 6)
+                | (u8::from(way.invisible) << 7);
+            out.write_all(&[class_byte(way.class), kind_flags])?;
         }
         Ok(())
     }
@@ -399,9 +535,15 @@ impl Graph {
         let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, format!("route graph: {what}"));
         let mut magic = [0u8; 4];
         input.read_exact(&mut magic)?;
-        if &magic != MAGIC || read_u32(input)? != VERSION {
+        let version = read_u32(input)?;
+        if &magic != MAGIC || (version != LEGACY_VERSION && version != VERSION) {
             return Err(bad("not one this WestPlay reads"));
         }
+        let (scale, city_scale, uk_scale) = if version >= VERSION {
+            (read_f32(input)?, read_f32(input)?, read_f32(input)?)
+        } else {
+            (DEFAULT_SCALE, DEFAULT_CITY_SCALE, UK_SCALE)
+        };
         let count = read_u32(input)? as usize;
         let mut nodes = Vec::with_capacity(count.min(1 << 24));
         for _ in 0..count {
@@ -426,12 +568,13 @@ impl Graph {
                 length,
                 minutes,
                 class: byte_class(bytes[0]),
-                kind: byte_kind(bytes[1] & 0x7f),
+                kind: byte_kind(bytes[1] & 0x0f),
+                scale_kind: byte_scale_kind((bytes[1] >> 4) & 0x03),
                 invisible: bytes[1] & 0x80 != 0,
                 private: bytes[1] & 0x40 != 0,
             });
         }
-        Ok(Self::new(nodes, ways))
+        Ok(Self::new(nodes, ways).with_scales(scale, city_scale, uk_scale))
     }
 }
 
@@ -481,6 +624,14 @@ fn byte_kind(byte: u8) -> Kind {
     }
 }
 
+fn byte_scale_kind(byte: u8) -> ScaleKind {
+    match byte {
+        1 => ScaleKind::City,
+        2 => ScaleKind::Uk,
+        _ => ScaleKind::Normal,
+    }
+}
+
 /// What a route is planned for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Plan {
@@ -494,13 +645,51 @@ pub enum Plan {
     Other,
 }
 
-/// A route planned: its ways in order, how long it is (metres, crossings not counted) and its time
-/// (seconds at each road's usual speed, crossings' own time added).
+/// Start origin for path planning, optionally carrying the current road item (to forbid an immediate 180°
+/// U-turn on bidirectional segments) and any remaining approach leg from the truck to `node`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StartOrigin {
+    pub node: u32,
+    pub incoming_item: Option<u32>,
+    pub incoming_private: Option<bool>,
+    pub approach_phys_m: f32,
+    pub approach_phys_s: f32,
+    pub approach_game_m: f32,
+    pub approach_game_s: f32,
+}
+
+impl StartOrigin {
+    /// Origin directly at `node` with no directional restriction or approach leg.
+    pub fn at_node(node: u32) -> Self {
+        Self {
+            node,
+            incoming_item: None,
+            incoming_private: None,
+            approach_phys_m: 0.0,
+            approach_phys_s: 0.0,
+            approach_game_m: 0.0,
+            approach_game_s: 0.0,
+        }
+    }
+}
+
+/// Game-scaled and physical distance/time metrics from a [`StartOrigin`] to a target node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoadDistance {
+    pub game_length: f32,
+    pub game_seconds: f32,
+    pub phys_length: f32,
+}
+
+/// A route planned: its ways in order, how long it is (ground metres and game-scaled metres, crossings not counted)
+/// and its time (ground seconds and game-clock seconds, crossings included).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Route {
     pub ways: Vec<u32>,
     pub length: f32,
     pub seconds: f32,
+    pub game_length: f32,
+    pub game_seconds: f32,
 }
 
 /// A road's usual speed, metres a second (on the map's ground: the game's own scale applies to both).
@@ -544,6 +733,14 @@ enum Stage {
 }
 
 impl Stage {
+    fn index(self) -> usize {
+        match self {
+            Self::Leaving => 0,
+            Self::Open => 1,
+            Self::Arriving => 2,
+        }
+    }
+
     /// Where taking `way` puts a route at this stage; `None`: it can't.
     fn after(self, way: &Way) -> Option<Self> {
         if way.kind == Kind::Junction {
@@ -597,31 +794,46 @@ impl Plan {
 }
 
 impl Graph {
+    fn summarize_route(&self, ways: Vec<u32>, start: &StartOrigin) -> Route {
+        let length = start.approach_phys_m + ways.iter().map(|&way| self.ways[way as usize].length).sum::<f32>();
+        let seconds =
+            start.approach_phys_s + ways.iter().map(|&way| seconds(&self.ways[way as usize], self.scale)).sum::<f32>();
+        let game_length =
+            start.approach_game_m + ways.iter().map(|&way| self.way_game_length(&self.ways[way as usize])).sum::<f32>();
+        let game_seconds = start.approach_game_s
+            + ways.iter().map(|&way| self.way_game_seconds(&self.ways[way as usize])).sum::<f32>();
+        Route { ways, length, seconds, game_length, game_seconds }
+    }
+
     /// The best route from node `from` to node `to` for `plan`, each way's cost multiplied by `penalty`'s
     /// for it (ways a route already takes, to find another).
     pub fn route(&self, from: u32, to: u32, plan: Plan, penalty: &HashMap<u32, f32>) -> Option<Route> {
+        self.route_from(StartOrigin::at_node(from), to, plan, penalty)
+    }
+
+    /// The best route from [`StartOrigin`] `start` to node `to` for `plan`, honoring `start.incoming_item` so
+    /// routes cannot immediately reverse along the bidirectional road segment the truck is on.
+    pub fn route_from(&self, start: StartOrigin, to: u32, plan: Plan, penalty: &HashMap<u32, f32>) -> Option<Route> {
         let goal = self.nodes.get(to as usize)?;
-        // What a route can't cost less than: the straight line at the least any way costs a metre of it (a crossing
-        // can cost less a metre than any road: by its own time, not its length. A road's least alone made the estimate
-        // more than a crossing's cost, and the search, ending at the first way it takes to the goal, missed a route by
-        // a fast crossing: the review of 2026-11-11, minor 16).
         let per_metre = self.least_per_metre(plan);
         let estimate = |node: u32| {
             let at = &self.nodes[node as usize];
             per_metre * (at.x - goal.x).hypot(at.z - goal.z)
         };
-        let cost = |way: u32| {
-            plan.cost(&self.ways[way as usize], self.scale) * penalty.get(&way).copied().unwrap_or(1.0)
-        };
-        // Searched way by way: each reached at its end at each stage, by the cost to there, and the way before it.
-        let first = self.stage_at(from);
+        let cost =
+            |way: u32| plan.cost(&self.ways[way as usize], self.scale) * penalty.get(&way).copied().unwrap_or(1.0);
+        let first = self.stage_for(&start);
         let mut best: HashMap<WayAt, (f32, Option<WayAt>)> = HashMap::new();
         let mut queue = BinaryHeap::new();
-        for &way in self.leaving(from) {
-            let Some(stage) = first.after(&self.ways[way as usize]) else { continue };
+        for &way in self.leaving(start.node) {
+            let w = &self.ways[way as usize];
+            if start.incoming_item == Some(w.item) {
+                continue;
+            }
+            let Some(stage) = first.after(w) else { continue };
             let spent = cost(way);
             best.insert((way, stage), (spent, None));
-            queue.push(Reverse((Order(spent + estimate(self.ways[way as usize].to)), way, stage)));
+            queue.push(Reverse((Order(spent + estimate(w.to)), way, stage)));
         }
         let mut last = None;
         while let Some(Reverse((_, way, stage))) = queue.pop() {
@@ -633,7 +845,6 @@ impl Graph {
             }
             for &next in self.leaving(here.to) {
                 let then = self.ways[next as usize];
-                // Never straight back along the way it came, nor back into the junction it left.
                 if then.item == here.item {
                     continue;
                 }
@@ -652,9 +863,7 @@ impl Graph {
             at = before;
         }
         ways.reverse();
-        let length = ways.iter().map(|&way| self.ways[way as usize].length).sum();
-        let seconds = ways.iter().map(|&way| seconds(&self.ways[way as usize], self.scale)).sum();
-        Some(Route { ways, length, seconds })
+        Some(self.summarize_route(ways, &start))
     }
 
     /// The least `plan` can cost a metre in a straight line between a way's ends: a road's ([`Plan::least_by_road`]),
@@ -678,20 +887,22 @@ impl Graph {
         least[plan.index()]
     }
 
-    /// Up to `most` routes from `from` to `to` worth offering, the fastest first: the fastest, the shortest,
-    /// the one keeping to small roads, then others found by making the fastest's roads dearer. A route much
-    /// like one already offered (sharing most of its length) isn't offered again; nor is one found that way
-    /// that takes far longer than the fastest.
+    /// Up to `most` routes from `from` to `to` worth offering, the fastest first.
     pub fn routes(&self, from: u32, to: u32, most: usize) -> Vec<(Plan, Route)> {
+        self.routes_from(StartOrigin::at_node(from), to, most)
+    }
+
+    /// Up to `most` routes from [`StartOrigin`] `start` to `to` worth offering, the fastest first.
+    pub fn routes_from(&self, start: StartOrigin, to: u32, most: usize) -> Vec<(Plan, Route)> {
         let none = HashMap::new();
         let mut offered: Vec<(Plan, Route)> = Vec::new();
-        let Some(fastest) = self.route(from, to, Plan::Fastest, &none) else { return offered };
+        let Some(fastest) = self.route_from(start, to, Plan::Fastest, &none) else { return offered };
         offered.push((Plan::Fastest, fastest));
         for plan in [Plan::Shortest, Plan::SmallRoads] {
             if offered.len() >= most {
                 break;
             }
-            if let Some(route) = self.route(from, to, plan, &none)
+            if let Some(route) = self.route_from(start, to, plan, &none)
                 && offered.iter().all(|(_, known)| self.shared(&route, known) < SAME)
             {
                 offered.push((plan, route));
@@ -708,7 +919,8 @@ impl Graph {
                     *penalty.entry(way).or_insert(1.0) *= DEARER;
                 }
             }
-            let Some(route) = self.route(from, to, Plan::Fastest, &penalty).map(|route| self.straightened(route))
+            let Some(route) =
+                self.route_from(start, to, Plan::Fastest, &penalty).map(|route| self.straightened_from(route, &start))
             else {
                 break;
             };
@@ -721,12 +933,17 @@ impl Graph {
         offered
     }
 
+    #[cfg(test)]
+    fn straightened(&self, route: Route) -> Route {
+        self.straightened_from(route, &StartOrigin::at_node(0))
+    }
+
     /// Another route, found with the offered routes' roads made dearer, can leave a motorway only to come back
     /// onto it a little further on: it dodged a dearer piece of motorway, it didn't go another way (owner
     /// 2026-10-21: off at an interchange west of Frankfurt, over the roads beside it and back on, where the
     /// motorway goes straight through). Each stretch off a motorway that comes back onto one within
     /// [`HOP_WITHIN`] is planned again at the roads' own costs, and the quicker way kept.
-    fn straightened(&self, route: Route) -> Route {
+    fn straightened_from(&self, route: Route, start_origin: &StartOrigin) -> Route {
         let none = HashMap::new();
         let motorway = |way: u32| {
             let way = &self.ways[way as usize];
@@ -761,9 +978,7 @@ impl Graph {
             ways.extend_from_slice(again.as_ref().map_or(off, |again| &again.ways));
             at = back;
         }
-        let length = ways.iter().map(|&way| self.ways[way as usize].length).sum();
-        let seconds = ways.iter().map(|&way| seconds(&self.ways[way as usize], self.scale)).sum();
-        Route { ways, length, seconds }
+        self.summarize_route(ways, start_origin)
     }
 
     /// How much of `a`'s length `b` shares (0 to 1).
@@ -791,6 +1006,14 @@ impl Graph {
             way.kind != Kind::Junction && !way.private
         };
         if self.leaving(node).iter().chain(self.arriving(node)).any(open) { Stage::Open } else { Stage::Leaving }
+    }
+
+    fn stage_for(&self, start: &StartOrigin) -> Stage {
+        match start.incoming_private {
+            Some(true) => Stage::Leaving,
+            Some(false) => Stage::Open,
+            None => self.stage_at(start.node),
+        }
     }
 
     /// The fastest time (seconds) from node `from` to every node within `limit` seconds, or, with
@@ -823,6 +1046,117 @@ impl Graph {
             *known = known.min(time);
         }
         nearest
+    }
+
+    /// For each node in `targets`, computes the fastest-path road length (ground metres, crossings not counted)
+    /// and travel time (ground seconds, crossings included) from `from` in a single way-based Dijkstra pass.
+    /// Respects the same turn restrictions (`then.item != here.item`) and private-road [`Stage`] rules as
+    /// [`Graph::route`] (`Plan::Fastest`), exiting early once every distinct target has been settled.
+    pub fn road_distances(&self, from: u32, targets: &[u32]) -> Vec<Option<(f32, f32)>> {
+        self.road_distances_from(StartOrigin::at_node(from), targets)
+            .into_iter()
+            .map(|entry| entry.map(|d| (d.phys_length, d.game_seconds / self.scale)))
+            .collect()
+    }
+
+    /// For each node in `targets`, computes per-segment game-scaled length/time and physical length from
+    /// [`StartOrigin`] `start` in a single way-based Dijkstra pass, respecting `start.incoming_item` (no immediate
+    /// U-turn) and `start.approach_*`.
+    pub fn road_distances_from(&self, start: StartOrigin, targets: &[u32]) -> Vec<Option<RoadDistance>> {
+        if targets.is_empty() || (start.node as usize) >= self.nodes.len() {
+            return vec![None; targets.len()];
+        }
+        let mut target_slot: HashMap<u32, usize> = HashMap::new();
+        let mut unique_results: Vec<Option<RoadDistance>> = Vec::new();
+        let mut remaining = 0usize;
+        for &target in targets {
+            if target == start.node || (target as usize) >= self.nodes.len() {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(slot) = target_slot.entry(target) {
+                slot.insert(unique_results.len());
+                unique_results.push(None);
+                remaining += 1;
+            }
+        }
+        if remaining > 0 {
+            let first = self.stage_for(&start);
+            let mut best_time = vec![f32::INFINITY; self.ways.len() * 3];
+            let mut best_phys_len = vec![0.0_f32; self.ways.len() * 3];
+            let mut best_game_len = vec![0.0_f32; self.ways.len() * 3];
+            let mut best_game_secs = vec![0.0_f32; self.ways.len() * 3];
+            let mut queue = BinaryHeap::new();
+            for &way in self.leaving(start.node) {
+                let w = &self.ways[way as usize];
+                if start.incoming_item == Some(w.item) {
+                    continue;
+                }
+                let Some(stage) = first.after(w) else { continue };
+                let spent = seconds(w, self.scale);
+                let idx = (way as usize) * 3 + stage.index();
+                if spent < best_time[idx] {
+                    best_time[idx] = spent;
+                    best_phys_len[idx] = start.approach_phys_m + w.length;
+                    best_game_len[idx] = start.approach_game_m + self.way_game_length(w);
+                    best_game_secs[idx] = start.approach_game_s + self.way_game_seconds(w);
+                    queue.push(Reverse((Order(spent), way, stage)));
+                }
+            }
+            while let Some(Reverse((Order(spent), way, stage))) = queue.pop() {
+                let idx = (way as usize) * 3 + stage.index();
+                if spent > best_time[idx] {
+                    continue;
+                }
+                let here = self.ways[way as usize];
+                if let Some(&slot) = target_slot.get(&here.to)
+                    && unique_results[slot].is_none()
+                {
+                    unique_results[slot] = Some(RoadDistance {
+                        game_length: best_game_len[idx],
+                        game_seconds: best_game_secs[idx],
+                        phys_length: best_phys_len[idx],
+                    });
+                    remaining -= 1;
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+                let phys_len = best_phys_len[idx];
+                let game_len = best_game_len[idx];
+                let game_secs = best_game_secs[idx];
+                for &next in self.leaving(here.to) {
+                    let then = self.ways[next as usize];
+                    // Never straight back along the way it came, nor back into the junction it left.
+                    if then.item == here.item {
+                        continue;
+                    }
+                    let Some(after) = stage.after(&then) else { continue };
+                    let total = spent + seconds(&then, self.scale);
+                    let next_idx = (next as usize) * 3 + after.index();
+                    if total < best_time[next_idx] {
+                        best_time[next_idx] = total;
+                        best_phys_len[next_idx] = phys_len + then.length;
+                        best_game_len[next_idx] = game_len + self.way_game_length(&then);
+                        best_game_secs[next_idx] = game_secs + self.way_game_seconds(&then);
+                        queue.push(Reverse((Order(total), next, after)));
+                    }
+                }
+            }
+        }
+        targets
+            .iter()
+            .map(|&target| {
+                if target == start.node {
+                    Some(RoadDistance {
+                        game_length: start.approach_game_m,
+                        game_seconds: start.approach_game_s,
+                        phys_length: start.approach_phys_m,
+                    })
+                } else {
+                    target_slot.get(&target).and_then(|&slot| unique_results[slot])
+                }
+            })
+            .collect()
     }
 
     /// Of `a` and `b`, the two ends of a lane past a place, the one a route from `from` comes to last, so that it passes the
@@ -985,7 +1319,18 @@ ferry_connection : conn.dover.calais
     }
 
     fn road(from: u32, to: u32, item: u32, length: f32, class: RoadClass) -> [Way; 2] {
-        let way = |from, to| Way { from, to, item, length, class, kind: Kind::Road, minutes: 0.0, invisible: false, private: false };
+        let way = |from, to| Way {
+            from,
+            to,
+            item,
+            length,
+            class,
+            kind: Kind::Road,
+            minutes: 0.0,
+            invisible: false,
+            private: false,
+            scale_kind: ScaleKind::Normal,
+        };
         [way(from, to), way(to, from)]
     }
 
@@ -1000,6 +1345,7 @@ ferry_connection : conn.dover.calais
             minutes: 0.0,
             invisible: false,
             private: false,
+            scale_kind: ScaleKind::Normal,
         }
     }
 
@@ -1105,6 +1451,7 @@ ferry_connection : conn.dover.calais
             minutes: 90.0,
             invisible: false,
             private: false,
+            scale_kind: ScaleKind::Normal,
         });
         ways.extend(road(3, 2, 1, 1000.0, RoadClass::Local));
         let graph = Graph::new(nodes, ways);
@@ -1139,6 +1486,7 @@ ferry_connection : conn.dover.calais
             minutes: 10.0,
             invisible: false,
             private: false,
+            scale_kind: ScaleKind::Normal,
         });
         ways.extend(road(3, 1, 2, 1_000.0, RoadClass::Local));
         let graph = Graph::new(nodes, ways);
@@ -1306,5 +1654,181 @@ ferry_connection : conn.dover.calais
         // Beside an invisible road, either side: no; inside a junction: no.
         assert!(!graph.road_piece(7) && !graph.road_piece(8));
         assert!(!graph.road_piece(3));
+    }
+
+    #[test]
+    fn road_distances_matches_fastest_route_through_one_way_detour_and_private_stages() {
+        // Node 0 -> 1 -> 2 -> 3 is a 3,000 m one-way ring road; node 3 sits only 200 m straight-line from 0,
+        // and a private road shortcut 0 - 4 - 3 cannot be driven through (Leaving -> Arriving without Open,
+        // or Open -> Arriving -> Open forbidden). Node 5 is disconnected.
+        let nodes = vec![
+            node(10, 0.0, 0.0),
+            node(11, -1000.0, 0.0),
+            node(12, 0.0, -1000.0),
+            node(13, 200.0, 0.0),
+            node(14, 100.0, 0.0),
+            node(15, 5000.0, 0.0),
+        ];
+        let mut ways = Vec::new();
+        // One-way junction lanes forcing a long loop 0 -> 1 -> 2 -> 3 (1000 + 1500 + 1200 = 3700 m).
+        ways.push(Way {
+            from: 0,
+            to: 1,
+            item: 0,
+            length: 1000.0,
+            class: RoadClass::Motorway,
+            kind: Kind::Junction,
+            minutes: 0.0,
+            invisible: false,
+            private: false,
+            scale_kind: ScaleKind::Normal,
+        });
+        ways.push(Way {
+            from: 1,
+            to: 2,
+            item: 1,
+            length: 1500.0,
+            class: RoadClass::Motorway,
+            kind: Kind::Junction,
+            minutes: 0.0,
+            invisible: false,
+            private: false,
+            scale_kind: ScaleKind::Normal,
+        });
+        ways.push(Way {
+            from: 2,
+            to: 3,
+            item: 2,
+            length: 1200.0,
+            class: RoadClass::Motorway,
+            kind: Kind::Junction,
+            minutes: 0.0,
+            invisible: false,
+            private: false,
+            scale_kind: ScaleKind::Normal,
+        });
+        // Open road stub leaving 0 so `stage_at(0)` is `Stage::Open`.
+        ways.extend(road(0, 1, 3, 2000.0, RoadClass::Local));
+        // Private shortcut 0 - 4 - 3: entering 4 moves to Arriving, then open road 4 -> 3 is blocked!
+        ways.extend(private(0, 4, 4, 100.0));
+        ways.extend(road(4, 3, 5, 100.0, RoadClass::Local));
+
+        let graph = Graph::new(nodes, ways);
+        let none = HashMap::new();
+        let expected_3 = graph.route(0, 3, Plan::Fastest, &none).unwrap();
+        let expected_4 = graph.route(0, 4, Plan::Fastest, &none).unwrap();
+
+        // Batch query includes self (0), looped target (3), private dead-end (4), duplicate (3), unreachable (5).
+        let batch = graph.road_distances(0, &[0, 3, 4, 3, 5]);
+        assert_eq!(batch[0], Some((0.0, 0.0)));
+        let (len3, sec3) = batch[1].expect("node 3 reachable via loop");
+        assert!((len3 - expected_3.length).abs() < 1e-3, "{len3} vs {}", expected_3.length);
+        assert!((sec3 - expected_3.seconds).abs() < 1e-3, "{sec3} vs {}", expected_3.seconds);
+        assert_eq!(batch[3], batch[1]);
+        let (len4, sec4) = batch[2].expect("private destination 4 reachable");
+        assert!((len4 - expected_4.length).abs() < 1e-3);
+        assert!((sec4 - expected_4.seconds).abs() < 1e-3);
+        assert_eq!(batch[4], None);
+    }
+
+    #[test]
+    fn scales_mixed_segments_and_prevents_immediate_u_turn() {
+        // Bidirectional road 0 <-> 1 (item 0, 100 m, Normal 19x) -> 1 -> 2 (item 1, 500 m, City 3x).
+        // Also 0 -> 3 (item 2, 200 m, Uk 15x) reachable only by going backward from 1 -> 0 -> 3,
+        // or via a roundabout loop 1 -> 4 -> 0 -> 3 when immediate U-turn on item 0 is disallowed.
+        let nodes = vec![
+            node(10, 0.0, 0.0),
+            node(11, 100.0, 0.0),
+            node(12, 600.0, 0.0),
+            node(13, -200.0, 0.0),
+            node(14, 50.0, 100.0),
+        ];
+        let mut ways = Vec::new();
+        ways.extend(road(0, 1, 0, 100.0, RoadClass::Motorway));
+        let mut city_road = road(1, 2, 1, 500.0, RoadClass::Local);
+        for w in &mut city_road {
+            w.scale_kind = ScaleKind::City;
+        }
+        ways.extend(city_road);
+        let mut uk_road = road(0, 3, 2, 200.0, RoadClass::Local);
+        for w in &mut uk_road {
+            w.scale_kind = ScaleKind::Uk;
+        }
+        ways.extend(uk_road);
+        // Roundabout path 1 -> 4 -> 0 (item 3 & 4, 150 m + 150 m, Normal).
+        ways.push(lane(1, 4, 3));
+        ways.push(lane(4, 0, 4));
+        let graph = Graph::new(nodes, ways).with_scales(19.0, 3.0, 15.0);
+
+        // Truck on item 0 facing east toward node 1, with 40 m remaining on item 0 (40 * 19 = 760 m game).
+        let speed0 = Graph::way_speed(&graph.ways[0]);
+        let start = StartOrigin {
+            node: 1,
+            incoming_item: Some(0),
+            incoming_private: Some(false),
+            approach_phys_m: 40.0,
+            approach_phys_s: 40.0 / speed0,
+            approach_game_m: 40.0 * 19.0,
+            approach_game_s: (40.0 / speed0) * 19.0,
+        };
+        let res = graph.road_distances_from(start, &[1, 2, 3]);
+        // Node 1 itself gets the approach leg.
+        let d1 = res[0].unwrap();
+        assert!((d1.phys_length - 40.0).abs() < 1e-3);
+        assert!((d1.game_length - 760.0).abs() < 1e-3);
+
+        // Node 2: 40m * 19 + 500m * 3 = 760 + 1500 = 2260 m game; phys = 540 m.
+        let d2 = res[1].unwrap();
+        assert!((d2.phys_length - 540.0).abs() < 1e-3);
+        assert!((d2.game_length - 2260.0).abs() < 1e-3);
+
+        // Node 3: cannot reverse 1 -> 0 on item 0; must loop 1 -> 4 -> 0 -> 3 (40m + 20m + 20m + 200m).
+        let d3 = res[2].unwrap();
+        assert!((d3.phys_length - 280.0).abs() < 1e-3);
+        let expected_game_3 = 40.0 * 19.0 + 40.0 * 19.0 + 200.0 * 15.0;
+        assert!((d3.game_length - expected_game_3).abs() < 1e-3);
+
+        // Round-trip v2 preserves ScaleKind and scales, and v1 bytes read cleanly as Normal.
+        let mut v2_bytes = Vec::new();
+        graph.write(&mut v2_bytes).unwrap();
+        let read_v2 = Graph::read(&mut v2_bytes.as_slice()).unwrap();
+        assert_eq!(read_v2.scales(), (19.0, 3.0, 15.0));
+        assert_eq!(read_v2.ways, graph.ways);
+
+        let mut v1_bytes = Vec::new();
+        v1_bytes.extend_from_slice(MAGIC);
+        v1_bytes.extend_from_slice(&1u32.to_le_bytes());
+        v1_bytes.extend_from_slice(&2u32.to_le_bytes());
+        for n in &graph.nodes[..2] {
+            v1_bytes.extend_from_slice(&n.uid.to_le_bytes());
+            v1_bytes.extend_from_slice(&n.x.to_le_bytes());
+            v1_bytes.extend_from_slice(&n.z.to_le_bytes());
+        }
+        v1_bytes.extend_from_slice(&1u32.to_le_bytes());
+        v1_bytes.extend_from_slice(&0u32.to_le_bytes());
+        v1_bytes.extend_from_slice(&1u32.to_le_bytes());
+        v1_bytes.extend_from_slice(&0u32.to_le_bytes());
+        v1_bytes.extend_from_slice(&100.0f32.to_le_bytes());
+        v1_bytes.extend_from_slice(&0.0f32.to_le_bytes());
+        v1_bytes.extend_from_slice(&[class_byte(RoadClass::Local), kind_byte(Kind::Road)]);
+        let read_v1 = Graph::read(&mut v1_bytes.as_slice()).unwrap();
+        assert_eq!(read_v1.ways[0].scale_kind, ScaleKind::Normal);
+    }
+
+    #[test]
+    fn scale_kind_matches_game_flags_and_slow_time() {
+        let node_with = |flags| crate::sector::Node {
+            uid: 1,
+            position: [0.0; 3],
+            rotation: [1.0, 0.0, 0.0, 0.0],
+            backward_item: 0,
+            forward_item: 0,
+            flags,
+        };
+        assert_eq!(scale_kind_of(Some(&node_with(1 << 25)), false, true), ScaleKind::City);
+        assert_eq!(scale_kind_of(Some(&node_with(0)), true, true), ScaleKind::City);
+        assert_eq!(scale_kind_of(Some(&node_with(u32::from(UK_COUNTRY_ID) << 8)), false, true), ScaleKind::Uk);
+        assert_eq!(scale_kind_of(Some(&node_with(u32::from(UK_COUNTRY_ID) << 8)), false, false), ScaleKind::Normal);
+        assert_eq!(scale_kind_of(Some(&node_with(6 << 8)), false, true), ScaleKind::Normal);
     }
 }

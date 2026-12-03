@@ -98,6 +98,8 @@ export interface RoutePreviewResult {
   line: [number, number][]
   length: number
   seconds: number
+  gameLength?: number
+  gameSeconds?: number
 }
 
 const previewing = new Map<number, (result: RoutePreviewResult) => void>()
@@ -134,4 +136,37 @@ export function previewRouteStops(
 export function receiveRoutePreview(id: number, result: RoutePreviewResult): void {
   previewing.get(id)?.(result)
   previewing.delete(id)
+}
+
+const roadDistancing = new Map<number, (distances: ([number, number, number] | [number, number] | null)[]) => void>()
+
+/**
+ * Asks WestPlay's offline road-graph planner (crates/host planner.rs) for fastest-path
+ * `[gameLengthM, gameSeconds, physLengthM]` tuples from the truck to each target map node UID (hex)
+ * in a single batch Dijkstra pass. Returns an empty array outside the host or when no road graph is available.
+ */
+export function askRoadDistances(
+  nodes: readonly string[],
+): Promise<([number, number, number] | [number, number] | null)[]> {
+  if (!isInHost() || nodes.length === 0) return Promise.resolve([])
+  const id = nextId++
+  postToHost({ type: 'roadDistances', id, nodes: [...nodes] })
+  return new Promise((resolve) => {
+    roadDistancing.set(id, resolve)
+    setTimeout(() => {
+      if (roadDistancing.has(id)) {
+        roadDistancing.delete(id)
+        resolve([])
+      }
+    }, 6000)
+  })
+}
+
+/** The host's `roadDistances`: settles the batch road-distance request it answers. */
+export function receiveRoadDistances(
+  id: number,
+  distances: ([number, number, number] | [number, number] | null)[],
+): void {
+  roadDistancing.get(id)?.(distances)
+  roadDistancing.delete(id)
 }

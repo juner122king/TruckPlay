@@ -1039,6 +1039,9 @@ export const strings: Strings = {
       reasonValuableCargo: '高价值优质货',
       reasonNoFerry: '全程陆路零渡轮',
       pickupAway: (dist) => `接货 ${dist}`,
+      pickupStraightShort: (dist) => `直线 ${dist}`,
+      pickupStraightParen: (dist) => `（直线 ${dist}）`,
+      pickupStraightEst: '直线估算',
       pickupUnknown: '接货距离待定位',
       haulLength: '货运长度',
       pickupDistance: '接货距离',
@@ -1072,6 +1075,8 @@ export const strings: Strings = {
       loadMore: (remaining) => `加载更多货源（还有 ${remaining} 单）`,
       navSuccessGo: (place) => `已将「${place}」设为导航目的地`,
       navSuccessStop: (place) => `已将「${place}」添加为沿途途经点`,
+      navFallbackCityGo: (city, company) => `未找到「${company}」精确货场，已将「${city}」市中心设为导航目的地`,
+      navFallbackCityStop: (city, company) => `未找到「${company}」精确货场，已将「${city}」市中心添加为途经点`,
       navNoMapPlace: '当前离线地图未找到该接货点坐标，请先在伴侣端准备地图。',
       navFailed: '未能写入游戏 GPS，请确认游戏未暂停且未以管理员身份运行。',
       refreshQuickSaveSent: (key) =>
