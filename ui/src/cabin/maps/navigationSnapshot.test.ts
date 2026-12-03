@@ -3,6 +3,7 @@ import type { SemaphoreInfo, Telemetry } from '../../shared/host'
 import { strings as enStrings } from '../state/strings/en_us'
 import {
   corridorMatchesFor,
+  navWaypointsOf,
   quantizedTripOf,
   resetNavigationSnapshotCache,
   upcomingCorridorFor,
@@ -211,6 +212,137 @@ describe('quantizedTripOf', () => {
         },
         enStrings,
         clock,
+      ),
+    ).toBeNull()
+  })
+})
+
+describe('navWaypointsOf', () => {
+  it('resolves next stop title, distance, time, cross-day ETA, approaching flag, and progress bar pins', () => {
+    const route = {
+      id: 99,
+      nodes: [
+        { position: [0, 0] as [number, number], forward: [0, -1] as [number, number] },
+        { position: [0, -100] as [number, number], forward: [0, -1] as [number, number] },
+        { position: [0, -200] as [number, number], forward: [0, -1] as [number, number] },
+        { position: [0, -300] as [number, number], forward: [0, -1] as [number, number] },
+      ],
+      distances: [40_000, 38_500, 18_000, 0],
+      heights: [0, 0, 0, 0],
+      paths: new Map(),
+      maneuvers: [],
+      shifts: new Map(),
+    }
+    const clock = { hours24: true, period: null }
+    const places = [
+      {
+        kind: 'fuel' as const,
+        name: 'Shell',
+        city: 'Milan',
+        at: [0, 0] as [number, number],
+        node: 'a1',
+      },
+    ]
+    const snap = navWaypointsOf(
+      {
+        telemetry: {
+          ...baseTelemetry,
+          gameTime: 23 * 60 + 55, // 23:55
+          navigationDistance: 40_000,
+          navigationTime: 40 * 60, // 40 min total
+        },
+        route,
+        routeNext: 0,
+        routeStops: [1, 2],
+        routeTargets: [
+          { uid: 'a1', position: [0, -100], nodeIndex: 1, locked: false },
+          { uid: 'b2', position: [0, -200], nodeIndex: 2, locked: false },
+          { uid: 'c3', position: [0, -300], nodeIndex: 3, locked: true },
+        ],
+        clockShift: 0,
+        mph: false,
+        job: null,
+      },
+      places,
+      [],
+      enStrings,
+      clock,
+    )
+    expect(snap).not.toBeNull()
+    expect(snap?.remainingCount).toBe(2)
+    expect(snap?.next.number).toBe(1)
+    expect(snap?.next.title).toBe('Shell')
+    expect(snap?.next.distance).toBe('1.5 km')
+    expect(snap?.next.approaching).toBe(true)
+    expect(snap?.next.eta).toBe('23:57')
+    expect(snap?.next.etaDayDelta).toBe(0)
+    expect(snap?.progressStops).toHaveLength(2)
+    expect(snap?.progressStops[0]).toEqual({ number: 1, percent: 4, isNext: true })
+    expect(snap?.progressStops[1]).toEqual({ number: 2, percent: 55, isNext: false })
+
+    // Passing stop 1 advances to stop 2 with number 2 and cross-midnight ETA.
+    const afterFirst = navWaypointsOf(
+      {
+        telemetry: {
+          ...baseTelemetry,
+          gameTime: 23 * 60 + 55,
+          navigationDistance: 30_000,
+          navigationTime: 30 * 60,
+        },
+        route,
+        routeNext: 2,
+        routeStops: [1, 2],
+        routeTargets: [
+          { uid: 'a1', position: [0, -100], nodeIndex: 1, locked: false },
+          { uid: 'b2', position: [0, -200], nodeIndex: 2, locked: false },
+          { uid: 'c3', position: [0, -300], nodeIndex: 3, locked: true },
+        ],
+        clockShift: 0,
+        mph: false,
+        job: null,
+      },
+      places,
+      [],
+      enStrings,
+      clock,
+    )
+    expect(afterFirst?.remainingCount).toBe(1)
+    expect(afterFirst?.next.number).toBe(2)
+    expect(afterFirst?.next.distance).toBe('12 km')
+    expect(afterFirst?.next.approaching).toBe(false)
+    expect(afterFirst?.next.eta).toBe('00:07')
+    expect(afterFirst?.next.etaDayDelta).toBe(1)
+  })
+
+  it('returns null when no intermediate stops remain ahead', () => {
+    const route = {
+      id: 100,
+      nodes: [
+        { position: [0, 0] as [number, number], forward: [0, -1] as [number, number] },
+        { position: [0, -100] as [number, number], forward: [0, -1] as [number, number] },
+      ],
+      distances: [5_000, 0],
+      heights: [0, 0],
+      paths: new Map(),
+      maneuvers: [],
+      shifts: new Map(),
+    }
+    expect(
+      navWaypointsOf(
+        {
+          telemetry: { ...baseTelemetry, navigationDistance: 5_000, navigationTime: 300 },
+          route,
+          routeNext: 0,
+          routeStops: [],
+          routeTargets: [{ uid: 'dest', position: [0, -100], nodeIndex: 1, locked: false }],
+          clockShift: 0,
+          mph: false,
+          job: null,
+        },
+        [],
+        [],
+        enStrings,
+        { hours24: true, period: null },
       ),
     ).toBeNull()
   })

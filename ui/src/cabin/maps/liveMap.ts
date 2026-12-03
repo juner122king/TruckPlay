@@ -4,6 +4,7 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-csp-worker.js?url'
 import { displayClock, LEAST_PACE, LITE_PACE, mapFrameDue } from './frameCap'
 import { create as createStore } from 'zustand'
+import { formatTripDistance } from '../../shared/format'
 import { postToHost, type Telemetry } from '../../shared/host'
 import type { Appearance } from '../state/appearance'
 import { recordRenderedFrame } from '../state/frameMeter'
@@ -42,7 +43,7 @@ import {
   zoomForSpeed,
   zoomOffsetFor,
 } from './camera'
-import { guidanceDistancesOf, physicalGuidanceFor } from './guidanceDistance'
+import { gameGuidanceDistancesOf, guidanceDistancesOf, physicalGuidanceFor } from './guidanceDistance'
 import { buildingFilter, type Canopy, canopiesOver } from './buildings'
 import { type LabelBox, labelLines, placeLabels, prioritizeRouteLabels } from './labels'
 import { ensurePlaces, getLoadedPlaces } from './places'
@@ -69,6 +70,7 @@ import { createTrafficLightPool, syncTrafficLights, type TrafficLightPool } from
 import { corridorMatchesFor } from './navigationSnapshot'
 import { cameraBounds, type MapData } from './mapData'
 import { loadView, type SavedView, saveView } from './mapView'
+import { indexPlacesByNode, rawTargetsOf, resolveTargetPlaceMeta } from './routeTargets'
 import {
   createOverviewSession,
   type EndpointPillPlacement,
@@ -197,7 +199,7 @@ interface EndpointAnchor {
   lngLat: [number, number] | null
 }
 
-function createEndpointAnchor(kind: 'origin' | 'destination'): EndpointAnchor {
+function createEndpointAnchor(kind: 'origin' | 'destination' | 'stop'): EndpointAnchor {
   const element = document.createElement('div')
   element.className = `map-endpoint-pill is-${kind}`
   const dot = document.createElement('span')
@@ -233,13 +235,17 @@ interface LiveMap {
   /** Map-canvas address anchors for origin and destination, mounted only during active route overview. */
   originAnchor: EndpointAnchor
   destAnchor: EndpointAnchor
+  /** Map-canvas callout pill for the next upcoming waypoint during active navigation. */
+  nextStopAnchor: EndpointAnchor
+  nextStopResolveKey: string
+  nextStopTitle: string | null
   endpointResolveKey: string
   endpointResolved: {
     origin: { text: string; city: string | null } | null
     destination: { text: string; city: string | null } | null
   }
   overviewRouteSample: { key: string; points: Point[] } | null
-  stops: { key: string; markers: maplibregl.Marker[] }
+  stops: { key: string; stateKey: string; nodes: number[]; markers: maplibregl.Marker[] }
   /** The route drawn (`route`, as the store has it), as spans, with the span the rest of it is drawn after
    * and where its head was last drawn from (`null`: not drawn yet). */
   routeShown: {
@@ -281,6 +287,7 @@ interface LiveMap {
   /** Last applied puck and destination marker transforms to avoid redundant DOM mutations when stationary. */
   puckLast: { lng: number; lat: number; bearing: number; liftX: number; liftY: number } | null
   destLiftLast: { x: number; y: number } | null
+  stopLiftsLast: ({ x: number; y: number } | null)[]
   /** Bounded tracker for dynamically generated `place-*` icons so MapLibre's sprite atlas stays bounded. */
   placeIcons: PlaceIconCache
   /** Traffic light markers with real-time countdown timers. */
@@ -621,6 +628,7 @@ function create(data: MapData, appearance: Appearance): LiveMap {
   ensurePlaces(data.places)
   const originAnchor = createEndpointAnchor('origin')
   const destAnchor = createEndpointAnchor('destination')
+  const nextStopAnchor = createEndpointAnchor('stop')
   const placeIcons = new PlaceIconCache()
   const containerSize = { width: element.clientWidth, height: element.clientHeight }
   let resizeObserver: ResizeObserver | null = null
@@ -648,10 +656,13 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     destination,
     originAnchor,
     destAnchor,
+    nextStopAnchor,
+    nextStopResolveKey: '',
+    nextStopTitle: null,
     endpointResolveKey: '',
     endpointResolved: { origin: null, destination: null },
     overviewRouteSample: null,
-    stops: { key: '', markers: [] },
+    stops: { key: '', stateKey: '', nodes: [], markers: [] },
     routeShown: null,
     progress: null,
     canopies: { hidden: '', at: -Infinity, lastX: Number.NaN, lastZ: Number.NaN },
@@ -663,6 +674,7 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     resizeObserver,
     puckLast: null,
     destLiftLast: null,
+    stopLiftsLast: [],
     placeIcons,
     trafficLights: createTrafficLightPool(),
     speedCameras: createSpeedCameraPool(),
@@ -1190,6 +1202,7 @@ function disposeLiveMap() {
   live.stops.markers.forEach((marker) => marker.remove())
   live.originAnchor.marker.remove()
   live.destAnchor.marker.remove()
+  live.nextStopAnchor.marker.remove()
   live.labels.forEach((label) => label.marker?.remove())
   live.activeLabels.clear()
   live.meshes?.dispose()
@@ -1293,6 +1306,7 @@ function syncLoopState() {
     current.meshes?.update(now)
     updateCamera(current, now, dt)
     syncOverviewEndpoints(current)
+    syncNavNextStopPill(current)
     showLabels(current, now)
     keepView(current, now)
   })
@@ -1538,7 +1552,8 @@ function syncOverviewMarkers(target: LiveMap) {
         element.textContent = String(index + 1)
         return new maplibregl.Marker({ element }).setLngLat(toLngLat(...point)).addTo(map)
       })
-      target.stops = { key: stopsKey, markers }
+      target.stops = { key: stopsKey, stateKey: '', nodes: [], markers }
+      target.stopLiftsLast = []
       target.labelsPlacedFor = null
     }
     destination.getElement().classList.add('is-preview')
@@ -1553,22 +1568,36 @@ function syncOverviewMarkers(target: LiveMap) {
     return
   }
 
-  const { route, routeStops } = useLive.getState()
+  const { route, routeStops, routeNext } = useLive.getState()
   const stopsKey = `${route?.id ?? ''}:${routeStops.join(',')}`
   if (target.stops.key !== stopsKey) {
     target.stops.markers.forEach((marker) => marker.remove())
+    const nodes: number[] = []
     const markers = route
       ? routeStops.flatMap((node, index) => {
           const point = route.nodes[node]?.position
           if (!point) return []
+          nodes.push(node)
           const element = document.createElement('div')
           element.className = 'map-route-stop'
           element.textContent = String(index + 1)
           return [new maplibregl.Marker({ element }).setLngLat(toLngLat(...point)).addTo(map)]
         })
       : []
-    target.stops = { key: stopsKey, markers }
+    target.stops = { key: stopsKey, stateKey: '', nodes, markers }
+    target.stopLiftsLast = []
     if (currentOverview.active()) target.labelsPlacedFor = null
+  }
+  const nextIndex = target.stops.nodes.findIndex((node) => node >= routeNext)
+  const stateKey = `${nextIndex}:${routeNext}`
+  if (target.stops.stateKey !== stateKey) {
+    target.stops.stateKey = stateKey
+    target.stops.markers.forEach((marker, index) => {
+      const el = marker.getElement()
+      const node = target.stops.nodes[index]
+      el.classList.toggle('is-next', index === nextIndex)
+      el.classList.toggle('is-passed', node !== undefined && node < routeNext)
+    })
   }
   if (target.destPreviewActive) {
     target.destPreviewActive = false
@@ -1994,6 +2023,82 @@ function syncOverviewEndpoints(target: LiveMap) {
   applyEndpointAnchor(target, target.destAnchor, target.endpointResolved.destination, destLngLat, destPlacement)
 }
 
+/** Max game-scaled distance (m) at which the next waypoint shows its floating map callout pill during driving. */
+const NEXT_STOP_PILL_RANGE_M = 5000
+
+/**
+ * Keeps a compact emerald callout pill above the next upcoming waypoint during active driving navigation
+ * (when approaching within range or visibly in the viewport), matching `.map-endpoint-pill` styling.
+ */
+function syncNavNextStopPill(target: LiveMap) {
+  if (!target.interactive || currentOverview.active() || target.overview || target.overviewPreview) {
+    if (target.nextStopAnchor.shown) hideEndpointAnchor(target.nextStopAnchor)
+    return
+  }
+  const state = useLive.getState()
+  const { route, telemetry } = state
+  if (!route || !telemetry || !Number.isFinite(telemetry.navigationDistance) || telemetry.navigationDistance <= 0) {
+    if (target.nextStopAnchor.shown) hideEndpointAnchor(target.nextStopAnchor)
+    return
+  }
+  const targets = rawTargetsOf(state)
+  if (targets.length <= 1) {
+    if (target.nextStopAnchor.shown) hideEndpointAnchor(target.nextStopAnchor)
+    return
+  }
+  const intermediates = targets.slice(0, targets.length - 1)
+  const game =
+    gameGuidanceDistancesOf(state) ??
+    (route.distances.length > 0 ? { distances: route.distances, distanceLeft: telemetry.navigationDistance } : null)
+  if (!game || game.distanceLeft <= 0) {
+    if (target.nextStopAnchor.shown) hideEndpointAnchor(target.nextStopAnchor)
+    return
+  }
+
+  let match: { target: (typeof intermediates)[number]; number: number; nodeIndex: number; distance: number } | null =
+    null
+  for (let i = 0; i < intermediates.length; i++) {
+    const item = intermediates[i]
+    if (item.nodeIndex === null || item.nodeIndex < state.routeNext) continue
+    const rem = game.distances[item.nodeIndex]
+    if (rem === undefined || !Number.isFinite(rem)) continue
+    const dist = game.distanceLeft - rem
+    if (dist <= 0) continue
+    match = { target: item, number: i + 1, nodeIndex: item.nodeIndex, distance: dist }
+    break
+  }
+  if (!match) {
+    if (target.nextStopAnchor.shown) hideEndpointAnchor(target.nextStopAnchor)
+    return
+  }
+
+  const point = route.nodes[match.nodeIndex]?.position ?? match.target.position
+  const lngLat = toLngLat(point[0], point[1])
+  const screen = target.map.project(lngLat)
+  const { width, height } = target.containerSize
+  const inView =
+    width > 0 && height > 0 && screen.x >= 40 && screen.x <= width - 40 && screen.y >= 40 && screen.y <= height - 40
+  if (!inView || (match.distance > NEXT_STOP_PILL_RANGE_M && target.map.getZoom() < 12.5)) {
+    if (target.nextStopAnchor.shown) hideEndpointAnchor(target.nextStopAnchor)
+    return
+  }
+
+  const places = getLoadedPlaces(target.data.places)
+  const lang = languageOf(state.chosenLanguage ?? state.gameLanguage)
+  const words = stringsFor(lang)
+  const resolveKey = `${lang}|${route.id}|${match.target.uid}|${match.nodeIndex}|${places.length}`
+  if (resolveKey !== target.nextStopResolveKey) {
+    target.nextStopResolveKey = resolveKey
+    const meta = resolveTargetPlaceMeta(match.target, false, indexPlacesByNode(places), target.data.labels, words)
+    target.nextStopTitle = meta.title
+  }
+  const distText = formatTripDistance(match.distance, words.decimal, state.mph)
+  const labelText = target.nextStopTitle
+    ? `${match.number} · ${target.nextStopTitle} · ${distText}`
+    : `${match.number} · ${distText}`
+  applyEndpointAnchor(target, target.nextStopAnchor, { text: labelText, city: null }, lngLat, 'above')
+}
+
 function overviewRouteSampleOf(target: LiveMap): readonly Point[] {
   const preview = target.overviewPreview
   if (preview && preview.line.length >= 2) {
@@ -2382,6 +2487,30 @@ function updateCamera(target: LiveMap, now: number, dt: number) {
       if (!prevDest || Math.abs(prevDest.x - dx) >= 0.05 || Math.abs(prevDest.y - dy) >= 0.05) {
         target.destination.setOffset([dx, dy])
         target.destLiftLast = { x: dx, y: dy }
+      }
+    }
+    // Intermediate waypoint markers too, lifted onto raised roads when present.
+    if (!target.overviewPreview && target.routeShown && target.stops.nodes.length > 0) {
+      const shownRoute = target.routeShown
+      const nextStopIdx = target.stops.nodes.findIndex((node) => node >= useLive.getState().routeNext)
+      for (let i = 0; i < target.stops.markers.length; i++) {
+        const node = target.stops.nodes[i]
+        const stopPoint = shownRoute.spans[node]?.[0] ?? shownRoute.route?.nodes[node]?.position
+        if (!stopPoint) continue
+        const [sx, sy] = target.raised.screenLift(
+          stopPoint[0],
+          stopPoint[1],
+          shownRoute.heights.get(stopPoint) ?? 0,
+          target.containerSize,
+        )
+        const prevLift = target.stopLiftsLast[i]
+        if (!prevLift || Math.abs(prevLift.x - sx) >= 0.05 || Math.abs(prevLift.y - sy) >= 0.05) {
+          target.stops.markers[i].setOffset([sx, sy])
+          target.stopLiftsLast[i] = { x: sx, y: sy }
+          if (i === nextStopIdx && target.nextStopAnchor.shown) {
+            target.nextStopAnchor.marker.setOffset([sx, sy])
+          }
+        }
       }
     }
   }

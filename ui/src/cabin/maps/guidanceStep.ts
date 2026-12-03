@@ -6,15 +6,23 @@ import { type Strings, useText } from '../state/text'
 import { type Maneuver, NOW_WITHIN, type Step } from './guidance'
 import { guidanceFor } from './guidanceDistance'
 
-/** A step as the store can compare it: the maneuver itself or `'arrive'`. */
-type StepRef = Maneuver | 'arrive'
+/** A step as the store can compare it: the maneuver itself, an intermediate stop tag, or `'arrive'`. */
+type StepRef = Maneuver | 'arrive' | `stop:${number}:${number}`
 
 function refOf(step: Step | null): StepRef | null {
-  return step && (step.kind === 'arrive' ? 'arrive' : step.maneuver)
+  if (!step) return null
+  if (step.kind === 'arrive') return 'arrive'
+  if (step.kind === 'stop') return `stop:${step.node}:${step.number}`
+  return step.maneuver
 }
 
 function stepOf(ref: StepRef): Step {
-  return ref === 'arrive' ? { kind: 'arrive' } : { kind: 'turn', maneuver: ref }
+  if (ref === 'arrive') return { kind: 'arrive' }
+  if (typeof ref === 'string') {
+    const [, node, number] = ref.split(':')
+    return { kind: 'stop', node: Number(node), number: Number(number) }
+  }
+  return { kind: 'turn', maneuver: ref }
 }
 
 /** The route's next step as shown: what, how far (already worded), and what follows right after. */
@@ -32,9 +40,12 @@ export function useGuidance(): { step: Step | null; distance: string; then: Step
   return useMemo(() => ({ step: step && stepOf(step), distance, then: then && stepOf(then) }), [step, distance, then])
 }
 
-/** What a step says: "Turn right", "At the roundabout, take the second exit". */
-export function instructionFor(step: Step, text: Strings): string {
+/** What a step says: "Turn right", "At the roundabout, take the second exit", or waypoint arrival. */
+export function instructionFor(step: Step, text: Strings, stopTitle?: string | null): string {
   if (step.kind === 'arrive') return text.arrive
+  if (step.kind === 'stop') {
+    return stopTitle ? text.nav.arriveStopNamed(step.number, stopTitle) : text.nav.arriveStop(step.number)
+  }
   const { turn, exit } = step.maneuver
   return turn === 'roundabout' ? text.roundabout(exit ?? 1) : text.turns[turn]
 }
@@ -59,7 +70,9 @@ export interface ShownStep {
 }
 
 export function keyOf(step: Step): string {
-  return step.kind === 'arrive' ? 'arrive' : `${step.maneuver.node}:${step.maneuver.turn}`
+  if (step.kind === 'arrive') return 'arrive'
+  if (step.kind === 'stop') return `stop:${step.node}:${step.number}`
+  return `${step.maneuver.node}:${step.maneuver.turn}`
 }
 
 /**

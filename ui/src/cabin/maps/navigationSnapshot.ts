@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { type ClockStyle, formatGameTime, formatTripDistance, formatTripTime } from '../../shared/format'
 import { cabClock, type JobInfo, type SemaphoreInfo, type Telemetry } from '../../shared/host'
@@ -6,7 +7,11 @@ import { useClockStyle } from '../state/hooks'
 import { type LiveState, useLive } from '../state/store'
 import { type Strings, useText } from '../state/text'
 import { computeUpcomingCorridor, type CorridorRoute, type UpcomingCorridor } from './corridor'
+import { gameGuidanceDistancesOf } from './guidanceDistance'
+import { type MapLabel, useMapData } from './mapData'
 import { nextStop } from './nextStop'
+import { type Destination, type DestinationKind, usePlaces } from './places'
+import { indexPlacesByNode, rawTargetsOf, resolveTargetPlaceMeta } from './routeTargets'
 import { nearestSpeedCameraAhead, type NearestSpeedCamera, type SpeedCamera } from './speedCameras'
 import { nearestTrafficLightAhead, type NearestTrafficLight } from './trafficLights'
 
@@ -227,4 +232,208 @@ export function useQuantizedTrip(): QuantizedTripSnapshot | null {
   const text = useText()
   const clock = useClockStyle()
   return useLive(useShallow((state) => quantizedTripOf(state, text, clock)))
+}
+
+/** Game-scaled distance (m) below which the next waypoint strip enters its approaching highlight state. */
+export const STOP_APPROACHING_GAME_M = 2000
+
+export interface UpcomingStopSnapshot {
+  /** 1-based stop index in route order (matching map pin and OverviewStopsCard). */
+  number: number
+  /** Route node index for matching guidance step and pass detection. */
+  nodeIndex: number
+  /** Lowercase hex UID when available. */
+  uid: string
+  /** Resolved place/city title. */
+  title: string
+  /** Matched place category from `places.json`, if known. */
+  placeKind: DestinationKind | null
+  /** Formatted game-scaled distance to this stop. */
+  distance: string
+  /** Quantized game-scaled distance in metres (for proximity checks). */
+  distanceMeters: number
+  /** Formatted travel time to this stop. */
+  time: string
+  /** Formatted ETA at this stop. */
+  eta: string
+  /** Whole game days crossed before reaching this stop (`0` = same day). */
+  etaDayDelta: number
+  /** True when within approaching range (`<= STOP_APPROACHING_GAME_M`). */
+  approaching: boolean
+}
+
+export interface ProgressStopMarker {
+  number: number
+  /** Clamped percentage along the route progress bar (`0..100`). */
+  percent: number
+  isNext: boolean
+}
+
+export interface NavWaypointsSnapshot {
+  routeId: number
+  next: UpcomingStopSnapshot
+  /** Number of upcoming intermediate stops still ahead (including `next`). */
+  remainingCount: number
+  /** All upcoming intermediate stops projected onto the progress bar. */
+  progressStops: readonly ProgressStopMarker[]
+}
+
+const EMPTY_LABELS: readonly MapLabel[] = []
+
+function totalDistanceOf(
+  navigationDistance: number,
+  routeDistances: readonly number[] | null | undefined,
+  job: JobInfo | null,
+  baseline: number,
+): number {
+  const plannedFromJob = job?.plannedDistanceKm ? Math.max(0, job.plannedDistanceKm * 1000) : 0
+  const plannedFromRoute = routeDistances && routeDistances.length > 0 ? Math.max(0, routeDistances[0]) : 0
+  return Math.max(plannedFromJob, plannedFromRoute, Math.max(0, baseline), navigationDistance)
+}
+
+/**
+ * Computes the quantized next-waypoint summary and progress-bar milestone positions for Navigation mode.
+ * Returns `null` when there is no active route or no intermediate stops ahead of the truck.
+ */
+export function navWaypointsOf(
+  state: Pick<
+    LiveState,
+    'telemetry' | 'route' | 'routeNext' | 'routeStops' | 'routeTargets' | 'clockShift' | 'mph' | 'job'
+  >,
+  places: readonly Destination[] | null | undefined,
+  labels: readonly MapLabel[],
+  text: Strings,
+  clock: ClockStyle,
+): NavWaypointsSnapshot | null {
+  const { route, telemetry } = state
+  if (!route || !telemetry || !Number.isFinite(telemetry.navigationDistance) || telemetry.navigationDistance <= 0) {
+    return null
+  }
+  const allTargets = rawTargetsOf(state)
+  if (allTargets.length <= 1) return null
+  const intermediates = allTargets.slice(0, allTargets.length - 1)
+
+  const game =
+    gameGuidanceDistancesOf(state) ??
+    (route.distances.length > 0 ? { distances: route.distances, distanceLeft: telemetry.navigationDistance } : null)
+  if (!game || game.distanceLeft <= 0) return null
+
+  const upcoming: { target: (typeof intermediates)[number]; number: number; nodeIndex: number; distance: number }[] = []
+  for (let i = 0; i < intermediates.length; i++) {
+    const target = intermediates[i]
+    if (target.nodeIndex === null || target.nodeIndex < state.routeNext) continue
+    const remFromStop = game.distances[target.nodeIndex]
+    if (remFromStop === undefined || !Number.isFinite(remFromStop)) continue
+    const dist = game.distanceLeft - remFromStop
+    if (dist <= 0) continue
+    upcoming.push({ target, number: i + 1, nodeIndex: target.nodeIndex, distance: dist })
+  }
+  if (upcoming.length === 0) return null
+
+  const first = upcoming[0]
+  const placeMap = indexPlacesByNode(places)
+  const meta = resolveTargetPlaceMeta(first.target, false, placeMap, labels, text)
+  const share = Math.min(1, first.distance / game.distanceLeft)
+  const minutes = (telemetry.navigationTime / 60) * share
+  const nowMinutes = cabClock(telemetry, state.clockShift)
+  const stopArriveMinutes = Math.round(nowMinutes + minutes)
+  const etaDayDelta = Math.max(0, Math.floor(stopArriveMinutes / 1440) - Math.floor(nowMinutes / 1440))
+
+  const baseline = updateTripBaseline(route.id, route.distances, state.job, telemetry.navigationDistance)
+  const totalDistance = totalDistanceOf(telemetry.navigationDistance, route.distances, state.job, baseline)
+  const truckProgress = calculateTripProgress(telemetry.navigationDistance, route, state.job, baseline)
+  const minStopPercent = Math.min(96, truckProgress + 2)
+
+  const progressStops: ProgressStopMarker[] = upcoming.map((entry, idx) => {
+    const entryShare = Math.min(1, entry.distance / game.distanceLeft)
+    const remainingAtStop = telemetry.navigationDistance * (1 - entryShare)
+    const rawPercent = totalDistance > 0 ? Math.round(((totalDistance - remainingAtStop) / totalDistance) * 100) : 50
+    const percent = Math.max(minStopPercent, Math.min(96, rawPercent))
+    return { number: entry.number, percent, isNext: idx === 0 }
+  })
+
+  const quantizedMeters =
+    first.distance < 1000 ? Math.round(first.distance / 50) * 50 : Math.round(first.distance / 100) * 100
+
+  return {
+    routeId: route.id,
+    next: {
+      number: first.number,
+      nodeIndex: first.nodeIndex,
+      uid: first.target.uid.toLowerCase(),
+      title: meta.title,
+      placeKind: meta.placeKind,
+      distance: formatTripDistance(first.distance, text.decimal, state.mph),
+      distanceMeters: quantizedMeters,
+      time: formatTripTime(minutes, text),
+      eta: formatGameTime(stopArriveMinutes, clock),
+      etaDayDelta,
+      approaching: first.distance <= STOP_APPROACHING_GAME_M,
+    },
+    remainingCount: upcoming.length,
+    progressStops,
+  }
+}
+
+/**
+ * Quantized hook for active navigation waypoints: subscribes only to flat formatted primitives and
+ * integer progress-bar percentages so `NavGuidancePanel` does not re-render at 20 Hz telemetry cadence.
+ */
+export function useNavWaypoints(): NavWaypointsSnapshot | null {
+  const text = useText()
+  const clock = useClockStyle()
+  const places = usePlaces()
+  const mapData = useMapData()
+  const labels = mapData?.labels ?? EMPTY_LABELS
+
+  const flat = useLive(
+    useShallow((state) => {
+      const snap = navWaypointsOf(state, places, labels, text, clock)
+      if (!snap) return null
+      return {
+        routeId: snap.routeId,
+        number: snap.next.number,
+        nodeIndex: snap.next.nodeIndex,
+        uid: snap.next.uid,
+        title: snap.next.title,
+        placeKind: snap.next.placeKind,
+        distance: snap.next.distance,
+        distanceMeters: snap.next.distanceMeters,
+        time: snap.next.time,
+        eta: snap.next.eta,
+        etaDayDelta: snap.next.etaDayDelta,
+        approaching: snap.next.approaching,
+        remainingCount: snap.remainingCount,
+        progressKey: snap.progressStops.map((s) => `${s.number}:${s.percent}`).join(','),
+      }
+    }),
+  )
+
+  return useMemo<NavWaypointsSnapshot | null>(() => {
+    if (!flat) return null
+    const progressStops: ProgressStopMarker[] = flat.progressKey
+      ? flat.progressKey.split(',').map((entry, idx) => {
+          const [num, pct] = entry.split(':')
+          return { number: Number(num), percent: Number(pct), isNext: idx === 0 }
+        })
+      : []
+    return {
+      routeId: flat.routeId,
+      next: {
+        number: flat.number,
+        nodeIndex: flat.nodeIndex,
+        uid: flat.uid,
+        title: flat.title,
+        placeKind: flat.placeKind,
+        distance: flat.distance,
+        distanceMeters: flat.distanceMeters,
+        time: flat.time,
+        eta: flat.eta,
+        etaDayDelta: flat.etaDayDelta,
+        approaching: flat.approaching,
+      },
+      remainingCount: flat.remainingCount,
+      progressStops,
+    }
+  }, [flat])
 }

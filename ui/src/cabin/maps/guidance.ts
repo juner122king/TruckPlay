@@ -29,8 +29,9 @@ export interface Maneuver {
   exit: number | null
 }
 
-/** What to do next: a turn, or arrive. */
-export type Step = { kind: 'turn'; maneuver: Maneuver } | { kind: 'arrive' }
+/** What to do next: a turn, an intermediate waypoint stop, or arrive at the final destination. */
+export type Step =
+  { kind: 'turn'; maneuver: Maneuver } | { kind: 'stop'; node: number; number: number } | { kind: 'arrive' }
 
 export interface Guidance {
   step: Step
@@ -60,21 +61,34 @@ export function guidanceOf(
   distanceLeft: number,
   gapDistances: readonly number[] = distances,
   gapDistanceLeft: number = distanceLeft,
+  stops: readonly number[] = [],
 ): Guidance | null {
   if (!Number.isFinite(distanceLeft) || distanceLeft <= 0 || distances.length === 0) return null
-  const ahead = maneuvers.filter((maneuver) => maneuver.node >= next - 1)
-  const to = (maneuver: Maneuver) => Math.max(0, distanceLeft - (distances[maneuver.node] ?? 0))
-  const [first, second] = ahead
+  const events: { node: number; priority: number; step: Step }[] = []
+  for (const maneuver of maneuvers) {
+    if (maneuver.node >= next - 1) {
+      events.push({ node: maneuver.node, priority: 0, step: { kind: 'turn', maneuver } })
+    }
+  }
+  for (let i = 0; i < stops.length; i++) {
+    const node = stops[i]
+    if (node >= next && node < distances.length) {
+      events.push({ node, priority: 1, step: { kind: 'stop', node, number: i + 1 } })
+    }
+  }
+  events.sort((a, b) => a.node - b.node || a.priority - b.priority)
+  const to = (node: number) => Math.max(0, distanceLeft - (distances[node] ?? 0))
+  const [first, second] = events
   if (!first) return { step: ARRIVE, distance: distanceLeft, then: null }
-  const distance = to(first)
-  const afterStep: Step = second ? { kind: 'turn', maneuver: second } : ARRIVE
+  const distance = to(first.node)
+  const afterStep: Step = second ? second.step : ARRIVE
   let gap: number
   if (
     (gapDistances === distances && gapDistanceLeft === distanceLeft) ||
     !Number.isFinite(gapDistanceLeft) ||
     gapDistances.length === 0
   ) {
-    const afterDistance = second ? to(second) : distanceLeft
+    const afterDistance = second ? to(second.node) : distanceLeft
     gap = afterDistance - distance
   } else {
     const firstGap = Math.max(0, gapDistanceLeft - (gapDistances[first.node] ?? 0))
@@ -82,7 +96,7 @@ export function guidanceOf(
     gap = afterGap - firstGap
   }
   return {
-    step: { kind: 'turn', maneuver: first },
+    step: first.step,
     distance,
     then: gap <= THEN_WITHIN ? afterStep : null,
   }
@@ -109,7 +123,9 @@ export function guidanceLine(
   const turn =
     step.kind === 'turn'
       ? `${step.maneuver.turn} at node ${step.maneuver.node} (its own distance left ${own(step.maneuver.node)} m)`
-      : 'arriving'
+      : step.kind === 'stop'
+        ? `stop #${step.number} at node ${step.node} (its own distance left ${own(step.node)} m)`
+        : 'arriving'
   const shown = guidance.distance < NOW_WITHIN ? 'now' : `${Math.round(guidance.distance)} m`
   return `${count}; ${at}; next: ${turn}; shown: ${shown}`
 }

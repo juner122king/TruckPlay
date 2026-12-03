@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatTripDistance } from '../../shared/format'
 import type { LaneHint } from '../../shared/host'
 import { useLive } from '../state/store'
@@ -6,9 +6,15 @@ import { type Strings, useText } from '../state/text'
 import type { Step, TurnKind } from './guidance'
 import { instructionFor, keyOf, type ShownStep, splitDistanceText, useGuidance, useStepChange } from './guidanceStep'
 import { LaneRibbon } from './LaneRibbon'
+import { overviewLiveRoute } from './liveMap'
 import { ManeuverGlyph } from './ManeuverGlyph'
 import { useMapScale } from './mapData'
-import { type QuantizedTripSnapshot, useQuantizedTrip } from './navigationSnapshot'
+import {
+  type NavWaypointsSnapshot,
+  type QuantizedTripSnapshot,
+  useNavWaypoints,
+  useQuantizedTrip,
+} from './navigationSnapshot'
 import { nameOf, usePlaces } from './places'
 import { addNearestStop } from './quickStop'
 import { changeRoute } from './routeChange'
@@ -17,18 +23,22 @@ import { useLaneHint } from './useLaneHint'
 import { type SpeedCameraSnapshot, useUpcomingSpeedCamera } from './useSpeedCamera'
 
 const FALLBACK_STEP: Step = { kind: 'turn', maneuver: { node: -1, turn: 'straight', angle: 0, exit: null } }
+/** Maximum game-scaled distance (m) before a stop disappears to treat it as naturally passed rather than deleted. */
+const STOP_PASS_TOAST_MAX_M = 1500
 
 export interface NavGuidancePanelViewProps {
   shown: ShownStep | null
   leaving: ShownStep | null
   closing: boolean
   trip: QuantizedTripSnapshot | null
+  waypoints?: NavWaypointsSnapshot | null
   activeLanes: LaneHint | null
   activeTurn: TurnKind | null
   camera: SpeedCameraSnapshot | null
   endingRoute: boolean
   busyFuel: boolean
   text: Strings
+  onOpenOverview?: () => void
   onEndRoute?: () => void
   onLockedExit?: () => void
   onQuickFuel?: () => void
@@ -46,12 +56,14 @@ export function NavGuidancePanelView({
   leaving,
   closing,
   trip,
+  waypoints = null,
   activeLanes,
   activeTurn,
   camera,
   endingRoute,
   busyFuel,
   text,
+  onOpenOverview,
   onEndRoute,
   onLockedExit,
   onQuickFuel,
@@ -62,12 +74,18 @@ export function NavGuidancePanelView({
   const markerLeft = `clamp(10px, ${progress}%, calc(100% - 10px))`
   const activeStep =
     shown ?? (trip ? { key: 'route-fallback', step: FALLBACK_STEP, distance: trip.distance, then: null } : null)
+  const stopTitleFor = (step: Step) =>
+    step.kind === 'stop' && waypoints?.next.number === step.number ? waypoints.next.title : null
 
   return (
     <div className={`nav-hud-stack${closing && !trip ? ' closing' : ''}`}>
       <article
         className="nav-main-card glass"
-        aria-label={activeStep ? `${activeStep.distance} ${instructionFor(activeStep.step, text)}` : text.apps.maps}
+        aria-label={
+          activeStep
+            ? `${activeStep.distance} ${instructionFor(activeStep.step, text, stopTitleFor(activeStep.step))}`
+            : text.apps.maps
+        }
       >
         <div className="nav-main-body">
           {activeStep && (
@@ -75,17 +93,17 @@ export function NavGuidancePanelView({
               <div className="nav-step-stack">
                 {leaving && (
                   <div key={`out:${leaving.key}`} className="nav-step-line leaving" aria-hidden="true">
-                    <ManeuverRowContent shown={leaving} text={text} />
+                    <ManeuverRowContent shown={leaving} stopTitle={stopTitleFor(leaving.step)} text={text} />
                   </div>
                 )}
                 <div key={activeStep.key} className={`nav-step-line${leaving ? ' entering' : ''}`}>
-                  <ManeuverRowContent shown={activeStep} text={text} />
+                  <ManeuverRowContent shown={activeStep} stopTitle={stopTitleFor(activeStep.step)} text={text} />
                 </div>
               </div>
               {activeStep.then && !closing && (
                 <div
-                  className="nav-then-inline"
-                  aria-label={`${text.nav.thenShort} ${instructionFor(activeStep.then, text)}`}
+                  className={`nav-then-inline${activeStep.then.kind === 'stop' ? ' is-stop' : ''}`}
+                  aria-label={`${text.nav.thenShort} ${instructionFor(activeStep.then, text, stopTitleFor(activeStep.then))}`}
                 >
                   <span className="nav-then-label">{text.nav.thenShort}</span>
                   <ManeuverGlyph step={activeStep.then} size={22} />
@@ -94,9 +112,16 @@ export function NavGuidancePanelView({
             </div>
           )}
 
+          {waypoints && !closing && <NextStopStrip waypoints={waypoints} text={text} onOpenOverview={onOpenOverview} />}
+
           {trip && (
             <>
-              <div className="nav-trip-metrics">
+              <div className={`nav-trip-metrics${waypoints ? ' has-waypoints' : ''}`}>
+                {waypoints && (
+                  <span className="nav-dest-flag" role="img" aria-label={text.destination} title={text.destination}>
+                    <DestFlagMiniGlyph />
+                  </span>
+                )}
                 <span className="nav-metric nav-metric-distance">{trip.distance}</span>
                 <span className="nav-metric nav-metric-time">{trip.totalTime}</span>
                 <span className={`nav-metric nav-metric-eta${trip.arrivalDayDelta > 0 ? ' is-cross-day' : ''}`}>
@@ -150,6 +175,14 @@ export function NavGuidancePanelView({
               <div className="nav-progress-done" style={{ width: `${progress}%` }} />
               <div className="nav-progress-remaining" />
             </div>
+            {waypoints?.progressStops.map((stop) => (
+              <span
+                key={stop.number}
+                className={`nav-progress-stop${stop.isNext ? ' is-next' : ''}`}
+                style={{ left: `clamp(8px, ${stop.percent}%, calc(100% - 8px))` }}
+                aria-hidden="true"
+              />
+            ))}
             <span className="nav-progress-marker" style={{ left: markerLeft }} aria-hidden="true">
               <svg viewBox="0 0 16 16">
                 <path d="M5.2 4.2 12.2 8 5.2 11.8 7 8Z" fill="currentColor" />
@@ -176,12 +209,21 @@ export function NavGuidancePanelView({
   )
 }
 
-function ManeuverRowContent({ shown, text }: { shown: ShownStep; text: Strings }) {
+function ManeuverRowContent({
+  shown,
+  stopTitle,
+  text,
+}: {
+  shown: ShownStep
+  stopTitle?: string | null
+  text: Strings
+}) {
   const isNow = shown.distance === text.now
+  const isStop = shown.step.kind === 'stop'
   const { value, unit } = splitDistanceText(shown.distance)
   return (
     <>
-      <div className="nav-maneuver-icon" data-now={isNow || undefined}>
+      <div className="nav-maneuver-icon" data-now={isNow || undefined} data-stop={isStop || undefined}>
         <ManeuverGlyph step={shown.step} size={52} />
       </div>
       <div className="nav-maneuver-copy">
@@ -189,9 +231,52 @@ function ManeuverRowContent({ shown, text }: { shown: ShownStep; text: Strings }
           <span className="nav-distance-value">{value}</span>
           {unit && <span className="nav-distance-unit">{unit}</span>}
         </div>
-        <div className="nav-instruction-line">{instructionFor(shown.step, text)}</div>
+        <div className="nav-instruction-line">{instructionFor(shown.step, text, stopTitle)}</div>
       </div>
     </>
+  )
+}
+
+function NextStopStrip({
+  waypoints,
+  text,
+  onOpenOverview,
+}: {
+  waypoints: NavWaypointsSnapshot
+  text: Strings
+  onOpenOverview?: () => void
+}) {
+  const { next, remainingCount } = waypoints
+  const more = remainingCount - 1
+  return (
+    <button
+      type="button"
+      className={`nav-next-stop${next.approaching ? ' is-approaching' : ''}`}
+      aria-label={`${text.nav.nextStopLabel} ${next.number}: ${next.title}, ${next.distance}, ${next.time}, ${next.eta}`}
+      onClick={() => onOpenOverview?.()}
+    >
+      <span className="nav-next-stop-head">
+        <span className="nav-next-stop-badge" aria-hidden="true">
+          {next.number}
+        </span>
+        <span className="nav-next-stop-title">{next.title}</span>
+        {more > 0 && <span className="nav-next-stop-more">{text.nav.moreStops(more)}</span>}
+      </span>
+      <span className="nav-next-stop-metrics">
+        <span className="nav-next-stop-distance">{next.distance}</span>
+        <span className="nav-next-stop-dot" aria-hidden="true">
+          ·
+        </span>
+        <span className="nav-next-stop-time">{next.time}</span>
+        <span className="nav-next-stop-eta">
+          <span className="nav-next-stop-dot" aria-hidden="true">
+            ·
+          </span>
+          <span>{next.eta}</span>
+          {next.etaDayDelta > 0 && <sup className="nav-day-delta">+{next.etaDayDelta}</sup>}
+        </span>
+      </span>
+    </button>
   )
 }
 
@@ -260,13 +345,58 @@ export function NavGuidancePanel({ onNotify }: { onNotify?: (message: string) =>
   const base = useGuidance()
   const lane = useLaneHint()
   const trip = useQuantizedTrip()
+  const waypoints = useNavWaypoints()
   const camera = useUpcomingSpeedCamera()
   const places = usePlaces()
   const scale = useMapScale()
   const [endingRoute, setEndingRoute] = useState(false)
   const [busyFuel, setBusyFuel] = useState(false)
+  const lastStopRef = useRef<{
+    routeId: number
+    number: number
+    nodeIndex: number
+    uid: string
+    title: string
+    distanceMeters: number
+  } | null>(null)
 
-  const laneBeforeTurn = lane.hint !== null && (base.step?.kind !== 'turn' || lane.hint.node < base.step.maneuver.node)
+  useEffect(() => {
+    const prev = lastStopRef.current
+    const cur = waypoints
+      ? {
+          routeId: waypoints.routeId,
+          number: waypoints.next.number,
+          nodeIndex: waypoints.next.nodeIndex,
+          uid: waypoints.next.uid,
+          title: waypoints.next.title,
+          distanceMeters: waypoints.next.distanceMeters,
+        }
+      : null
+
+    if (prev && prev.distanceMeters <= STOP_PASS_TOAST_MAX_M) {
+      const live = useLive.getState()
+      const sameRoute = cur ? cur.routeId === prev.routeId : live.route?.id === prev.routeId
+      const changedStop =
+        !cur ||
+        (prev.uid && cur.uid ? cur.uid !== prev.uid : cur.nodeIndex !== prev.nodeIndex || cur.number !== prev.number)
+      if (sameRoute && changedStop && (live.telemetry?.navigationDistance ?? 0) > 0) {
+        onNotify?.(
+          waypoints
+            ? text.nav.stopPassedNext(prev.title, waypoints.next.title, waypoints.next.distance)
+            : text.nav.stopPassedToDest(prev.title),
+        )
+      }
+    }
+    lastStopRef.current = cur
+  }, [waypoints, onNotify, text])
+
+  const laneBeforeTurn =
+    lane.hint !== null &&
+    (base.step?.kind === 'turn'
+      ? lane.hint.node < base.step.maneuver.node
+      : base.step?.kind === 'stop'
+        ? lane.hint.node < base.step.node
+        : true)
   const step = useMemo<Step | null>(
     () =>
       laneBeforeTurn && lane.hint
@@ -332,16 +462,32 @@ export function NavGuidancePanel({ onNotify }: { onNotify?: (message: string) =>
       leaving={leaving}
       closing={closing}
       trip={trip}
+      waypoints={waypoints}
       activeLanes={activeLanes}
       activeTurn={activeTurn}
       camera={camera}
       endingRoute={endingRoute}
       busyFuel={busyFuel}
       text={text}
+      onOpenOverview={overviewLiveRoute}
       onEndRoute={handleEndRoute}
       onLockedExit={() => onNotify?.(text.destinations.jobLocked)}
       onQuickFuel={handleQuickFuel}
     />
+  )
+}
+
+function DestFlagMiniGlyph() {
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden="true">
+      <path
+        d="M5 17.5V3.5c3-1.5 5.4 1.3 9 0v7c-3.6 1.3-6-1.5-9 0"
+        fill="currentColor"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+    </svg>
   )
 }
 

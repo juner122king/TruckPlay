@@ -70,6 +70,12 @@ export interface Strings {
     fuelLow: (distance: string) => string
     fuelInsufficient: string
     scaleLabel: (distance: string) => string
+    arriveStop: (stopNumber: number) => string
+    arriveStopNamed: (stopNumber: number, name: string) => string
+    nextStopLabel: string
+    moreStops: (more: number) => string
+    stopPassedNext: (passed: string, next: string, distance: string) => string
+    stopPassedToDest: (passed: string) => string
     settingsPopover: {
       title: string
       dynamicView: string

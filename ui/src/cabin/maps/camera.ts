@@ -325,6 +325,7 @@ export function junctionApproachWeight(guidance: CameraGuidance | null, speed = 
     const yardT = smoothstep((ARRIVAL_YARD_START_M - guidance.distance) / (ARRIVAL_YARD_START_M - ARRIVAL_YARD_FULL_M))
     return 0.35 * previewT + 0.65 * yardT
   }
+  if (guidance.step.kind === 'stop') return 0
   const turn = guidance.step.maneuver.turn
   const kindWeight = turnApproachWeight(turn)
   if (kindWeight === 0) return 0
@@ -621,6 +622,7 @@ function departureZoomDelta(guidance: CameraGuidance | null): number {
 function maneuverKeyOf(guidance: CameraGuidance | null): string | null {
   if (!guidance) return null
   if (guidance.step.kind === 'arrive') return 'arrive'
+  if (guidance.step.kind === 'stop') return `stop:${guidance.step.node}`
   return `turn:${guidance.step.maneuver.node}`
 }
 

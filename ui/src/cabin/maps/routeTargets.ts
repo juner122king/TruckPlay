@@ -70,7 +70,7 @@ export function indexPlacesByNode(places: readonly Destination[] | null | undefi
   return cached
 }
 
-function rawTargetsOf(
+export function rawTargetsOf(
   state: Pick<LiveState, 'route' | 'routeStops' | 'routeTargets' | 'job'>,
 ): readonly RouteTargetInfo[] {
   if (!state.route || state.route.nodes.length === 0) return []
@@ -115,6 +115,39 @@ function targetDistanceOf(
   if (leftFromStop === undefined || !Number.isFinite(leftFromStop)) return null
   const toStop = navigationDistance - leftFromStop
   return toStop > 0 ? formatTripDistance(toStop, decimal, mph) : null
+}
+
+export interface ResolvedStopMeta {
+  title: string
+  subtitle: string | null
+  placeKind: DestinationKind | null
+}
+
+/** Resolves human-readable title, subtitle, and place kind for an intermediate stop or free-roam target. */
+export function resolveTargetPlaceMeta(
+  target: Pick<RouteTargetInfo, 'uid' | 'position'>,
+  isDestination: boolean,
+  placeMap: ReadonlyMap<string, Destination>,
+  labels: readonly MapLabel[],
+  text: Strings,
+): ResolvedStopMeta {
+  const uid = target.uid.toLowerCase()
+  const place = uid ? (placeMap.get(uid) ?? null) : null
+  if (place) {
+    const kindName = text.destinations.kinds[place.kind]
+    const title = nameOf(place, kindName)
+    const subtitle =
+      [kindName !== title ? kindName : null, place.city && place.city !== title ? place.city : null]
+        .filter(Boolean)
+        .join(' · ') || null
+    return { title, subtitle, placeKind: place.kind }
+  }
+  const city = nearestCity(target.position, labels)
+  return {
+    title: city ?? (isDestination ? text.destination : text.mapPoint),
+    subtitle: city ? text.mapPoint : null,
+    placeKind: null,
+  }
 }
 
 /**
@@ -195,18 +228,11 @@ export function resolveOverviewStops(
             .filter(Boolean)
             .join(' · ') || null
       }
-    } else if (place) {
-      const kindName = text.destinations.kinds[place.kind]
-      title = nameOf(place, kindName)
-      subtitle =
-        [kindName !== title ? kindName : null, place.city && place.city !== title ? place.city : null]
-          .filter(Boolean)
-          .join(' · ') || null
     } else {
-      const city = nearestCity(target.position, labels)
-      title = city ?? (isDestination ? text.destination : text.mapPoint)
-      subtitle = city ? text.mapPoint : null
-      placeKind = null
+      const meta = resolveTargetPlaceMeta(target, isDestination, placeMap, labels, text)
+      title = meta.title
+      subtitle = meta.subtitle
+      placeKind = meta.placeKind
     }
 
     const distance = targetDistanceOf(

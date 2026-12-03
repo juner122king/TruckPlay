@@ -499,4 +499,22 @@ describe('guidance geometry lifetime and physical fallback', () => {
     ])
     expect(physicalGuidanceFor({ ...state, route })?.distance).toBeCloseTo(50)
   })
+
+  it('includes routeStops in game-scaled guidanceFor while keeping physicalGuidanceFor turns-and-arrive only', () => {
+    const state = {
+      ...stateOf(),
+      routeStops: [1],
+    }
+    state.route!.maneuvers = []
+    state.route!.distances = [20_000, 10_000, 0]
+    state.telemetry = { ...state.telemetry!, navigationDistance: 16_000 }
+    state.routeNext = 1
+
+    expect(guidanceFor(state)).toEqual({
+      step: { kind: 'stop', node: 1, number: 1 },
+      distance: 6_000,
+      then: { kind: 'arrive' },
+    })
+    expect(physicalGuidanceFor(state)?.step).toEqual({ kind: 'arrive' })
+  })
 })

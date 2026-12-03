@@ -66,6 +66,12 @@ export const strings: Strings = {
     fuelLow: (distance) => `Low fuel · ${distance} left`,
     fuelInsufficient: 'Low fuel · refuel',
     scaleLabel: (distance) => `Map scale ${distance}`,
+    arriveStop: (stopNumber) => `Arrive at stop ${stopNumber}`,
+    arriveStopNamed: (stopNumber, name) => `Stop ${stopNumber} · ${name}`,
+    nextStopLabel: 'Next stop',
+    moreStops: (more) => `+${more} more`,
+    stopPassedNext: (passed, next, distance) => `Passed ${passed} · Next: ${next} (${distance})`,
+    stopPassedToDest: (passed) => `Passed ${passed} · Continuing to destination`,
     settingsPopover: {
       title: 'Map display',
       dynamicView: 'Dynamic view',

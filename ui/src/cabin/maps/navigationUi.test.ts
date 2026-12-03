@@ -307,6 +307,62 @@ describe('NavGuidancePanelView unified top-left card & detached lane bar', () =>
     expect(html).toContain('nav-fuel-text">油量不足 · 需沿途加油<')
     expect(html).not.toContain('nav-lane-card')
   })
+
+  it('renders next-waypoint strip, destination flag, progress-bar stop pins, and stop maneuver prompt', () => {
+    const html = renderToStaticMarkup(
+      createElement(NavGuidancePanelView, {
+        shown: {
+          key: 'stop:5:1',
+          step: { kind: 'stop', node: 5, number: 1 },
+          distance: '850 m',
+          then: null,
+        },
+        leaving: null,
+        closing: false,
+        trip: sampleTrip,
+        waypoints: {
+          routeId: 7,
+          next: {
+            number: 1,
+            nodeIndex: 5,
+            uid: 'a1',
+            title: 'Shell 加油站',
+            placeKind: 'fuel',
+            distance: '850 m',
+            distanceMeters: 850,
+            time: '2 分钟',
+            eta: '23:53',
+            etaDayDelta: 0,
+            approaching: true,
+          },
+          remainingCount: 2,
+          progressStops: [
+            { number: 1, percent: 68, isNext: true },
+            { number: 2, percent: 84, isNext: false },
+          ],
+        },
+        activeLanes: null,
+        activeTurn: null,
+        camera: null,
+        endingRoute: false,
+        busyFuel: false,
+        text: zhStrings,
+      }),
+    )
+    expect(html).toContain('data-stop="true"')
+    expect(html).toContain('到达途经点 1 · Shell 加油站')
+    expect(html).toContain('nav-next-stop is-approaching')
+    expect(html).toContain('nav-next-stop-badge" aria-hidden="true">1<')
+    expect(html).toContain('nav-next-stop-title">Shell 加油站<')
+    expect(html).toContain('nav-next-stop-more">+1 站<')
+    expect(html).toContain('nav-next-stop-distance">850 m<')
+    expect(html).toContain('nav-next-stop-time">2 分钟<')
+    expect(html).toContain('23:53')
+    expect(html).toContain('nav-dest-flag')
+    expect(html).toContain('nav-progress-stop is-next')
+    expect(html).toContain('left:clamp(8px, 68%, calc(100% - 8px))')
+    expect(html).toContain('left:clamp(8px, 84%, calc(100% - 8px))')
+  })
 })
 
 describe('NavBottomDockView collapsible toolbar, popovers, overview & cruise modes', () => {

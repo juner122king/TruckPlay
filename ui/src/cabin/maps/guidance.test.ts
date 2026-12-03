@@ -44,4 +44,39 @@ describe('guidanceOf', () => {
     expect(guidanceOf(distances, [turn(2)], 4, 1500)).toEqual({ step: { kind: 'arrive' }, distance: 1500, then: null })
     expect(guidanceOf(distances, [], 0, 0)).toBeNull()
   })
+
+  it('guides to intermediate stops before later turns and surfaces close stops in then', () => {
+    // Stop 1 at node 2 precedes turn at node 4.
+    const stopFirst = guidanceOf(distances, [turn(4, 'left')], 1, 4600, distances, 4600, [2])
+    expect(stopFirst).toEqual({
+      step: { kind: 'stop', node: 2, number: 1 },
+      distance: 1600,
+      then: null,
+    })
+
+    // Turn and stop at the same node: turn first, then stop immediately after.
+    const sameNode = guidanceOf(distances, [turn(2, 'right')], 1, 4600, distances, 4600, [2])
+    expect(sameNode).toEqual({
+      step: { kind: 'turn', maneuver: turn(2, 'right') },
+      distance: 1600,
+      then: { kind: 'stop', node: 2, number: 1 },
+    })
+
+    // Turn followed within 400 m by a stop surfaces stop in `then`.
+    const closeStop = [5000, 4000, 3000, 2750, 1000, 0]
+    const turnThenStop = guidanceOf(closeStop, [turn(2, 'right')], 1, 4000, closeStop, 4000, [3])
+    expect(turnThenStop).toEqual({
+      step: { kind: 'turn', maneuver: turn(2, 'right') },
+      distance: 1000,
+      then: { kind: 'stop', node: 3, number: 1 },
+    })
+
+    // Once stop 1 (node 2) is passed, advances to stop 2 (node 4) preserving its 1-based number 2.
+    const secondStop = guidanceOf(distances, [], 3, 2500, distances, 2500, [2, 4])
+    expect(secondStop).toEqual({
+      step: { kind: 'stop', node: 4, number: 2 },
+      distance: 1500,
+      then: null,
+    })
+  })
 })

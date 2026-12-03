@@ -21,6 +21,7 @@ interface GuidanceRoute {
 export interface GuidanceState {
   route: GuidanceRoute | null
   routeNext: number
+  routeStops?: readonly number[]
   telemetry: Pick<Telemetry, 'x' | 'z' | 'heading' | 'navigationDistance' | 'localScale'> | null
 }
 
@@ -137,11 +138,11 @@ function isValidState(state: GuidanceState): state is {
 } {
   return Boolean(
     state.route &&
-      state.telemetry &&
-      Number.isFinite(state.telemetry.navigationDistance) &&
-      state.telemetry.navigationDistance > 0 &&
-      Number.isInteger(state.routeNext) &&
-      state.routeNext >= 0,
+    state.telemetry &&
+    Number.isFinite(state.telemetry.navigationDistance) &&
+    state.telemetry.navigationDistance > 0 &&
+    Number.isInteger(state.routeNext) &&
+    state.routeNext >= 0,
   )
 }
 
@@ -218,8 +219,7 @@ export function gameGuidanceDistancesOf(state: GuidanceState): GuidanceDistances
           const spanGame = distances[located.span] - distances[located.span + 1]
           distanceLeft = distances[located.span + 1] + spanGame * fraction
         }
-        if (Number.isFinite(distanceLeft))
-          value = { distances, distanceLeft: Math.max(Number.EPSILON, distanceLeft) }
+        if (Number.isFinite(distanceLeft)) value = { distances, distanceLeft: Math.max(Number.EPSILON, distanceLeft) }
       }
     }
   } else {
@@ -246,6 +246,7 @@ export function guidanceFor(state: GuidanceState): Guidance | null {
   const game = gameGuidanceDistancesOf(state)
   if (!state.route || !game) return null
   const physical = guidanceDistancesOf(state)
+  const stops = state.routeStops ?? []
   const guidance = physical
     ? guidanceOf(
         game.distances,
@@ -254,8 +255,17 @@ export function guidanceFor(state: GuidanceState): Guidance | null {
         game.distanceLeft,
         physical.distances,
         physical.distanceLeft,
+        stops,
       )
-    : guidanceOf(game.distances, state.route.maneuvers, state.routeNext, game.distanceLeft)
+    : guidanceOf(
+        game.distances,
+        state.route.maneuvers,
+        state.routeNext,
+        game.distanceLeft,
+        game.distances,
+        game.distanceLeft,
+        stops,
+      )
   if (
     guidance?.step.kind === 'arrive' &&
     state.telemetry &&

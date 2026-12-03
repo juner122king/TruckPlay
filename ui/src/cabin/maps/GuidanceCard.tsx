@@ -30,7 +30,13 @@ export function GuidanceCard({ variant }: { variant: 'widget' | 'banner' }) {
   const text = useText()
   const base = useGuidance()
   const lane = useLaneHint()
-  const laneBeforeTurn = lane.hint !== null && (base.step?.kind !== 'turn' || lane.hint.node < base.step.maneuver.node)
+  const laneBeforeTurn =
+    lane.hint !== null &&
+    (base.step?.kind === 'turn'
+      ? lane.hint.node < base.step.maneuver.node
+      : base.step?.kind === 'stop'
+        ? lane.hint.node < base.step.node
+        : true)
   const step = useMemo<Step | null>(
     () =>
       laneBeforeTurn && lane.hint

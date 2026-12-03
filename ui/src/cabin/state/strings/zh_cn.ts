@@ -68,6 +68,12 @@ export const strings: Strings = {
     fuelLow: (distance) => `预计到达仅剩 ${distance}`,
     fuelInsufficient: '油量不足 · 需沿途加油',
     scaleLabel: (distance) => `比例尺 ${distance}`,
+    arriveStop: (stopNumber) => `到达第 ${stopNumber} 途经点`,
+    arriveStopNamed: (stopNumber, name) => `到达途经点 ${stopNumber} · ${name}`,
+    nextStopLabel: '下一途经点',
+    moreStops: (more) => `+${more} 站`,
+    stopPassedNext: (passed, next, distance) => `已通过 ${passed} · 下一站：${next} (${distance})`,
+    stopPassedToDest: (passed) => `已通过 ${passed} · 继续前往目的地`,
     settingsPopover: {
       title: '导航显示',
       dynamicView: '动态视角',

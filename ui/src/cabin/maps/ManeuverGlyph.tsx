@@ -54,6 +54,14 @@ function glyph(step: Step) {
       </>
     )
   }
+  if (step.kind === 'stop') {
+    return (
+      <>
+        <path d="M24 42c0 0 13-11.2 13-21a13 13 0 1 0-26 0c0 9.8 13 21 13 21Z" />
+        <circle cx="24" cy="21" r="4.5" fill="currentColor" stroke="none" />
+      </>
+    )
+  }
   const { turn, angle } = step.maneuver
   const stem = <path d="M24 44V26" />
   switch (turn) {
