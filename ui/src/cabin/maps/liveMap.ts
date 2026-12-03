@@ -44,7 +44,9 @@ import {
 } from './camera'
 import { guidanceDistancesOf, physicalGuidanceFor } from './guidanceDistance'
 import { buildingFilter, type Canopy, canopiesOver } from './buildings'
-import { type LabelBox, labelLines, placeLabels } from './labels'
+import { type LabelBox, labelLines, placeLabels, prioritizeRouteLabels } from './labels'
+import { ensurePlaces, getLoadedPlaces } from './places'
+import { languageOf, stringsFor } from '../state/strings'
 import {
   NO_ENTRY_ICON,
   ROUTE_ARROW_ICON,
@@ -67,7 +69,14 @@ import { createTrafficLightPool, syncTrafficLights, type TrafficLightPool } from
 import { corridorMatchesFor } from './navigationSnapshot'
 import { cameraBounds, type MapData } from './mapData'
 import { loadView, type SavedView, saveView } from './mapView'
-import { createOverviewSession, routeBounds } from './routeOverview'
+import {
+  createOverviewSession,
+  type EndpointPillPlacement,
+  layoutEndpointPills,
+  resolveOverviewEndpointLabels,
+  routeBounds,
+  sampleRoutePoints,
+} from './routeOverview'
 import { fromLngLat, labelRange, metresBetween, pixelsPerMetre, toLngLat } from './projection'
 import {
   approachLine,
@@ -90,16 +99,22 @@ import {
   BUILDING_FLAT_LAYER,
   BUILDING_LAYER,
   BUILDING_RISE_ZOOMS,
+  DEFAULT_PLACE_FILTER,
   MAP_SOURCE,
   SURFACE_SOURCE,
   mapStyle,
   OFFERED_SOURCE,
+  OVERVIEW_PLACE_FILTER,
+  OVERVIEW_PLACE_ICON_PADDING,
   OVERVIEW_PREVIEW_SOURCE,
+  OVERVIEW_SIGN_ICON_PADDING,
+  PLACE_ICON_PADDING,
   PLAYERS_SOURCE,
   paintFor,
   placeImagesFor,
   ROUTE_HEAD_SOURCE,
   ROUTE_SOURCE,
+  SIGN_ICON_PADDING,
   TRAFFIC_SOURCE,
 } from './style'
 import { corridorOf, type TrafficStretch, trafficAlong } from './traffic'
@@ -141,11 +156,16 @@ const LABEL_SIZE = 26
 const LABEL_SECOND_SIZE = 20
 const LABEL_HALO = 4
 const LABEL_GAP = 16
-/** Overview declutter parameters: compact single-line city anchors, generous spacing, capped count. */
-const OVERVIEW_LABEL_SIZE = 16
-const OVERVIEW_LABEL_GAP = 56
-const OVERVIEW_LABEL_MAX = 10
-const OVERVIEW_HIDDEN_LAYERS = ['road-signs', 'places', 'places-badges', 'no-entry', 'players'] as const
+/** Overview declutter parameters: balanced single-line city anchors, route-corridor priority, moderate cap. */
+const OVERVIEW_LABEL_SIZE = 17
+const OVERVIEW_LABEL_GAP = 32
+const OVERVIEW_LABEL_MAX = 18
+/** World-metre corridor around the active route whose cities are prioritized in Overview mode. */
+const OVERVIEW_ROUTE_CORRIDOR_METRES = 5_000
+/** Screen radius (px) within which a base-map city label duplicating an endpoint pill is suppressed. */
+const OVERVIEW_ENDPOINT_DEDUP_PX = 120
+const OVERVIEW_HIDDEN_LAYERS = ['no-entry', 'players'] as const
+const OVERVIEW_PLACE_LAYERS = ['places', 'places-badges'] as const
 /** How much the player's text size scales the map's names (state/textSize.ts). */
 const nameScale = () => textScale(useCabin.getState().textSize)
 /** How long the text size stays put before the map's names follow it, ms. */
@@ -166,6 +186,34 @@ const LABEL_CELL_METRES = 20_000
 
 type Mode = 'follow' | 'browse' | 'return'
 
+interface EndpointAnchor {
+  marker: maplibregl.Marker
+  element: HTMLDivElement
+  textEl: HTMLSpanElement
+  shown: boolean
+  placement: EndpointPillPlacement
+  text: string
+  city: string | null
+  lngLat: [number, number] | null
+}
+
+function createEndpointAnchor(kind: 'origin' | 'destination'): EndpointAnchor {
+  const element = document.createElement('div')
+  element.className = `map-endpoint-pill is-${kind}`
+  const dot = document.createElement('span')
+  dot.className = 'map-endpoint-dot'
+  dot.setAttribute('aria-hidden', 'true')
+  const textEl = document.createElement('span')
+  textEl.className = 'map-endpoint-text'
+  element.append(dot, textEl)
+  const marker = new maplibregl.Marker({
+    element,
+    pitchAlignment: 'viewport',
+    rotationAlignment: 'viewport',
+  })
+  return { marker, element, textEl, shown: false, placement: 'hidden', text: '', city: null, lngLat: null }
+}
+
 interface LiveMap {
   data: MapData
   map: maplibregl.Map
@@ -182,6 +230,15 @@ interface LiveMap {
   puckHeight: number
   /** The end of the route. */
   destination: maplibregl.Marker
+  /** Map-canvas address anchors for origin and destination, mounted only during active route overview. */
+  originAnchor: EndpointAnchor
+  destAnchor: EndpointAnchor
+  endpointResolveKey: string
+  endpointResolved: {
+    origin: { text: string; city: string | null } | null
+    destination: { text: string; city: string | null } | null
+  }
+  overviewRouteSample: { key: string; points: Point[] } | null
   stops: { key: string; markers: maplibregl.Marker[] }
   /** The route drawn (`route`, as the store has it), as spans, with the span the rest of it is drawn after
    * and where its head was last drawn from (`null`: not drawn yet). */
@@ -561,6 +618,9 @@ function create(data: MapData, appearance: Appearance): LiveMap {
   meshes?.setShown(useCabin.getState().mapBuildings)
   meshes?.setLite(initialLite)
   ensureSpeedCameras(data.speedCameras)
+  ensurePlaces(data.places)
+  const originAnchor = createEndpointAnchor('origin')
+  const destAnchor = createEndpointAnchor('destination')
   const placeIcons = new PlaceIconCache()
   const containerSize = { width: element.clientWidth, height: element.clientHeight }
   let resizeObserver: ResizeObserver | null = null
@@ -586,6 +646,11 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     puckCompassLast: null,
     puckCompassLang: initialLang,
     destination,
+    originAnchor,
+    destAnchor,
+    endpointResolveKey: '',
+    endpointResolved: { origin: null, destination: null },
+    overviewRouteSample: null,
     stops: { key: '', markers: [] },
     routeShown: null,
     progress: null,
@@ -705,7 +770,12 @@ function create(data: MapData, appearance: Appearance): LiveMap {
   return created
 }
 
-/** Hides noisy road shields, POIs/borders, no-entry signs, and player dots during Overview / Directions preview. */
+/**
+ * Applies curated decluttering during Overview / Directions preview:
+ * - Hides street-level clutter (`no-entry`, `players`).
+ * - Keeps `road-signs` visible with wider spacing so major corridors remain readable without crowding.
+ * - Switches `places` / `places-badges` to `OVERVIEW_PLACE_FILTER` (transit/border always, services & depots on zoom-in).
+ */
 function syncOverviewDeclutter(target: LiveMap) {
   const declutter = currentOverview.active() || target.overview
   target.element.classList.toggle('is-overview-clean', declutter)
@@ -715,6 +785,22 @@ function syncOverviewDeclutter(target: LiveMap) {
       target.map.setLayoutProperty(id, 'visibility', visibility)
     }
   }
+  if (target.map.getLayer('road-signs')) {
+    target.map.setLayoutProperty('road-signs', 'visibility', 'visible')
+    target.map.setLayoutProperty(
+      'road-signs',
+      'icon-padding',
+      declutter ? OVERVIEW_SIGN_ICON_PADDING : SIGN_ICON_PADDING,
+    )
+  }
+  for (const id of OVERVIEW_PLACE_LAYERS) {
+    if (target.map.getLayer(id)) {
+      target.map.setLayoutProperty(id, 'visibility', 'visible')
+      target.map.setFilter(id, declutter ? OVERVIEW_PLACE_FILTER : DEFAULT_PLACE_FILTER)
+      target.map.setLayoutProperty(id, 'icon-padding', declutter ? OVERVIEW_PLACE_ICON_PADDING : PLACE_ICON_PADDING)
+    }
+  }
+  if (!currentOverview.active()) hideOverviewEndpoints(target)
   target.labelsPlacedFor = null
 }
 
@@ -1102,6 +1188,8 @@ function disposeLiveMap() {
   live.resizeObserver?.disconnect()
   live.resizeObserver = null
   live.stops.markers.forEach((marker) => marker.remove())
+  live.originAnchor.marker.remove()
+  live.destAnchor.marker.remove()
   live.labels.forEach((label) => label.marker?.remove())
   live.activeLabels.clear()
   live.meshes?.dispose()
@@ -1204,6 +1292,7 @@ function syncLoopState() {
     current.raised?.update(now)
     current.meshes?.update(now)
     updateCamera(current, now, dt)
+    syncOverviewEndpoints(current)
     showLabels(current, now)
     keepView(current, now)
   })
@@ -1795,7 +1884,138 @@ const OVERVIEW_OBSTACLE_SELECTORS = [
   '.map-tile .map-search:not(.closing)',
   '.map-tile .nav-bottom-dock',
   '.map-tile .map-right-dock',
+  '.map-tile .map-endpoint-pill',
 ] as const
+
+function hideEndpointAnchor(anchor: EndpointAnchor) {
+  if (anchor.shown) anchor.marker.remove()
+  anchor.shown = false
+  anchor.placement = 'hidden'
+  anchor.city = null
+  anchor.lngLat = null
+}
+
+function hideOverviewEndpoints(target: LiveMap) {
+  hideEndpointAnchor(target.originAnchor)
+  hideEndpointAnchor(target.destAnchor)
+}
+
+function applyEndpointAnchor(
+  target: LiveMap,
+  anchor: EndpointAnchor,
+  resolved: { text: string; city: string | null } | null,
+  lngLat: [number, number] | null,
+  placement: EndpointPillPlacement,
+) {
+  if (!resolved || !lngLat || placement === 'hidden') {
+    if (anchor.shown) {
+      hideEndpointAnchor(anchor)
+      target.labelsPlacedFor = null
+    }
+    return
+  }
+  let layoutChanged = false
+  if (anchor.text !== resolved.text) {
+    anchor.text = resolved.text
+    anchor.textEl.textContent = resolved.text
+    layoutChanged = true
+  }
+  anchor.city = resolved.city
+  if (anchor.placement !== placement) {
+    anchor.placement = placement
+    anchor.element.classList.toggle('place-above', placement === 'above')
+    anchor.element.classList.toggle('place-below', placement === 'below')
+    layoutChanged = true
+  }
+  if (
+    !anchor.lngLat ||
+    Math.abs(anchor.lngLat[0] - lngLat[0]) > 1e-6 ||
+    Math.abs(anchor.lngLat[1] - lngLat[1]) > 1e-6
+  ) {
+    anchor.lngLat = lngLat
+    anchor.marker.setLngLat(lngLat)
+  }
+  if (!anchor.shown || !anchor.element.isConnected) {
+    anchor.marker.addTo(target.map)
+    anchor.shown = true
+    layoutChanged = true
+  }
+  if (layoutChanged) target.labelsPlacedFor = null
+}
+
+/** Keeps the map-canvas origin and destination address pills synced while Route Overview is active. */
+function syncOverviewEndpoints(target: LiveMap) {
+  if (!currentOverview.active()) {
+    if (target.originAnchor.shown || target.destAnchor.shown) hideOverviewEndpoints(target)
+    return
+  }
+  const state = useLive.getState()
+  const preview = target.overviewPreview
+  const originPoint: Point | null =
+    state.telemetry && target.puck.getElement().isConnected ? [state.telemetry.x, state.telemetry.z] : null
+  const destinationPoint: Point | null = preview
+    ? preview.destination
+    : target.destination.getElement().isConnected
+      ? (state.route?.nodes.at(-1)?.position ?? null)
+      : null
+  const places = getLoadedPlaces(target.data.places)
+  const lang = languageOf(state.chosenLanguage ?? state.gameLanguage)
+  const jobKey = state.job
+    ? `${state.job.cargoLoaded ? 1 : 0}:${state.job.sourceCompany}:${state.job.sourceCity}:${state.job.destinationCompany}:${state.job.destinationCity}`
+    : ''
+  const destUid = state.routeTargets.at(-1)?.uid ?? ''
+  const previewKey = preview
+    ? preview.destination
+      ? `${Math.round(preview.destination[0])},${Math.round(preview.destination[1])}`
+      : 'none'
+    : ''
+  const originKey = originPoint ? `${Math.round(originPoint[0] / 100)},${Math.round(originPoint[1] / 100)}` : ''
+  const resolveKey = `${lang}|${state.route?.id ?? ''}|${jobKey}|${destUid}|${places.length}|${previewKey}|${originKey}`
+  if (resolveKey !== target.endpointResolveKey) {
+    target.endpointResolveKey = resolveKey
+    target.endpointResolved = resolveOverviewEndpointLabels({
+      originPoint,
+      destinationPoint,
+      job: state.job,
+      routeTargets: state.routeTargets,
+      places,
+      labels: target.data.labels,
+      kindNames: stringsFor(lang).destinations.kinds,
+      isPreview: preview !== null,
+    })
+  }
+  const originLngLat = originPoint && target.endpointResolved.origin ? toLngLat(originPoint[0], originPoint[1]) : null
+  const destLngLat =
+    destinationPoint && target.endpointResolved.destination ? toLngLat(destinationPoint[0], destinationPoint[1]) : null
+  const originScreen = originLngLat ? target.map.project(originLngLat) : null
+  const destScreen = destLngLat ? target.map.project(destLngLat) : null
+  const { originPlacement, destPlacement } = layoutEndpointPills(originScreen, destScreen)
+  applyEndpointAnchor(target, target.originAnchor, target.endpointResolved.origin, originLngLat, originPlacement)
+  applyEndpointAnchor(target, target.destAnchor, target.endpointResolved.destination, destLngLat, destPlacement)
+}
+
+function overviewRouteSampleOf(target: LiveMap): readonly Point[] {
+  const preview = target.overviewPreview
+  if (preview && preview.line.length >= 2) {
+    const first = preview.line[0]
+    const last = preview.line[preview.line.length - 1]
+    const key = `preview:${preview.line.length}:${Math.round(first[0])},${Math.round(first[1])}:${Math.round(last[0])},${Math.round(last[1])}`
+    if (target.overviewRouteSample?.key !== key) {
+      target.overviewRouteSample = { key, points: sampleRoutePoints(preview.line) }
+    }
+    return target.overviewRouteSample.points
+  }
+  const { route, routeNext } = useLive.getState()
+  if (!route || route.nodes.length === 0) return []
+  const start = Math.max(0, Math.min(routeNext, route.nodes.length - 1))
+  const key = `route:${route.id}:${Math.floor(start / 10)}:${route.nodes.length}`
+  if (target.overviewRouteSample?.key !== key) {
+    const remaining: Point[] = []
+    for (let i = start; i < route.nodes.length; i++) remaining.push(route.nodes[i].position)
+    target.overviewRouteSample = { key, points: sampleRoutePoints(remaining) }
+  }
+  return target.overviewRouteSample.points
+}
 
 function overviewObstacles(target: LiveMap): LabelBox[] {
   const { map, puck, destination, stops } = target
@@ -1819,13 +2039,15 @@ function overviewObstacles(target: LiveMap): LabelBox[] {
     const scaleX = (target.containerSize.width || container.clientWidth) / box.width
     const scaleY = (target.containerSize.height || container.clientHeight) / box.height
     for (const selector of OVERVIEW_OBSTACLE_SELECTORS) {
-      const rect = document.querySelector(selector)?.getBoundingClientRect()
-      if (!rect || rect.width <= 0 || rect.height <= 0) continue
-      const w = rect.width * scaleX
-      const h = rect.height * scaleY
-      const x = (rect.left - box.left) * scaleX + w / 2
-      const y = (rect.top - box.top) * scaleY + h / 2
-      obstacles.push({ x, y, width: w, height: h })
+      for (const el of document.querySelectorAll(selector)) {
+        const rect = el.getBoundingClientRect()
+        if (rect.width <= 0 || rect.height <= 0) continue
+        const w = rect.width * scaleX
+        const h = rect.height * scaleY
+        const x = (rect.left - box.left) * scaleX + w / 2
+        const y = (rect.top - box.top) * scaleY + h / 2
+        obstacles.push({ x, y, width: w, height: h })
+      }
     }
   }
   return obstacles
@@ -1835,12 +2057,14 @@ function overviewObstacles(target: LiveMap): LabelBox[] {
  * Shows the place names that fit: only places near enough to matter at this zoom (the tilted view reaches
  * to the horizon, where everything far away would pile up, and the game's distances between cities are
  * short), and of those, none overlapping a more important one. In Overview mode, compacts labels to a single
- * concise localized line with wider spacing, capped count, and obstacle avoidance around pins and cards.
+ * concise localized line, prioritizes cities along the active route corridor, deduplicates endpoint cities,
+ * and avoids pins, endpoint pills, and cards.
  */
 function showLabels(target: LiveMap, now: number) {
   const { map, labels, labelGrid, activeLabels } = target
   if (target.labelsPlacedFor !== null && now - target.labelsPlacedAt < LABELS_EVERY_MS) return
-  const declutter = currentOverview.active() || target.overview
+  const overviewActive = currentOverview.active()
+  const declutter = overviewActive || target.overview
   const centre = map.getCenter().toArray() as [number, number]
   const width = target.containerSize.width || map.getContainer().clientWidth
   const height = target.containerSize.height || map.getContainer().clientHeight
@@ -1856,7 +2080,7 @@ function showLabels(target: LiveMap, now: number) {
   const maxCellX = Math.floor((cx + range) / LABEL_CELL_METRES)
   const minCellZ = Math.floor((cz - range) / LABEL_CELL_METRES)
   const maxCellZ = Math.floor((cz + range) / LABEL_CELL_METRES)
-  const candidateIndices: number[] = []
+  let candidateIndices: number[] = []
   for (let gx = minCellX; gx <= maxCellX; gx++) {
     for (let gz = minCellZ; gz <= maxCellZ; gz++) {
       const bucket = labelGrid.get(`${gx},${gz}`)
@@ -1865,8 +2089,24 @@ function showLabels(target: LiveMap, now: number) {
       }
     }
   }
-  // Preserve importance order (labels are sorted descending by population).
+  // Preserve importance order (labels are sorted descending by population), then boost cities along the route.
   candidateIndices.sort((a, b) => a - b)
+  if (overviewActive) {
+    candidateIndices = prioritizeRouteLabels(
+      candidateIndices,
+      (index) => labels[index].world,
+      overviewRouteSampleOf(target),
+      OVERVIEW_ROUTE_CORRIDOR_METRES,
+    )
+  }
+  const dedupAnchors: { city: string; x: number; y: number }[] = []
+  if (overviewActive) {
+    for (const anchor of [target.originAnchor, target.destAnchor]) {
+      if (!anchor.shown || !anchor.city || !anchor.lngLat) continue
+      const projected = map.project(anchor.lngLat)
+      dedupAnchors.push({ city: anchor.city.toLowerCase(), x: projected.x, y: projected.y })
+    }
+  }
   const compactScale = OVERVIEW_LABEL_SIZE / LABEL_SIZE
   const compactHeight = OVERVIEW_LABEL_SIZE * nameScale() * 1.2 + LABEL_HALO * 2
   const boxes = candidateIndices.map((index) => {
@@ -1878,6 +2118,19 @@ function showLabels(target: LiveMap, now: number) {
       label.height = dims.height
     }
     const { x, y } = map.project(label.at)
+    if (dedupAnchors.length > 0) {
+      const shownName = (label.second ?? label.first).toLowerCase()
+      const nativeName = label.first.toLowerCase()
+      for (let i = 0; i < dedupAnchors.length; i++) {
+        const anchor = dedupAnchors[i]
+        if (
+          (shownName === anchor.city || nativeName === anchor.city) &&
+          Math.hypot(x - anchor.x, y - anchor.y) < OVERVIEW_ENDPOINT_DEDUP_PX
+        ) {
+          return null
+        }
+      }
+    }
     const boxW = declutter ? label.width * compactScale : label.width
     const boxH = declutter ? compactHeight : label.height
     if (declutter) {

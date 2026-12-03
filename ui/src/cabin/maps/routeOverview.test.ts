@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createOverviewSession, routeBounds } from './routeOverview'
+import { strings as zhStrings } from '../state/strings/zh_cn'
+import type { MapLabel } from './mapData'
+import type { Destination } from './places'
+import { toLngLat } from './projection'
+import {
+  createOverviewSession,
+  layoutEndpointPills,
+  resolveOverviewEndpointLabels,
+  routeBounds,
+  sampleRoutePoints,
+} from './routeOverview'
 import type { Point } from './route'
 
 afterEach(() => vi.useRealTimers())
@@ -105,5 +115,120 @@ describe('current-route overview session', () => {
       [0, -199999],
       [199999, 0],
     ])
+  })
+})
+
+describe('overview endpoint address labels & placement', () => {
+  const labels: MapLabel[] = [
+    { name: 'Berlin', localized: '柏林', kind: 'city', at: toLngLat(0, 0), population: 3_500_000 },
+    { name: 'München', localized: '慕尼黑', kind: 'city', at: toLngLat(20_000, 15_000), population: 1_500_000 },
+  ]
+  const places: Destination[] = [
+    { kind: 'fuel', name: 'Shell', city: '柏林', at: toLngLat(120, 80), node: 'a1' },
+    { kind: 'company', name: 'LKW', city: '慕尼黑', at: toLngLat(20_100, 15_050), node: 'b2' },
+  ]
+
+  it('resolves nearby place/city for origin and job company + city for freight destination', () => {
+    const res = resolveOverviewEndpointLabels({
+      originPoint: [100, 50],
+      destinationPoint: [20_100, 15_050],
+      job: {
+        active: true,
+        cargoLoaded: true,
+        special: false,
+        cargo: 'Electronics',
+        cargoMass: 12_000,
+        sourceCity: '柏林',
+        sourceCompany: 'Tradeaux',
+        destinationCity: '慕尼黑',
+        destinationCompany: 'EuroGoodies',
+        deliveryTime: 2000,
+        plannedDistanceKm: 580,
+        income: 12_000,
+      },
+      routeTargets: [],
+      places,
+      labels,
+      kindNames: zhStrings.destinations.kinds,
+    })
+    expect(res.origin).toEqual({ text: 'Shell · 柏林', city: '柏林' })
+    expect(res.destination).toEqual({ text: 'EuroGoodies · 慕尼黑', city: '慕尼黑' })
+  })
+
+  it('resolves pickup company before cargo is loaded and free-roam UID place / nearest city fallback', () => {
+    const pickup = resolveOverviewEndpointLabels({
+      originPoint: [1_500, 200],
+      destinationPoint: [20_000, 15_000],
+      job: {
+        active: true,
+        cargoLoaded: false,
+        special: false,
+        cargo: 'Timber',
+        cargoMass: 18_000,
+        sourceCity: '柏林',
+        sourceCompany: 'Tradeaux',
+        destinationCity: '慕尼黑',
+        destinationCompany: 'EuroGoodies',
+        deliveryTime: 2000,
+        plannedDistanceKm: 580,
+        income: 12_000,
+      },
+      routeTargets: [],
+      places,
+      labels,
+      kindNames: zhStrings.destinations.kinds,
+    })
+    expect(pickup.origin).toEqual({ text: '柏林', city: '柏林' })
+    expect(pickup.destination).toEqual({ text: 'Tradeaux · 柏林', city: '柏林' })
+
+    const freeRoamUid = resolveOverviewEndpointLabels({
+      originPoint: [1_500, 200],
+      destinationPoint: [20_100, 15_050],
+      job: null,
+      routeTargets: [{ uid: 'b2', position: [20_100, 15_050], nodeIndex: 10, locked: false }],
+      places,
+      labels,
+      kindNames: zhStrings.destinations.kinds,
+    })
+    expect(freeRoamUid.destination).toEqual({ text: 'LKW · 慕尼黑', city: '慕尼黑' })
+
+    const freeRoamPin = resolveOverviewEndpointLabels({
+      originPoint: [50_000, 50_000],
+      destinationPoint: [21_000, 15_500],
+      job: null,
+      routeTargets: [],
+      places,
+      labels,
+      kindNames: zhStrings.destinations.kinds,
+    })
+    expect(freeRoamPin.origin).toBeNull()
+    expect(freeRoamPin.destination).toEqual({ text: '慕尼黑', city: '慕尼黑' })
+  })
+
+  it('faces origin and destination pills away from each other and hides origin when too close', () => {
+    expect(layoutEndpointPills({ x: 200, y: 120 }, { x: 420, y: 360 })).toEqual({
+      originPlacement: 'above',
+      destPlacement: 'below',
+    })
+    expect(layoutEndpointPills({ x: 200, y: 380 }, { x: 420, y: 120 })).toEqual({
+      originPlacement: 'below',
+      destPlacement: 'above',
+    })
+    expect(layoutEndpointPills({ x: 200, y: 200 }, { x: 220, y: 220 })).toEqual({
+      originPlacement: 'hidden',
+      destPlacement: 'above',
+    })
+    expect(layoutEndpointPills(null, { x: 220, y: 220 })).toEqual({
+      originPlacement: 'hidden',
+      destPlacement: 'above',
+    })
+  })
+
+  it('downsamples long routes to bounded points preserving start and end', () => {
+    const line: Point[] = Array.from({ length: 500 }, (_, i) => [i * 10, i * 5])
+    const sampled = sampleRoutePoints(line, 32)
+    expect(sampled).toHaveLength(32)
+    expect(sampled[0]).toEqual([0, 0])
+    expect(sampled[sampled.length - 1]).toEqual([4990, 2495])
   })
 })

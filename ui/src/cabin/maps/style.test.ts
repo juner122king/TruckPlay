@@ -1,7 +1,7 @@
 import { validateStyleMin } from '@maplibre/maplibre-gl-style-spec'
 import { describe, expect, it } from 'vitest'
 import { cameraBounds, type MapData } from './mapData'
-import { mapStyle } from './style'
+import { mapStyle, OVERVIEW_PLACE_FILTER } from './style'
 
 const data: MapData = {
   tiles: 'http://localhost/map/tiles-1/{z}/{x}/{y}.pbf',
@@ -71,5 +71,25 @@ describe('the map style', () => {
       [-2, -1.5],
       [1.2, 1.7],
     ])
+  })
+
+  it('produces a valid MapLibre overview place filter keeping transit hubs and zoom-gated services/depots', () => {
+    const style = mapStyle('dark', data)
+    const places = style.layers.find((layer) => layer.id === 'places')
+    expect(places).toBeDefined()
+    const overviewStyle = {
+      ...style,
+      layers: style.layers.map((layer) =>
+        layer.id === 'places' || layer.id === 'places-badges' ? { ...layer, filter: OVERVIEW_PLACE_FILTER } : layer,
+      ),
+    }
+    expect(validateStyleMin(overviewStyle).map((error) => error.message)).toEqual([])
+    const raw = JSON.stringify(OVERVIEW_PLACE_FILTER)
+    expect(raw).toContain('ferry')
+    expect(raw).toContain('border')
+    expect(raw).toContain('fuel')
+    expect(raw).toContain('company')
+    expect(raw).not.toContain('recruitment')
+    expect(raw).not.toContain('dealer')
   })
 })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { labelLines, placeLabels, scriptOf } from './labels'
+import { labelLines, placeLabels, prioritizeRouteLabels, scriptOf } from './labels'
 
 const box = (x: number, y: number, width = 100, height = 30) => ({ x, y, width, height })
 
@@ -23,6 +23,33 @@ describe('placeLabels', () => {
     // First two collide with obstacles; remaining three are clear, capped to 2 most important.
     expect(placeLabels(candidates, 40, obstacles, 2)).toEqual(new Set([2, 3]))
     expect(placeLabels(candidates, 40, obstacles, 0)).toEqual(new Set())
+  })
+})
+
+describe('prioritizeRouteLabels', () => {
+  it('boosts cities near the active route ahead of distant cities while keeping population order within each tier', () => {
+    const worldPoints: [number, number][] = [
+      [50_000, 0], // 0: distant mega-city
+      [2_000, 1_000], // 1: along route
+      [40_000, 30_000], // 2: distant big city
+      [10_000, -1_500], // 3: along route
+      [12_000, 20_000], // 4: distant town
+    ]
+    const route: [number, number][] = [
+      [0, 0],
+      [5_000, 0],
+      [10_000, 0],
+    ]
+    expect(prioritizeRouteLabels([0, 1, 2, 3, 4], (i) => worldPoints[i], route, 5_000)).toEqual([1, 3, 0, 2, 4])
+  })
+
+  it('returns the original order when route points are empty or corridor is non-positive', () => {
+    const worldPoints: [number, number][] = [
+      [0, 0],
+      [100, 0],
+    ]
+    expect(prioritizeRouteLabels([0, 1], (i) => worldPoints[i], [], 5_000)).toEqual([0, 1])
+    expect(prioritizeRouteLabels([0, 1], (i) => worldPoints[i], [[0, 0]], 0)).toEqual([0, 1])
   })
 })
 
