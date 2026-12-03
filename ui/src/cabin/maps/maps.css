@@ -161,13 +161,13 @@
 
 /* Overview & multi-route preview: compact single-line city anchors so route, stops, and flag stay unmistakable. */
 .road-map.is-overview-clean .map-label {
-  opacity: 0.88;
+  opacity: 0.92;
   font-weight: 620;
   -webkit-text-stroke-width: 3px;
 }
 
 .road-map.is-overview-clean .map-label-city {
-  font-size: calc(16px * var(--text-scale, 1));
+  font-size: calc(17px * var(--text-scale, 1));
 }
 
 .road-map.is-overview-clean .map-label.has-localized .map-label-first {
@@ -175,7 +175,73 @@
 }
 
 .road-map.is-overview-clean .map-label.has-localized .map-label-second {
-  font-size: calc(16px * var(--text-scale, 1));
+  font-size: calc(17px * var(--text-scale, 1));
+}
+
+/* Map-canvas origin / destination address pills shown only in active Route Overview. */
+.map-endpoint-pill {
+  pointer-events: none;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 4px 10px 4px 8px;
+  border-radius: 999px;
+  font-size: calc(13px * var(--text-scale, 1));
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  color: #f4f7fb;
+  background: rgb(18 24 34 / 0.84);
+  border: 1px solid rgb(255 255 255 / 0.18);
+  backdrop-filter: blur(10px) saturate(150%);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.34);
+}
+
+.appearance-light .map-endpoint-pill {
+  color: #161a20;
+  background: rgb(252 253 255 / 0.92);
+  border-color: rgb(20 24 32 / 0.12);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.14);
+}
+
+.map-endpoint-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px rgb(255 255 255 / 0.85);
+}
+
+.map-endpoint-pill.is-origin .map-endpoint-dot {
+  background: #2e90ff;
+}
+
+.map-endpoint-pill.is-destination .map-endpoint-dot {
+  background: #ff3b30;
+}
+
+.map-endpoint-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.map-endpoint-pill.is-destination.place-above {
+  translate: 0 -46px;
+}
+
+.map-endpoint-pill.is-destination.place-below {
+  translate: 0 46px;
+}
+
+.map-endpoint-pill.is-origin.place-above {
+  translate: 0 -52px;
+}
+
+.map-endpoint-pill.is-origin.place-below {
+  translate: 0 52px;
 }
 
 /* The Maps app's buttons (MapControls.tsx): at the right edge, dense frosted glass so they read crisply

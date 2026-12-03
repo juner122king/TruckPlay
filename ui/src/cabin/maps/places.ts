@@ -45,12 +45,29 @@ export interface Destination {
 }
 
 const loading = new MapResourceCache<Destination[]>()
+const loadedByUrl = new Map<string, Destination[] | null>()
 
 /** The places of a map, cached for the two most recently used versions. */
 function loadPlaces(url: string): Promise<Destination[] | null> {
   return loading.load(url, () =>
-    fetch(url).then((response) => (response.ok ? (response.json() as Promise<Destination[]>) : null)),
+    fetch(url)
+      .then((response) => (response.ok ? (response.json() as Promise<Destination[]>) : null))
+      .then((data) => {
+        loadedByUrl.set(url, data)
+        return data
+      }),
   )
+}
+
+/** Ensures `url` is fetched in the background (for non-React frame loops such as `liveMap.ts`). */
+export function ensurePlaces(url: string | null): void {
+  if (!url || loadedByUrl.has(url)) return
+  void loadPlaces(url).catch(() => loadedByUrl.set(url, null))
+}
+
+/** Synchronous cache lookup for `liveMap.ts` overview endpoint resolution. */
+export function getLoadedPlaces(url: string | null): readonly Destination[] {
+  return (url && loadedByUrl.get(url)) || []
 }
 
 /** The places of the map shown, `null` if there are none, `undefined` while they load (first asked for when

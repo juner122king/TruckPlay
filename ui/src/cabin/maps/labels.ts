@@ -39,6 +39,40 @@ export function placeLabels(
   return shown
 }
 
+/**
+ * Orders candidate label indices for Route Overview so cities near the active route corridor come
+ * first while preserving each tier's existing importance (population) order.
+ */
+export function prioritizeRouteLabels(
+  candidateIndices: readonly number[],
+  pointOf: (index: number) => readonly [number, number],
+  routePoints: readonly (readonly [number, number])[],
+  corridorMetres: number,
+): number[] {
+  if (candidateIndices.length <= 1 || routePoints.length === 0 || corridorMetres <= 0) {
+    return [...candidateIndices]
+  }
+  const maxSq = corridorMetres * corridorMetres
+  const along: number[] = []
+  const surrounding: number[] = []
+  for (let i = 0; i < candidateIndices.length; i++) {
+    const index = candidateIndices[i]
+    const [lx, lz] = pointOf(index)
+    let near = false
+    for (let j = 0; j < routePoints.length; j++) {
+      const dx = lx - routePoints[j][0]
+      const dz = lz - routePoints[j][1]
+      if (dx * dx + dz * dz <= maxSq) {
+        near = true
+        break
+      }
+    }
+    if (near) along.push(index)
+    else surrounding.push(index)
+  }
+  return along.length > 0 ? [...along, ...surrounding] : [...candidateIndices]
+}
+
 /** Writing systems a place's name can be in, to tell when two names read differently. */
 const SCRIPTS: [name: string, letter: RegExp][] = [
   ['latin', /\p{Script=Latin}/u],

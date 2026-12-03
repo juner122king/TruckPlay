@@ -1,6 +1,7 @@
 import type {
   DataDrivenPropertyValueSpecification,
   ExpressionSpecification,
+  FilterSpecification,
   GeoJSONSourceSpecification,
   LayerSpecification,
   LightSpecification,
@@ -695,6 +696,48 @@ export function placeImagesFor(ownedGarages: string[]): { layer: string; value: 
   ]
 }
 
+/** The zoom places show from (the tiles have them a little earlier, crates/mapdata area.rs PLACE_ZOOM and
+ * TRANSIT_ZOOM). */
+const PLACE_MIN_ZOOM = 12
+const COMPANY_MIN_ZOOM = 13
+const TRANSIT_MIN_ZOOM = 10
+
+/** Default symbol padding (px) for places and road signs, plus wider overview spacing to keep overview clean. */
+export const PLACE_ICON_PADDING = 6
+export const OVERVIEW_PLACE_ICON_PADDING = 10
+export const SIGN_ICON_PADDING = 3
+export const OVERVIEW_SIGN_ICON_PADDING = 14
+
+/** Standard driving place filter: transit hubs from afar, services at street level, companies one step closer. */
+export const DEFAULT_PLACE_FILTER: FilterSpecification = [
+  'match',
+  ['get', 'kind'],
+  ['ferry', 'train', 'border'],
+  true,
+  'company',
+  ['>=', ['zoom'], COMPANY_MIN_ZOOM],
+  ['>=', ['zoom'], PLACE_MIN_ZOOM],
+]
+
+/**
+ * Curated Route Overview place filter:
+ * - Always keeps sparse transit/border landmarks (`ferry`, `train`, `border`) from `TRANSIT_MIN_ZOOM`.
+ * - Reveals core pit-stops (`fuel`, `service`, `parking`, `hotel`) when zooming in (`PLACE_MIN_ZOOM`).
+ * - Reveals `company` and `garage` when zooming in close to confirm origin/destination addresses (`COMPANY_MIN_ZOOM`).
+ * - Omits lower-priority clutter (`dealer`, `recruitment`, `weigh`, `toll`).
+ */
+export const OVERVIEW_PLACE_FILTER: FilterSpecification = [
+  'match',
+  ['get', 'kind'],
+  ['ferry', 'train', 'border'],
+  true,
+  ['fuel', 'service', 'parking', 'hotel'],
+  ['>=', ['zoom'], PLACE_MIN_ZOOM],
+  ['company', 'garage'],
+  ['>=', ['zoom'], COMPANY_MIN_ZOOM],
+  false,
+]
+
 /** A layer of place icons: `image`, their images' names (placeIcons.ts placeIconName). */
 function placeLayer(id: string, image: ExpressionSpecification): LayerSpecification {
   return {
@@ -703,22 +746,14 @@ function placeLayer(id: string, image: ExpressionSpecification): LayerSpecificat
     source: MAP_SOURCE,
     'source-layer': 'place',
     minzoom: TRANSIT_MIN_ZOOM,
-    filter: [
-      'match',
-      ['get', 'kind'],
-      ['ferry', 'train', 'border'],
-      true,
-      'company',
-      ['>=', ['zoom'], COMPANY_MIN_ZOOM],
-      ['>=', ['zoom'], PLACE_MIN_ZOOM],
-    ],
+    filter: DEFAULT_PLACE_FILTER,
     layout: {
       'icon-image': image,
       // The badge on the place, its name to the right.
       'icon-anchor': 'left',
       'icon-offset': [-(SHADOW_ROOM + PLACE_ICON_SIZE / 2), 0],
       'icon-size': ['interpolate', ['linear'], ['zoom'], TRANSIT_MIN_ZOOM, 0.7, PLACE_MIN_ZOOM, 0.8, 15, 1],
-      'icon-padding': 6,
+      'icon-padding': PLACE_ICON_PADDING,
       'icon-pitch-alignment': 'viewport',
       'icon-rotation-alignment': 'viewport',
       'symbol-sort-key': [
@@ -975,7 +1010,7 @@ function signLayer(): LayerSpecification {
     layout: {
       'icon-image': ['concat', `${SIGN_SPRITE}:`, ['get', 'sign']],
       'icon-size': ['interpolate', ['linear'], ['zoom'], SIGN_MIN_ZOOM, 0.9, 15, 1.25],
-      'icon-padding': 3,
+      'icon-padding': SIGN_ICON_PADDING,
       'icon-pitch-alignment': 'viewport',
       'icon-rotation-alignment': 'viewport',
     },
@@ -1005,12 +1040,6 @@ function noEntryLayer(): LayerSpecification {
     },
   }
 }
-
-/** The zoom places show from (the tiles have them a little earlier, crates/mapdata area.rs PLACE_ZOOM and
- * TRANSIT_ZOOM). */
-const PLACE_MIN_ZOOM = 12
-const COMPANY_MIN_ZOOM = 13
-const TRANSIT_MIN_ZOOM = 10
 
 /** The map's style, drawing `data`'s tiles (`null`: no source, for reading paint properties alone, of a map with
  * `surfaces` or not). */
