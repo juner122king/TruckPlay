@@ -3,6 +3,12 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.3.0 (2026-12-03)
+- **数字仪表盘 3D 道路曲率坡度引擎与双表盘驾驶辅助布局**：新增零 GC 3D 道路脊线引擎（`roadSpine.ts`），支持基于 GPS Hermite 曲线、路口路径、双幅道路偏移、柔和饱和起伏坡度以及自由行驶转向角/偏航率融合的动态路面；升级 3D Assist 画布（坡顶遮挡、动态地平线渐变、4 车道、全车道蓝色导航路径、电光蓝 ACC 前车与距离徽章及紧凑自车拖挂构图），并将 `AssistView` 重构为对称宽屏双表盘布局（左侧车速表内嵌限速牌、右侧转速表突出挡位、顶部定速巡航胶囊与导航栈、底部时钟天气与油量/续航/AdBlue 条），同步车机仪表预览实时路线与演示模式弯道动态。
+- **导航途经点提示与路线概览画布全面优化**：优化 HUD、转向指引面板（`NavGuidancePanel`）与地图画布中的途经点提示与距离计算；丰富路线概览画布，新增起终点胶囊标签与精选图层展示。
+- **货源市场接货距离与道路朝向精准对齐**：在 `route-graph.bin` v2 中持久化分段地图比例尺（Normal / City / UK）并在 `map.json` 中导出 `cityScale`（`BUILDER_VERSION` 升级至 48），保留车辆当前路段的 `incoming_item` / `StartOrigin` 前进朝向以消除虚假掉头（同时保留尽头路兜底），并在宿主路线与路段距离 IPC 中返回游戏内比例里程与用时，使货源市场取货距离、直线估算与导航路线卡片均与游戏内真实比例一致。
+- Added a zero-GC 3D road curvature/elevation spine engine (`roadSpine.ts`) and redesigned `AssistView` into a symmetric twin-dial widescreen layout with upgraded 3D Assist canvas visuals (crest occlusion, dynamic horizon fade, 4-lane deck, blue navigation path, and ACC lead vehicle badge), optimized waypoint prompts across HUD/guidance/canvas, enriched route overview canvas with endpoint pills and curated layers, and aligned Freight Market pickup distances & forward road headings with per-segment map scales (`route-graph.bin` v2, `BUILDER_VERSION` 48).
+
 ## 1.2.1 (2026-12-02)
 - **货源市场接货导航修复与智能调度优化**：修复自由行驶已有 GPS 路线时在「货源」中点击导航接货会追加为沿途途经点的问题，改为直接刷新替换导航至接货公司（仅在锁定货运任务时追加途经点）；同时调优智能调度经济评分模型，并补充郊区货场与卡车经销商的空间坐标兜底匹配。
 - **Apple Music 新增「创建电台」**：支持在 Apple Music 正在播放、歌曲与艺人页面一键创建电台（Create Station）。
