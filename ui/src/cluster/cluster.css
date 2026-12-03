@@ -143,6 +143,25 @@
   position: relative;
 }
 
+.cl-shell-assist .cl-warning-strip {
+  position: absolute;
+  top: var(--cl-pad-y);
+  left: var(--cl-pad-x);
+  right: var(--cl-pad-x);
+  z-index: 4;
+  pointer-events: none;
+}
+
+.cl-shell-assist .cl-lamps {
+  margin-inline-start: clamp(8px, 1.4cqi, 22px);
+  margin-inline-end: auto;
+  justify-content: flex-start;
+}
+
+.cl-shell-assist .cl-stage-bleed {
+  margin: calc(var(--cl-pad-y) * -1) calc(var(--cl-pad-x) * -1);
+}
+
 .cl-v-divider {
   width: 1px;
   align-self: stretch;
@@ -429,6 +448,44 @@
 .cl-dial-ring .cl-dial-value {
   font-size: clamp(28px, 5cqi, 82px);
   font-weight: 400;
+}
+
+.cl-dial-assist .cl-dial-center {
+  padding-top: 6%;
+}
+
+.cl-dial-assist .cl-dial-value {
+  font-size: clamp(32px, 5.8cqi, 94px);
+  font-weight: 600;
+  line-height: 0.94;
+  letter-spacing: -0.03em;
+}
+
+.cl-dial-assist .cl-dial-label {
+  margin-top: clamp(4px, 1.1cqb, 8px);
+  font-size: clamp(10px, 1.4cqi, 22px);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  color: rgb(235 235 245 / 0.68);
+}
+
+.cl-dial-bottom-slot {
+  margin-top: clamp(7px, 2.3cqb, 16px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cl-dial-assist .cl-sign-eu {
+  width: clamp(26px, 3.65cqi, 58px);
+  height: clamp(26px, 3.65cqi, 58px);
+  border-width: clamp(2.5px, 0.42cqi, 6.5px);
+  font-size: clamp(11px, 1.42cqi, 23px);
+}
+
+.cl-dial-assist .cl-sign-us {
+  min-width: clamp(26px, 3.5cqi, 54px);
 }
 
 .cl-dial-label {
@@ -1803,6 +1860,7 @@
   width: 100%;
   height: 100%;
   overflow: hidden;
+  background: #000000;
 }
 
 .cl-assist-canvas {
@@ -1811,111 +1869,215 @@
   display: block;
 }
 
-.cl-assist-hud-left {
+/* Mirrored left speedometer & right tachometer/gear dials framing the 3D highway corridor */
+.cl-assist-left-dial,
+.cl-assist-right-dial {
   position: absolute;
-  top: clamp(8px, 2.8cqb, 18px);
-  left: clamp(12px, 2cqi, 32px);
+  top: 51.5%;
+  transform: translateY(-50%);
+  --cl-dial-size: min(82cqb, 31cqi);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  contain: layout style;
+}
+
+.cl-assist-left-dial {
+  left: clamp(8px, 1.9cqi, 30px);
+}
+
+.cl-assist-right-dial {
+  right: clamp(8px, 1.9cqi, 30px);
+}
+
+.cl-assist-left-dial::before,
+.cl-assist-right-dial::before {
+  content: '';
+  position: absolute;
+  inset: -14%;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgb(0 0 0 / 0.88) 48%, rgb(0 0 0 / 0.45) 74%, transparent 100%);
+  z-index: -1;
+}
+
+/* Top-center floating cruise pill (aligned with blinkers) & turn-by-turn navigation header */
+.cl-assist-top-center {
+  position: absolute;
+  top: clamp(6px, 2.4cqb, 16px);
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
-  gap: clamp(5px, 1.6cqb, 10px);
+  align-items: center;
+  gap: clamp(8px, 3.6cqb, 24px);
+  text-align: center;
+  pointer-events: none;
+  max-width: 42%;
+  z-index: 3;
   contain: layout paint;
 }
 
-.cl-assist-speed-row {
-  display: flex;
-  align-items: baseline;
-  gap: clamp(6px, 0.8cqi, 12px);
-}
-
-.cl-assist-speed {
-  font-size: clamp(32px, 5.2cqi, 82px);
-  font-weight: 450;
-  line-height: 0.9;
-  letter-spacing: -0.045em;
-}
-
-.cl-assist-speed-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: clamp(8px, 0.8cqi, 12px);
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  color: var(--cl-ink-2);
-}
-
-.cl-assist-speed-meta strong {
-  font-size: clamp(12px, 1.45cqi, 22px);
-  letter-spacing: 0.02em;
-}
-
-.cl-assist-badges {
-  display: flex;
-  align-items: center;
-  gap: clamp(6px, 0.7cqi, 10px);
-}
-
-.cl-assist-acc {
+.cl-assist-cruise-pill {
   display: inline-flex;
   align-items: center;
-  gap: clamp(3px, 0.35cqi, 5px);
-  padding: clamp(2px, 0.5cqb, 4px) clamp(7px, 0.75cqi, 12px);
+  gap: clamp(5px, 0.55cqi, 9px);
+  padding: clamp(3px, 0.75cqb, 7px) clamp(12px, 1.35cqi, 22px);
   border-radius: 999px;
-  background: color-mix(in oklab, var(--cl-green) 16%, rgb(0 0 0 / 0.6));
-  border: 1px solid color-mix(in oklab, var(--cl-green) 42%, transparent);
+  background: rgb(22 25 31 / 0.9);
+  border: 1px solid rgb(255 255 255 / 0.08);
   color: var(--cl-green);
-  font-size: clamp(8.5px, 0.88cqi, 13.5px);
-  font-weight: 650;
+  font-size: clamp(13px, 1.75cqi, 28px);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  backdrop-filter: blur(8px);
 }
 
-.cl-assist-acc .cl-bar-svg {
+.cl-assist-cruise-svg {
+  width: clamp(14px, 1.75cqi, 28px);
+  height: clamp(14px, 1.75cqi, 28px);
   color: currentColor;
-}
-
-.cl-assist-hud-right {
-  position: absolute;
-  top: clamp(8px, 2.8cqb, 18px);
-  right: clamp(12px, 2cqi, 32px);
-  padding: clamp(5px, 1.4cqb, 10px) clamp(9px, 1.15cqi, 18px);
-  border-radius: clamp(10px, 1.2cqi, 18px);
-  background: var(--cl-surface-strong);
-  border: 1px solid var(--cl-hairline);
-  backdrop-filter: blur(10px);
-  display: flex;
-  align-items: center;
-  gap: clamp(6px, 0.85cqi, 14px);
-  contain: layout paint;
-}
-
-.cl-assist-maneuver {
-  width: clamp(16px, 2.1cqi, 32px);
-  height: clamp(16px, 2.1cqi, 32px);
-  color: var(--cl-ink);
   flex-shrink: 0;
 }
 
-.cl-assist-nav-copy {
-  text-align: right;
+.cl-assist-nav-stack {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  align-items: center;
+  gap: clamp(1px, 0.55cqb, 4px);
+  text-shadow: 0 2px 12px rgb(0 0 0 / 0.95);
+}
+
+.cl-assist-nav-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: clamp(6px, 0.7cqi, 12px);
+}
+
+.cl-assist-maneuver {
+  width: clamp(17px, 2.2cqi, 35px);
+  height: clamp(17px, 2.2cqi, 35px);
+  color: #ffffff;
+  flex-shrink: 0;
 }
 
 .cl-assist-nav-dist {
-  font-size: clamp(12px, 1.5cqi, 23px);
-  font-weight: 650;
-  line-height: 1.05;
+  font-size: clamp(16px, 2.4cqi, 38px);
+  font-weight: 700;
+  line-height: 1.02;
+  letter-spacing: -0.025em;
+  color: #ffffff;
 }
 
 .cl-assist-nav-road {
-  font-size: clamp(8.5px, 0.88cqi, 13.5px);
-  color: var(--cl-ink-2);
+  font-size: clamp(10px, 1.2cqi, 19px);
+  font-weight: 600;
+  color: rgb(245 247 250 / 0.94);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .cl-assist-nav-eta {
-  font-size: clamp(8px, 0.78cqi, 12px);
-  color: var(--cl-accent);
+  display: inline-flex;
+  align-items: center;
+  gap: clamp(4px, 0.45cqi, 7px);
+  font-size: clamp(8.5px, 0.98cqi, 15.5px);
+  font-weight: 500;
+  color: rgb(235 235 245 / 0.66);
+  white-space: nowrap;
+}
+
+.cl-assist-eta-arrival {
+  color: var(--cl-green);
+  font-weight: 650;
+}
+
+.cl-assist-eta-dot {
+  opacity: 0.45;
+}
+
+/* Bottom corners: bold clock + weather (left) & fuel/EV bar + range + AdBlue (right) */
+.cl-assist-bottom-left {
+  position: absolute;
+  left: clamp(16px, 4.2cqi, 68px);
+  bottom: clamp(8px, 2.8cqb, 18px);
+  display: inline-flex;
+  align-items: center;
+  gap: clamp(7px, 0.85cqi, 14px);
+  font-size: clamp(11px, 1.32cqi, 21px);
   font-weight: 600;
+  color: rgb(245 247 250 / 0.92);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.cl-assist-clock {
+  letter-spacing: -0.01em;
+}
+
+.cl-assist-corner-svg {
+  width: clamp(12px, 1.3cqi, 20px);
+  height: clamp(12px, 1.3cqi, 20px);
+  color: rgb(235 235 245 / 0.68);
+}
+
+.cl-assist-bottom-right {
+  position: absolute;
+  right: clamp(16px, 4.2cqi, 68px);
+  bottom: clamp(8px, 2.8cqb, 18px);
+  display: inline-flex;
+  align-items: center;
+  gap: clamp(7px, 0.85cqi, 14px);
+  font-size: clamp(11px, 1.32cqi, 21px);
+  font-weight: 600;
+  color: rgb(245 247 250 / 0.92);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.cl-assist-fuel-svg {
+  width: clamp(14px, 1.55cqi, 24px);
+  height: clamp(14px, 1.55cqi, 24px);
+  color: rgb(235 235 245 / 0.78);
+  flex-shrink: 0;
+}
+
+.cl-assist-fuel-ev {
+  color: var(--cl-green);
+}
+
+.cl-assist-fuel-track {
+  width: clamp(56px, 7.2cqi, 116px);
+  height: clamp(5px, 1.25cqb, 8px);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.16);
+  overflow: hidden;
+}
+
+.cl-assist-fuel-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  transform-origin: left center;
+}
+
+.cl-assist-fuel-range {
+  color: rgb(245 247 250 / 0.92);
+  white-space: nowrap;
+}
+
+.cl-assist-adblue {
+  margin-inline-start: clamp(4px, 0.6cqi, 10px);
+  color: rgb(235 235 245 / 0.82);
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.cl-assist-adblue-warn {
+  color: var(--cl-amber);
 }
 
 /* ── Startup Overlay & CarPlay Dynamic Notification Pill ──────────────────── */
@@ -2018,12 +2180,12 @@
 .cl-root[data-lite] .cl-map-turn-banner,
 .cl-root[data-lite] .cl-map-hud,
 .cl-root[data-lite] .cl-mapdials-overlay,
-.cl-root[data-lite] .cl-assist-hud-right,
+.cl-root[data-lite] .cl-assist-cruise-pill,
 .cl-root[data-lite] .cl-notif,
 [data-lite] .cl-root .cl-map-turn-banner,
 [data-lite] .cl-root .cl-map-hud,
 [data-lite] .cl-root .cl-mapdials-overlay,
-[data-lite] .cl-root .cl-assist-hud-right,
+[data-lite] .cl-root .cl-assist-cruise-pill,
 [data-lite] .cl-root .cl-notif {
   backdrop-filter: none;
   background: rgb(16 16 20 / 0.94);
@@ -2068,7 +2230,7 @@
   .cl-map-turn-banner,
   .cl-map-hud,
   .cl-notif,
-  .cl-assist-hud-right {
+  .cl-assist-cruise-pill {
     border-color: CanvasText;
   }
 

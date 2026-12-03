@@ -1,4 +1,4 @@
-import { memo, useId, useMemo } from 'react'
+import { type ReactNode, memo, useId, useMemo } from 'react'
 import type { ClusterGaugeStyle } from '../../shared/host'
 
 interface DialGaugeProps {
@@ -8,6 +8,12 @@ interface DialGaugeProps {
   sublabel?: string
   accent: string
   style: ClusterGaugeStyle
+  /** Visual variant; `'assist'` renders the clean thick-arc widescreen twin-dial style. */
+  variant?: 'default' | 'assist'
+  /** Optional center hero text overriding `Math.round(value)` (e.g. gear `"D 12"` on tachometer). */
+  displayValue?: string
+  /** Optional element rendered cleanly below the label inside the dial's bottom opening (e.g. SpeedLimitSign). */
+  bottomSlot?: ReactNode
   /** Optional normalized redline start (0..1), e.g. 0.8 for RPM redzone. */
   redlineStart?: number
   /** Optional eco-band range [start, end] (0..1) for truck RPM sweet spot. */
@@ -59,6 +65,9 @@ export const DialGauge = memo(function DialGauge({
   sublabel,
   accent,
   style,
+  variant = 'default',
+  displayValue,
+  bottomSlot,
   redlineStart,
   ecoBand,
   targetValue,
@@ -72,20 +81,22 @@ export const DialGauge = memo(function DialGauge({
 }: DialGaugeProps) {
   const uid = useId()
   const gradId = `${uid}-grad`
+  const isAssist = variant === 'assist'
 
   const safeMax = Math.max(1, max)
   const ratio = Math.max(0, Math.min(1, value / safeMax))
 
-  const startDeg = style === 'arc' ? 250 : style === 'minimal' ? 230 : 225
-  const sweepDeg = style === 'arc' ? 220 : style === 'minimal' ? 260 : 270
+  const startDeg = isAssist ? 230 : style === 'arc' ? 250 : style === 'minimal' ? 230 : 225
+  const sweepDeg = isAssist ? 260 : style === 'arc' ? 220 : style === 'minimal' ? 260 : 270
   const valueDeg = startDeg + ratio * sweepDeg
 
   const isRedActive = redlineStart !== undefined && ratio >= redlineStart
   const activeColor = isRedActive ? '#FF453A' : evMode ? '#30D158' : accent
 
-  const r = style === 'ring' ? 160 : style === 'arc' ? 166 : 164
-  const trackWidth =
-    style === 'minimal'
+  const r = isAssist ? 166 : style === 'ring' ? 160 : style === 'arc' ? 166 : 164
+  const trackWidth = isAssist
+    ? 13
+    : style === 'minimal'
       ? 3.5
       : style === 'ring'
         ? 17
@@ -103,21 +114,27 @@ export const DialGauge = memo(function DialGauge({
   const baseTrackPath = useMemo(() => arcPath(CX, CY, r, startDeg, startDeg + sweepDeg), [r, startDeg, sweepDeg])
 
   const ecoBandPath = useMemo(() => {
-    if (ecoStart === undefined || ecoEnd === undefined || style === 'flat') return null
+    if (isAssist || ecoStart === undefined || ecoEnd === undefined || style === 'flat') return null
     return arcPath(CX, CY, style === 'ring' ? 145 : 175, startDeg + ecoStart * sweepDeg, startDeg + ecoEnd * sweepDeg)
-  }, [ecoStart, ecoEnd, style, startDeg, sweepDeg])
+  }, [isAssist, ecoStart, ecoEnd, style, startDeg, sweepDeg])
 
   const redlinePath = useMemo(() => {
-    if (redlineStart === undefined || style === 'flat') return null
-    return arcPath(CX, CY, style === 'ring' ? 145 : 175, startDeg + redlineStart * sweepDeg, startDeg + sweepDeg)
-  }, [redlineStart, style, startDeg, sweepDeg])
+    if (redlineStart === undefined || (!isAssist && style === 'flat')) return null
+    const redR = isAssist ? r : style === 'ring' ? 145 : 175
+    return arcPath(CX, CY, redR, startDeg + redlineStart * sweepDeg, startDeg + sweepDeg)
+  }, [redlineStart, isAssist, r, style, startDeg, sweepDeg])
+
+  const assistRedEndCap = useMemo(() => {
+    if (!isAssist || redlineStart === undefined) return null
+    return polar(CX, CY, r, startDeg + sweepDeg)
+  }, [isAssist, redlineStart, r, startDeg, sweepDeg])
 
   const ticks = useMemo(() => {
-    if (style === 'ring') return []
-    const subDivisions = style === 'classic' ? 5 : style === 'sport' ? 4 : style === 'arc' ? 3 : 2
+    if (!isAssist && style === 'ring') return []
+    const subDivisions = isAssist ? 1 : style === 'classic' ? 5 : style === 'sport' ? 4 : style === 'arc' ? 3 : 2
     const totalTicks = majorTicks * subDivisions
-    const outerTickR = style === 'classic' ? 176 : r - trackWidth / 2 - 5
-    const numOffset = style === 'classic' ? 32 : 28
+    const outerTickR = isAssist ? r - trackWidth / 2 - 11 : style === 'classic' ? 176 : r - trackWidth / 2 - 5
+    const numOffset = isAssist ? 24 : style === 'classic' ? 32 : 28
 
     return Array.from({ length: totalTicks + 1 }, (_, i) => {
       const frac = i / totalTicks
@@ -127,7 +144,7 @@ export const DialGauge = memo(function DialGauge({
       const isMid = !isMajor && subDivisions % 2 === 0 && i % (subDivisions / 2) === 0
       const tickVal = frac * safeMax
       const isRed = redlineStart !== undefined && frac >= redlineStart
-      const len = isMajor ? (style === 'classic' ? 16 : 12) : isMid ? 8.5 : 5.5
+      const len = isAssist ? 8.5 : isMajor ? (style === 'classic' ? 16 : 12) : isMid ? 8.5 : 5.5
       const [x1, y1] = polar(CX, CY, outerTickR, deg)
       const [x2, y2] = polar(CX, CY, outerTickR - len, deg)
       const [tx, ty] = polar(CX, CY, outerTickR - numOffset, deg)
@@ -135,10 +152,10 @@ export const DialGauge = memo(function DialGauge({
       const labelText = isMajor ? (tickFormatter ? tickFormatter(tickVal) : String(Math.round(tickVal))) : ''
       return { i, frac, isMajor, majorIdx, isRed, x1, y1, x2, y2, tx, ty, dx, dy, labelText }
     })
-  }, [style, majorTicks, safeMax, redlineStart, r, trackWidth, startDeg, sweepDeg, tickFormatter])
+  }, [isAssist, style, majorTicks, safeMax, redlineStart, r, trackWidth, startDeg, sweepDeg, tickFormatter])
 
   const flatSegments = useMemo(() => {
-    if (style !== 'flat') return []
+    if (isAssist || style !== 'flat') return []
     return Array.from({ length: 36 }, (_, idx) => {
       const segStart = idx / 36
       const segEnd = (idx + 0.72) / 36
@@ -153,10 +170,10 @@ export const DialGauge = memo(function DialGauge({
         segEco,
       }
     })
-  }, [style, r, startDeg, sweepDeg, redlineStart, ecoStart, ecoEnd])
+  }, [isAssist, style, r, startDeg, sweepDeg, redlineStart, ecoStart, ecoEnd])
 
   const ringNotches = useMemo(() => {
-    if (style !== 'ring') return []
+    if (isAssist || style !== 'ring') return []
     return Array.from({ length: 61 }, (_, idx) => {
       const frac = idx / 60
       const deg = startDeg + frac * sweepDeg
@@ -166,7 +183,7 @@ export const DialGauge = memo(function DialGauge({
       const isRed = redlineStart !== undefined && frac >= redlineStart
       return { idx, frac, x1, y1, x2, y2, isMajor, isRed }
     })
-  }, [style, startDeg, sweepDeg, redlineStart])
+  }, [isAssist, style, startDeg, sweepDeg, redlineStart])
 
   const needlePoints = useMemo(() => {
     if (style === 'flat') return uprightNeedlePoints(r + 12, r - 11, 5.2)
@@ -176,17 +193,22 @@ export const DialGauge = memo(function DialGauge({
 
   const targetPoints = useMemo(() => uprightNeedlePoints(r + 15, r + 4, 4.5), [r])
 
-  const targetRatio = targetValue != null && targetValue > 0 ? Math.max(0, Math.min(1, targetValue / safeMax)) : null
+  const targetRatio =
+    !isAssist && targetValue != null && targetValue > 0 ? Math.max(0, Math.min(1, targetValue / safeMax)) : null
   const targetDeg = targetRatio != null ? startDeg + targetRatio * sweepDeg : null
 
-  const showNumbers = style === 'sport' || style === 'classic' || style === 'flat' || style === 'arc'
-  const showRimPointer = style === 'sport' || style === 'classic' || style === 'flat'
+  const showNumbers = isAssist || style === 'sport' || style === 'classic' || style === 'flat' || style === 'arc'
+  const showRimPointer = !isAssist && (style === 'sport' || style === 'classic' || style === 'flat')
   const nearestMajorIdx = Math.round(ratio * majorTicks)
   const dashOffset = Math.max(0, 1 - ratio)
-  const activeStrokeWidth = style === 'minimal' ? 4.2 : trackWidth
+  const activeStrokeWidth = isAssist ? trackWidth : style === 'minimal' ? 4.2 : trackWidth
+  const assistRedColor = isRedActive ? '#FF453A' : 'rgba(205, 58, 52, 0.72)'
 
   return (
-    <div className={`cl-dial cl-dial-${style}`} style={size ? { width: size, height: size } : undefined}>
+    <div
+      className={`cl-dial ${isAssist ? 'cl-dial-assist' : `cl-dial-${style}`}`}
+      style={size ? { width: size, height: size } : undefined}
+    >
       <svg viewBox="0 0 400 400" className="cl-dial-svg" aria-hidden="true">
         <defs>
           <linearGradient id={gradId} x1="15%" y1="88%" x2="85%" y2="12%">
@@ -197,29 +219,29 @@ export const DialGauge = memo(function DialGauge({
         </defs>
 
         {/* Outer reference bezel hairlines */}
-        {style === 'classic' && (
+        {!isAssist && style === 'classic' && (
           <>
             <circle cx={CX} cy={CY} r={188} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
             <circle cx={CX} cy={CY} r={181} fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
           </>
         )}
-        {style === 'sport' && (
+        {!isAssist && style === 'sport' && (
           <circle cx={CX} cy={CY} r={185} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
         )}
-        {style === 'ring' && (
+        {!isAssist && style === 'ring' && (
           <circle cx={CX} cy={CY} r={139} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
         )}
 
-        {/* Eco-band & redline secondary micro-rails (tucked cleanly outside main track) */}
+        {/* Eco-band & redline secondary micro-rails (default variant) */}
         {ecoBandPath && (
           <path d={ecoBandPath} fill="none" stroke="rgba(48, 209, 88, 0.48)" strokeWidth="2.5" strokeLinecap="round" />
         )}
-        {redlinePath && (
+        {!isAssist && redlinePath && (
           <path d={redlinePath} fill="none" stroke="rgba(255, 69, 58, 0.72)" strokeWidth="2.8" strokeLinecap="round" />
         )}
 
         {/* Base track & active sweep */}
-        {style === 'flat' ? (
+        {!isAssist && style === 'flat' ? (
           <g>
             {flatSegments.map((seg) => {
               const lit = seg.mid <= ratio + 0.01
@@ -250,19 +272,39 @@ export const DialGauge = memo(function DialGauge({
             <path
               d={baseTrackPath}
               fill="none"
-              stroke={style === 'minimal' ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.09)'}
+              stroke={
+                isAssist
+                  ? 'rgba(255,255,255,0.14)'
+                  : style === 'minimal'
+                    ? 'rgba(255,255,255,0.16)'
+                    : 'rgba(255,255,255,0.09)'
+              }
               strokeWidth={trackWidth}
               strokeLinecap="round"
             />
+            {isAssist && redlinePath && (
+              <>
+                <path
+                  d={redlinePath}
+                  fill="none"
+                  stroke={assistRedColor}
+                  strokeWidth={trackWidth}
+                  strokeLinecap="butt"
+                />
+                {assistRedEndCap && (
+                  <circle cx={assistRedEndCap[0]} cy={assistRedEndCap[1]} r={trackWidth / 2} fill={assistRedColor} />
+                )}
+              </>
+            )}
             {ratio > 0.004 && (
               <>
-                {(style === 'sport' || style === 'arc') && (
+                {(isAssist || style === 'sport' || style === 'arc') && (
                   <path
                     d={baseTrackPath}
                     fill="none"
                     stroke={activeColor}
-                    strokeWidth={activeStrokeWidth + 7}
-                    strokeOpacity={0.24}
+                    strokeWidth={activeStrokeWidth + (isAssist ? 5 : 7)}
+                    strokeOpacity={isAssist ? 0.16 : 0.24}
                     strokeLinecap="round"
                     pathLength={1}
                     strokeDasharray="1 2"
@@ -272,7 +314,7 @@ export const DialGauge = memo(function DialGauge({
                 <path
                   d={baseTrackPath}
                   fill="none"
-                  stroke={style === 'minimal' ? activeColor : `url(#${gradId})`}
+                  stroke={isAssist || style === 'minimal' ? activeColor : `url(#${gradId})`}
                   strokeWidth={activeStrokeWidth}
                   strokeLinecap="round"
                   pathLength={1}
@@ -285,7 +327,8 @@ export const DialGauge = memo(function DialGauge({
         )}
 
         {/* Ring style outer 60-notch precision bezel */}
-        {style === 'ring' &&
+        {!isAssist &&
+          style === 'ring' &&
           ringNotches.map((n) => (
             <line
               key={n.idx}
@@ -308,9 +351,9 @@ export const DialGauge = memo(function DialGauge({
           ))}
 
         {/* Calibrated ticks + numerals */}
-        {style !== 'ring' &&
+        {(isAssist || style !== 'ring') &&
           ticks.map((t) => {
-            if (style === 'minimal') {
+            if (!isAssist && style === 'minimal') {
               if (!t.isMajor) return null
               return (
                 <circle
@@ -329,16 +372,18 @@ export const DialGauge = memo(function DialGauge({
               )
             }
 
-            const isNearestMajor = t.isMajor && t.majorIdx === nearestMajorIdx
-            const tickColor = t.isRed
-              ? t.isMajor
-                ? '#FF453A'
-                : 'rgba(255,69,58,0.52)'
-              : t.isMajor
-                ? isNearestMajor
-                  ? 'rgba(255,255,255,0.95)'
-                  : 'rgba(255,255,255,0.50)'
-                : 'rgba(255,255,255,0.16)'
+            const isNearestMajor = !isAssist && t.isMajor && t.majorIdx === nearestMajorIdx
+            const tickColor = isAssist
+              ? 'rgba(255,255,255,0.34)'
+              : t.isRed
+                ? t.isMajor
+                  ? '#FF453A'
+                  : 'rgba(255,69,58,0.52)'
+                : t.isMajor
+                  ? isNearestMajor
+                    ? 'rgba(255,255,255,0.95)'
+                    : 'rgba(255,255,255,0.50)'
+                  : 'rgba(255,255,255,0.16)'
 
             return (
               <g key={t.i}>
@@ -348,16 +393,24 @@ export const DialGauge = memo(function DialGauge({
                   x2={t.x2}
                   y2={t.y2}
                   stroke={tickColor}
-                  strokeWidth={t.isMajor ? (style === 'classic' ? 2.1 : 1.8) : 1.1}
+                  strokeWidth={isAssist ? 1.6 : t.isMajor ? (style === 'classic' ? 2.1 : 1.8) : 1.1}
                   strokeLinecap="round"
                 />
                 {showNumbers && t.isMajor && (
                   <text
                     x={t.tx}
-                    y={t.ty + 4.5}
+                    y={t.ty + (isAssist ? 5.5 : 4.5)}
                     textAnchor="middle"
-                    fill={t.isRed ? '#FF6961' : isNearestMajor ? 'rgba(245,247,250,0.98)' : 'rgba(245,247,250,0.48)'}
-                    fontSize={style === 'classic' ? 14.5 : 13}
+                    fill={
+                      isAssist
+                        ? 'rgba(245,247,250,0.68)'
+                        : t.isRed
+                          ? '#FF6961'
+                          : isNearestMajor
+                            ? 'rgba(245,247,250,0.98)'
+                            : 'rgba(245,247,250,0.48)'
+                    }
+                    fontSize={isAssist ? 16 : style === 'classic' ? 14.5 : 13}
                     fontWeight={550}
                   >
                     {t.labelText}
@@ -393,7 +446,7 @@ export const DialGauge = memo(function DialGauge({
         )}
 
         {/* Luminous leading tip dot for arc / minimal / ring */}
-        {(style === 'arc' || style === 'minimal' || style === 'ring') && ratio > 0.004 && (
+        {!isAssist && (style === 'arc' || style === 'minimal' || style === 'ring') && ratio > 0.004 && (
           <g transform={`rotate(${valueDeg.toFixed(2)} ${CX} ${CY})`}>
             <circle
               cx={CX}
@@ -409,7 +462,7 @@ export const DialGauge = memo(function DialGauge({
 
       {/* Unobstructed centered optical digital readout */}
       <div className="cl-dial-center">
-        <div className="cl-dial-value">{Math.round(value)}</div>
+        <div className="cl-dial-value">{displayValue ?? Math.round(value)}</div>
         <div className="cl-dial-label">{label}</div>
         {sublabel && <div className="cl-dial-sublabel">{sublabel}</div>}
         {(badge || shiftHint) && (
@@ -429,6 +482,7 @@ export const DialGauge = memo(function DialGauge({
             )}
           </div>
         )}
+        {bottomSlot && <div className="cl-dial-bottom-slot">{bottomSlot}</div>}
       </div>
     </div>
   )

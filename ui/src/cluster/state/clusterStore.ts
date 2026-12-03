@@ -151,9 +151,54 @@ export const EMPTY_TELEMETRY: Telemetry = {
 const STARTUP_DURATION_MS = 2800
 const STARTUP_FADE_MS = STARTUP_DURATION_MS - 600
 const OIL_GRACE_MS = 4000
+const DEMO_STEER_CURV_GAIN = 0.025
+const DEMO_TWO_PI = Math.PI * 2
+
+function demoPoseOnArc(
+  px: number,
+  pz: number,
+  headingTurns: number,
+  s: number,
+  laneOffset: number,
+  steering: number,
+  oncoming = false,
+): { x: number; z: number; heading: number } {
+  const kappa = -steering * DEMO_STEER_CURV_GAIN
+  let right = laneOffset
+  let forward = s
+  let relYaw = 0
+  if (Math.abs(kappa) >= 1e-5) {
+    const r = 1 / kappa
+    const theta = kappa * s
+    const cosT = Math.cos(theta)
+    const sinT = Math.sin(theta)
+    right = r * (1 - cosT) + cosT * laneOffset
+    forward = r * sinT - sinT * laneOffset
+    relYaw = -theta
+  }
+  const rad = headingTurns * DEMO_TWO_PI
+  const fx = -Math.sin(rad)
+  const fz = -Math.cos(rad)
+  const rx = Math.cos(rad)
+  const rz = -Math.sin(rad)
+  const heading = (((headingTurns + relYaw / DEMO_TWO_PI + (oncoming ? 0.5 : 0)) % 1) + 1) % 1
+  return {
+    x: px + right * rx + forward * fx,
+    z: pz + right * rz + forward * fz,
+    heading,
+  }
+}
 
 export function createDemoState(overrides?: Partial<ClusterState>): ClusterState {
   const now = Date.now()
+  const px = 1200
+  const pz = -3400
+  const heading = 0.02
+  const steering = -0.18
+  const lead = demoPoseOnArc(px, pz, heading, 38, 0, steering)
+  const leftTruck = demoPoseOnArc(px, pz, heading, 56, -3.7, steering)
+  const rightCar = demoPoseOnArc(px, pz, heading, 16, 3.7, steering)
+  const oncoming = demoPoseOnArc(px, pz, heading, 86, -7.4, steering, true)
   return {
     connected: false,
     lite: false,
@@ -163,10 +208,12 @@ export function createDemoState(overrides?: Partial<ClusterState>): ClusterState
     language: 'zh_cn',
     telemetry: {
       ...EMPTY_TELEMETRY,
-      x: 1200,
+      x: px,
       y: 12,
-      z: -3400,
-      heading: 0.02,
+      z: pz,
+      heading,
+      pitch: 0.003,
+      steering,
       speed: 23.6, // 85 km/h
       engineRpm: 1320,
       gear: 12,
@@ -241,10 +288,10 @@ export function createDemoState(overrides?: Partial<ClusterState>): ClusterState
     traffic: [
       {
         id: 101,
-        x: 1200.1,
+        x: lead.x,
         y: 12,
-        z: -3434,
-        heading: 0.02,
+        z: lead.z,
+        heading: lead.heading,
         speed: 22.8,
         accel: 0,
         width: 2.0,
@@ -255,10 +302,10 @@ export function createDemoState(overrides?: Partial<ClusterState>): ClusterState
       },
       {
         id: 102,
-        x: 1196.2,
+        x: leftTruck.x,
         y: 12,
-        z: -3415,
-        heading: 0.02,
+        z: leftTruck.z,
+        heading: leftTruck.heading,
         speed: 25.2,
         accel: 0.2,
         width: 2.55,
@@ -269,10 +316,10 @@ export function createDemoState(overrides?: Partial<ClusterState>): ClusterState
       },
       {
         id: 103,
-        x: 1203.9,
+        x: rightCar.x,
         y: 12,
-        z: -3398,
-        heading: 0.02,
+        z: rightCar.z,
+        heading: rightCar.heading,
         speed: 24.4,
         accel: 0,
         width: 1.9,
@@ -283,10 +330,10 @@ export function createDemoState(overrides?: Partial<ClusterState>): ClusterState
       },
       {
         id: 104,
-        x: 1192.4,
+        x: oncoming.x,
         y: 12,
-        z: -3456,
-        heading: 0.52,
+        z: oncoming.z,
+        heading: oncoming.heading,
         speed: 21.0,
         accel: 0,
         width: 2.0,
@@ -523,10 +570,20 @@ export function buildDevIdleState(prev: ClusterState): ClusterState {
   }
 }
 
+const DEMO_LANES = [0, -3.7, 3.7, -7.4] as const
+
 export function stepDemoState(prev: ClusterState, tSec: number, nowMs: number): ClusterState {
   const speedMs = 22.8 + Math.sin(tSec * 0.35) * 1.4
   const rpm = 1240 + Math.sin(tSec * 0.35) * 140
-  const posZ = prev.telemetry.z - speedMs * 0.05
+  const ds = speedMs * 0.05
+  const steering = Math.sin(tSec * 0.32) * 0.24
+  const pitch = Math.sin(tSec * 0.24) * 0.0045
+  const kappa = -steering * DEMO_STEER_CURV_GAIN
+  const prevHeading = prev.telemetry.heading
+  const midRad = (prevHeading - (kappa * ds * 0.5) / DEMO_TWO_PI) * DEMO_TWO_PI
+  const posX = prev.telemetry.x - Math.sin(midRad) * ds
+  const posZ = prev.telemetry.z - Math.cos(midRad) * ds
+  const heading = (((prevHeading - (kappa * ds) / DEMO_TWO_PI) % 1) + 1) % 1
   // Never mutate real media snapshots from cabin; for synthetic demo media, only loop once the track reaches its end.
   let nextMedia = prev.media
   if (prev.media && prev.mediaIsDemo && prev.media.playing && prev.media.duration > 0) {
@@ -534,22 +591,42 @@ export function stepDemoState(prev: ClusterState, tSec: number, nowMs: number): 
       nextMedia = { ...prev.media, position: 0, updatedAt: nowMs }
     }
   }
+  const trailerRad = heading * DEMO_TWO_PI
   return {
     ...prev,
     nowMs,
     telemetry: {
       ...prev.telemetry,
+      x: posX,
       z: posZ,
+      heading,
       speed: speedMs,
       engineRpm: rpm,
-      steering: Math.sin(tSec * 0.4) * 0.04,
-      trailerZ: posZ + 12,
-      navigationDistance: Math.max(1000, prev.telemetry.navigationDistance - speedMs * 0.05),
+      steering,
+      pitch,
+      trailerX: posX + Math.sin(trailerRad) * 12,
+      trailerZ: posZ + Math.cos(trailerRad) * 12,
+      trailerHeading: heading,
+      navigationDistance: Math.max(1000, prev.telemetry.navigationDistance - ds),
     },
-    traffic: prev.traffic.map((v, idx) => ({
-      ...v,
-      z: idx === 3 ? posZ - 30 - ((tSec * 36) % 90) : posZ - (24 + idx * 14) + Math.sin(tSec * 0.6 + idx) * 4,
-    })),
+    traffic: prev.traffic.map((v, idx) => {
+      const s =
+        idx === 3
+          ? 42 + ((tSec * 36) % 108)
+          : idx === 0
+            ? 36 + Math.sin(tSec * 0.5) * 4
+            : idx === 1
+              ? 58 + Math.sin(tSec * 0.45 + 1) * 6
+              : 18 + Math.sin(tSec * 0.6 + 2) * 5
+      const laneOffset = DEMO_LANES[idx] ?? 0
+      const pose = demoPoseOnArc(posX, posZ, heading, s, laneOffset, steering, idx === 3)
+      return {
+        ...v,
+        x: pose.x,
+        z: pose.z,
+        heading: pose.heading,
+      }
+    }),
     media: nextMedia,
   }
 }

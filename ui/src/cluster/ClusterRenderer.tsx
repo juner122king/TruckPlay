@@ -51,7 +51,8 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
       ? effectiveState.startupFading
       : electricsTurnedOnAt > 0 && nowMs - electricsTurnedOnAt > 2200
 
-  const isFullBleed = settings.activeDesign === 'map' || settings.activeDesign === 'assist'
+  const isAssist = settings.activeDesign === 'assist'
+  const isFullBleed = settings.activeDesign === 'map' || isAssist
 
   const renderDesign = () => {
     switch (settings.activeDesign) {
@@ -90,7 +91,7 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
         ambientFromArtwork={settings.activeDesign === 'music'}
       />
 
-      <div className="cl-shell">
+      <div className={`cl-shell ${isAssist ? 'cl-shell-assist' : ''}`}>
         <WarningStrip state={effectiveState} />
         <div className={`cl-stage ${isFullBleed ? 'cl-stage-bleed' : ''}`}>
           <Suspense fallback={null}>{renderDesign()}</Suspense>

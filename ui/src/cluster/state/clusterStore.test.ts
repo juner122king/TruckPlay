@@ -119,6 +119,9 @@ describe('clusterStore helpers', () => {
     expect(stepped.nowMs).toBe(123_456)
     expect(stepped.telemetry.z).toBeLessThan(dev.telemetry.z)
     expect(stepped.telemetry.speed).toBeGreaterThan(20)
+    expect(Math.abs(dev.telemetry.steering ?? 0)).toBeGreaterThan(0.1)
+    expect(Math.abs(stepped.telemetry.steering ?? 0)).toBeGreaterThan(0.05)
+    expect(Math.abs(stepped.telemetry.pitch)).toBeGreaterThan(0.001)
   })
 })
 

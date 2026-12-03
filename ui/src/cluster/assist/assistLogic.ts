@@ -1,5 +1,6 @@
 import type { SemaphoreInfo, TrafficVehicle } from '../../shared/host'
 import type { NearbyPlayerPoint } from '../state/clusterStore'
+import { projectOntoRoadSpineInto, type RoadSpine, type SpineProjection } from './roadSpine'
 
 export interface EgoPoint {
   /** Metres to the right of the player's nose (negative = left). */
@@ -12,7 +13,7 @@ export interface AssistVehicle {
   id: number
   right: number
   forward: number
-  /** Relative yaw in radians (0 = aligned with player forward). */
+  /** Relative yaw in radians (0 = aligned with player forward, left positive). */
   relYaw: number
   speed: number
   width: number
@@ -26,6 +27,12 @@ export interface AssistVehicle {
   headlights: boolean
   parked: boolean
   isPlayer: boolean
+  /** Arc-length distance along ego road spine (metres). */
+  roadS?: number
+  /** Signed lateral offset from ego road centerline (metres, positive = right). */
+  roadLateral?: number
+  /** Projected ground elevation (metres) so vehicles rest flush on sloped roads. */
+  groundY?: number
 }
 
 export interface AssistAnalysis {
@@ -33,7 +40,7 @@ export interface AssistAnalysis {
   leadVehicle: AssistVehicle | null
   leftBlindSpot: boolean
   rightBlindSpot: boolean
-  aheadSemaphore: (SemaphoreInfo & EgoPoint) | null
+  aheadSemaphore: (SemaphoreInfo & EgoPoint & { groundY?: number; roadS?: number }) | null
 }
 
 export interface ProjectedPoint {
@@ -43,11 +50,22 @@ export interface ProjectedPoint {
 }
 
 const TWO_PI = Math.PI * 2
-const CAM_BACK = 14.5
-const CAM_HEIGHT = 6.8
-const CAM_PITCH = 0.24 // looking gently downward onto the road
+export const CAM_BACK = 31.5
+export const CAM_HEIGHT = 9.2
+export const CAM_PITCH = 0.22 // widescreen twin-dial corridor angle: horizon ~35%, full trailer + blue apron framed
+export const CAM_FOCAL_RATIO = 0.64
+export const CAM_CENTER_Y_RATIO = 0.73
 const COS_PITCH = Math.cos(CAM_PITCH)
 const SIN_PITCH = Math.sin(CAM_PITCH)
+const TAN_PITCH = Math.tan(CAM_PITCH)
+const VERTICAL_FILTER_M = 5.5
+
+const projScratch: SpineProjection = { s: 0, lateral: 0, up: 0, tangentYaw: 0 }
+
+/** Computes the screen-space Y coordinate of the true level horizon (`forward -> ∞, up = 0`). */
+export function computeHorizonY(width: number, height: number): number {
+  return height * CAM_CENTER_Y_RATIO - TAN_PITCH * (width * CAM_FOCAL_RATIO)
+}
 
 /**
  * Converts SCS world coordinates `(wx, wz)` into the player's ego frame (`right`, `forward`).
@@ -96,9 +114,9 @@ export function projectEgoInto(
   if (zCam <= 0.8) return false
 
   const yCam = yRel * COS_PITCH + depth * SIN_PITCH
-  const scale = (width * 0.62) / zCam
+  const scale = (width * CAM_FOCAL_RATIO) / zCam
   out.x = width * 0.5 + right * scale
-  out.y = height * 0.34 - yCam * scale
+  out.y = height * CAM_CENTER_Y_RATIO - yCam * scale
   out.scale = scale
   return true
 }
@@ -120,18 +138,35 @@ export function projectEgo(
 // Single-slot memoization cache keyed by input values & array references.
 let cachedScene: {
   px: number
+  py: number | undefined
   pz: number
   headingTurns: number
   traffic: TrafficVehicle[]
   nearbyPlayers: NearbyPlayerPoint[]
   semaphores: SemaphoreInfo[]
+  spineHash: number
   result: AssistAnalysis
 } | null = null
+
+function spineSignature(spine: RoadSpine | null | undefined): number {
+  if (!spine || spine.length < 2) return 0
+  const last = spine.length - 1
+  const mid = last >> 1
+  return (
+    spine.curvature * 1e5 +
+    spine.routeWeight * 1e3 +
+    spine.cx[mid] * 17 +
+    spine.cx[last] * 31 +
+    spine.cy[mid] * 13 +
+    spine.cy[last] * 29
+  )
+}
 
 /**
  * Merges single-player AI traffic + TruckersMP nearby players into ego-frame vehicles, identifies the ACC lead
  * vehicle, computes left/right blind-spot warnings, and locates the closest ahead traffic signal.
- * Memoized by input coordinates & array references to avoid redundant work across 60fps canvas frames.
+ * When `roadSpine` is provided, lead-vehicle lock, blind-spot lanes, and vehicle ground elevation follow the
+ * curved 3D road centerline instead of a straight ego axis.
  */
 export function analyzeAssistScene(
   px: number,
@@ -140,15 +175,20 @@ export function analyzeAssistScene(
   traffic: TrafficVehicle[],
   nearbyPlayers: NearbyPlayerPoint[],
   semaphores: SemaphoreInfo[],
+  roadSpine?: RoadSpine | null,
+  py?: number,
 ): AssistAnalysis {
+  const sHash = spineSignature(roadSpine)
   if (
     cachedScene &&
     cachedScene.px === px &&
+    cachedScene.py === py &&
     cachedScene.pz === pz &&
     cachedScene.headingTurns === headingTurns &&
     cachedScene.traffic === traffic &&
     cachedScene.nearbyPlayers === nearbyPlayers &&
-    cachedScene.semaphores === semaphores
+    cachedScene.semaphores === semaphores &&
+    cachedScene.spineHash === sHash
   ) {
     return cachedScene.result
   }
@@ -162,15 +202,31 @@ export function analyzeAssistScene(
   const rx = cos
   const rz = -sin
 
+  const hasSpine = Boolean(roadSpine && roadSpine.length >= 2)
+  const checkPy = typeof py === 'number' && Number.isFinite(py)
   const vehicles: AssistVehicle[] = []
 
   for (let i = 0; i < traffic.length; i++) {
     const v = traffic[i]
+    if (checkPy && Number.isFinite(v.y) && Math.abs(v.y - py) > VERTICAL_FILTER_M) continue
     const dx = v.x - px
     const dz = v.z - pz
     const right = dx * rx + dz * rz
     const forward = dx * fx + dz * fz
-    if (forward < -22 || forward > 155 || Math.abs(right) > 30) continue
+    if (forward < -22 || forward > 185 || Math.abs(right) > 65) continue
+
+    let roadS = forward
+    let roadLateral = right
+    let groundY = 0
+    if (hasSpine && projectOntoRoadSpineInto(roadSpine!, right, forward, projScratch)) {
+      roadS = projScratch.s
+      roadLateral = projScratch.lateral
+      groundY = projScratch.up
+      if (Math.abs(roadLateral) > 28) continue
+    } else if (Math.abs(right) > 30) {
+      continue
+    }
+
     const relYaw = normalizeAngle((v.heading - headingTurns) * TWO_PI)
     vehicles.push({
       id: v.id,
@@ -188,6 +244,9 @@ export function analyzeAssistScene(
       headlights: (v.flags & 8) !== 0,
       parked: (v.flags & 16) !== 0,
       isPlayer: false,
+      roadS,
+      roadLateral,
+      groundY,
     })
   }
 
@@ -197,9 +256,22 @@ export function analyzeAssistScene(
     const dz = p.z - pz
     const right = dx * rx + dz * rz
     const forward = dx * fx + dz * fz
-    if (forward < -22 || forward > 155 || Math.abs(right) > 30) continue
+    if (forward < -22 || forward > 185 || Math.abs(right) > 65) continue
     // Avoid duplicating a vehicle already close to an AI slot (squared distance avoids hypot).
     if (right * right + forward * forward < 2.25) continue
+
+    let roadS = forward
+    let roadLateral = right
+    let groundY = 0
+    if (hasSpine && projectOntoRoadSpineInto(roadSpine!, right, forward, projScratch)) {
+      roadS = projScratch.s
+      roadLateral = projScratch.lateral
+      groundY = projScratch.up
+      if (Math.abs(roadLateral) > 28) continue
+    } else if (Math.abs(right) > 30) {
+      continue
+    }
+
     vehicles.push({
       id: 900_000 + p.id,
       right,
@@ -216,6 +288,9 @@ export function analyzeAssistScene(
       headlights: true,
       parked: false,
       isPlayer: true,
+      roadS,
+      roadLateral,
+      groundY,
     })
   }
 
@@ -223,24 +298,35 @@ export function analyzeAssistScene(
   vehicles.sort((a, b) => b.forward - a.forward)
 
   let leadVehicle: AssistVehicle | null = null
+  let leadRoadS = Infinity
   let leftBlindSpot = false
   let rightBlindSpot = false
 
   for (let i = 0; i < vehicles.length; i++) {
     const v = vehicles[i]
-    const sameDirection = Math.abs(v.relYaw) < Math.PI * 0.45
-    if (sameDirection && v.forward > 4 && v.forward < 105 && Math.abs(v.right) < 2.2) {
-      if (!leadVehicle || v.forward < leadVehicle.forward) {
+    let vS = v.roadS ?? v.forward
+    let vLat = v.roadLateral ?? v.right
+    let tangentYaw = 0
+    if (hasSpine && projectOntoRoadSpineInto(roadSpine!, v.right, v.forward, projScratch)) {
+      vS = projScratch.s
+      vLat = projScratch.lateral
+      tangentYaw = projScratch.tangentYaw
+    }
+    const sameDirection = Math.abs(normalizeAngle(v.relYaw - tangentYaw)) < Math.PI * 0.45
+    if (sameDirection && vS > 4 && vS < 105 && Math.abs(vLat) < 2.2) {
+      if (!leadVehicle || vS < leadRoadS) {
         leadVehicle = v
+        leadRoadS = vS
       }
     }
-    if (v.forward >= -16 && v.forward <= 7.5 && Math.abs(v.right) >= 1.9 && Math.abs(v.right) <= 6.2) {
-      if (v.right < 0) leftBlindSpot = true
+    if (vS >= -16 && vS <= 7.5 && Math.abs(vLat) >= 1.9 && Math.abs(vLat) <= 6.2) {
+      if (vLat < 0) leftBlindSpot = true
       else rightBlindSpot = true
     }
   }
 
-  let aheadSemaphore: (SemaphoreInfo & EgoPoint) | null = null
+  let aheadSemaphore: (SemaphoreInfo & EgoPoint & { groundY?: number; roadS?: number }) | null = null
+  let aheadSemS = Infinity
   for (let i = 0; i < semaphores.length; i++) {
     const s = semaphores[i]
     if (s.state === 4) continue
@@ -248,14 +334,23 @@ export function analyzeAssistScene(
     const dz = s.z - pz
     const right = dx * rx + dz * rz
     const forward = dx * fx + dz * fz
-    if (forward < 3 || forward > 95 || Math.abs(right) > 16) continue
-    if (!aheadSemaphore || forward < aheadSemaphore.forward) {
-      aheadSemaphore = { ...s, right, forward }
+    let semS = forward
+    let semLat = right
+    let groundY = 0
+    if (hasSpine && projectOntoRoadSpineInto(roadSpine!, right, forward, projScratch)) {
+      semS = projScratch.s
+      semLat = projScratch.lateral
+      groundY = projScratch.up
+    }
+    if (semS < 3 || semS > 95 || Math.abs(semLat) > 16) continue
+    if (!aheadSemaphore || semS < aheadSemS) {
+      aheadSemaphore = { ...s, right, forward, groundY, roadS: semS }
+      aheadSemS = semS
     }
   }
 
   const result: AssistAnalysis = { vehicles, leadVehicle, leftBlindSpot, rightBlindSpot, aheadSemaphore }
-  cachedScene = { px, pz, headingTurns, traffic, nearbyPlayers, semaphores, result }
+  cachedScene = { px, py, pz, headingTurns, traffic, nearbyPlayers, semaphores, spineHash: sHash, result }
   return result
 }
 

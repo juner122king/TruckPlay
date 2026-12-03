@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { analyzeAssistScene, projectEgo, reverseTrajectory, worldToEgo } from './assistLogic'
+import { analyzeAssistScene, computeHorizonY, projectEgo, reverseTrajectory, worldToEgo } from './assistLogic'
+import {
+  buildRoadSpineInto,
+  createLocalRouteCache,
+  createRoadMotionEstimator,
+  createRoadSpine,
+  sampleRoadSpineInto,
+} from './roadSpine'
 
 describe('assistLogic', () => {
   it('transforms SCS world coordinates into player ego space', () => {
@@ -19,9 +26,48 @@ describe('assistLogic', () => {
       0,
       0,
       [
-        { id: 1, x: 0.4, y: 0, z: -28, heading: 0, speed: 20, accel: 0, width: 2, height: 1.5, length: 4.5, kind: 0, flags: 0 },
-        { id: 2, x: -3.6, y: 0, z: 4, heading: 0, speed: 23, accel: 0, width: 2, height: 1.5, length: 4.5, kind: 0, flags: 0 },
-        { id: 3, x: 3.8, y: 0, z: -2, heading: 0, speed: 21, accel: 0, width: 2, height: 1.5, length: 4.5, kind: 0, flags: 0 },
+        {
+          id: 1,
+          x: 0.4,
+          y: 0,
+          z: -28,
+          heading: 0,
+          speed: 20,
+          accel: 0,
+          width: 2,
+          height: 1.5,
+          length: 4.5,
+          kind: 0,
+          flags: 0,
+        },
+        {
+          id: 2,
+          x: -3.6,
+          y: 0,
+          z: 4,
+          heading: 0,
+          speed: 23,
+          accel: 0,
+          width: 2,
+          height: 1.5,
+          length: 4.5,
+          kind: 0,
+          flags: 0,
+        },
+        {
+          id: 3,
+          x: 3.8,
+          y: 0,
+          z: -2,
+          heading: 0,
+          speed: 21,
+          accel: 0,
+          width: 2,
+          height: 1.5,
+          length: 4.5,
+          kind: 0,
+          flags: 0,
+        },
       ],
       [],
       [],
@@ -31,11 +77,96 @@ describe('assistLogic', () => {
     expect(scene.rightBlindSpot).toBe(true)
   })
 
-  it('projects farther points higher toward the horizon with smaller scale', () => {
+  it('locks onto lead vehicles around road curves and ignores overpass traffic at different elevation', () => {
+    const spine = createRoadSpine()
+    buildRoadSpineInto(spine, createLocalRouteCache(), createRoadMotionEstimator(), {
+      px: 0,
+      py: 10,
+      pz: 0,
+      headingTurns: 0,
+      pitchTurns: 0,
+      speed: 20,
+      steering: -0.4, // curves right (kappa = +0.01 rad/m, R = 100 m)
+      dt: 0.016,
+      paused: false,
+      routeId: null,
+      routeNodes: null,
+      routePaths: new Map(),
+      routeShifts: new Map(),
+      routeNext: 0,
+      snapSmoothing: true,
+    })
+
+    const onCurve = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+    sampleRoadSpineInto(spine, 50, 0.3, onCurve)
+    // Right-curving road puts s=50m well to the right of straight axis (> 10 m)
+    expect(onCurve.right).toBeGreaterThan(10)
+
+    const scene = analyzeAssistScene(
+      0,
+      0,
+      0,
+      [
+        // Vehicle following the curved ego lane at s=50m
+        {
+          id: 11,
+          x: onCurve.right,
+          y: 10,
+          z: -onCurve.forward,
+          heading: onCurve.yaw / (Math.PI * 2),
+          speed: 18,
+          accel: 0,
+          width: 2,
+          height: 1.5,
+          length: 4.5,
+          kind: 0,
+          flags: 0,
+        },
+        // Vehicle on an elevated overpass 9m above the player directly ahead
+        {
+          id: 12,
+          x: 0,
+          y: 19,
+          z: -20,
+          heading: 0,
+          speed: 20,
+          accel: 0,
+          width: 2,
+          height: 1.5,
+          length: 4.5,
+          kind: 0,
+          flags: 0,
+        },
+      ],
+      [],
+      [],
+      spine,
+      10,
+    )
+
+    expect(scene.leadVehicle?.id).toBe(11)
+    expect(scene.vehicles.some((v) => v.id === 12)).toBe(false)
+  })
+
+  it('keeps the true horizon in the upper band, projects 15-170m road below it, and frames the trailer compactly', () => {
+    const horizonY = computeHorizonY(1600, 600)
+    expect(horizonY).toBeGreaterThan(100)
+    expect(horizonY).toBeLessThan(235)
+
     const near = projectEgo(0, 0, 10, 1600, 600)!
     const far = projectEgo(0, 0, 80, 1600, 600)!
+    const distant = projectEgo(0, 0, 170, 1600, 600)!
     expect(far.scale).toBeLessThan(near.scale)
     expect(far.y).toBeLessThan(near.y)
+    expect(distant.y).toBeGreaterThan(horizonY)
+
+    // Trailer center (-2.6) and tail (-5.7) stay compact and completely inside the 600px frame with a bottom lane apron.
+    const trailerCenter = projectEgo(0, 0, -2.6, 1600, 600)!
+    const trailerTail = projectEgo(0, 0, -5.7, 1600, 600)!
+    const trailerScreenWidth = 2.48 * trailerCenter.scale
+    expect(trailerScreenWidth).toBeGreaterThan(50)
+    expect(trailerScreenWidth).toBeLessThan(110)
+    expect(trailerTail.y).toBeLessThan(580)
   })
 
   it('generates symmetric reverse wheel tracks when steering is centered', () => {

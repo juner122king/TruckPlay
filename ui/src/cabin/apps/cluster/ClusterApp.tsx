@@ -134,7 +134,15 @@ const PREVIEW_THROTTLE_MS = 200
 function ClusterLivePreview({ lang, settings }: { lang: string; settings: ClusterSettings }) {
   const [liveSnap, setLiveSnap] = useState(() => {
     const s = useLive.getState()
-    return { telemetry: s.telemetry, truck: s.truck, job: s.job, weather: s.weather, mph: s.mph }
+    return {
+      telemetry: s.telemetry,
+      truck: s.truck,
+      job: s.job,
+      weather: s.weather,
+      mph: s.mph,
+      route: s.route,
+      routeNext: s.routeNext,
+    }
   })
   const [liveMedia, setLiveMedia] = useState<ClusterMediaSnapshot | null>(() => readClusterMediaSnapshot().snapshot)
 
@@ -147,7 +155,15 @@ function ClusterLivePreview({ lang, settings }: { lang: string; settings: Cluste
       timer = null
       last = performance.now()
       const s = useLive.getState()
-      setLiveSnap({ telemetry: s.telemetry, truck: s.truck, job: s.job, weather: s.weather, mph: s.mph })
+      setLiveSnap({
+        telemetry: s.telemetry,
+        truck: s.truck,
+        job: s.job,
+        weather: s.weather,
+        mph: s.mph,
+        route: s.route,
+        routeNext: s.routeNext,
+      })
     }
     const unsub = useLive.subscribe((s, p) => {
       if (
@@ -155,7 +171,9 @@ function ClusterLivePreview({ lang, settings }: { lang: string; settings: Cluste
         s.truck === p.truck &&
         s.job === p.job &&
         s.weather === p.weather &&
-        s.mph === p.mph
+        s.mph === p.mph &&
+        s.route === p.route &&
+        s.routeNext === p.routeNext
       ) {
         return
       }
@@ -173,6 +191,19 @@ function ClusterLivePreview({ lang, settings }: { lang: string; settings: Cluste
     }
   }, [])
 
+  const liveRouteNodes = useMemo<[number, number, number, number, number, number][] | null>(() => {
+    const route = liveSnap.route
+    if (!route || route.nodes.length < 2) return null
+    return route.nodes.map((node, idx) => [
+      node.position[0],
+      node.position[1],
+      node.forward[0],
+      node.forward[1],
+      route.distances[idx] ?? 0,
+      route.heights[idx] ?? 0,
+    ])
+  }, [liveSnap.route])
+
   const previewState = useMemo(() => {
     const demo = createDemoState({
       language: lang,
@@ -186,6 +217,11 @@ function ClusterLivePreview({ lang, settings }: { lang: string; settings: Cluste
         truck: liveSnap.truck ?? demo.truck,
         job: liveSnap.job ?? demo.job,
         weather: liveSnap.weather ?? demo.weather,
+        routeId: liveSnap.route?.id ?? null,
+        routeNodes: liveRouteNodes,
+        routePaths: liveSnap.route?.paths ?? demo.routePaths,
+        routeShifts: liveSnap.route?.shifts ?? demo.routeShifts,
+        routeNext: liveSnap.routeNext,
         media: liveMedia,
         mediaIsDemo: false,
         settings,
@@ -196,7 +232,7 @@ function ClusterLivePreview({ lang, settings }: { lang: string; settings: Cluste
       media: liveMedia ?? demo.media,
       mediaIsDemo: liveMedia === null,
     }
-  }, [lang, settings, liveSnap, liveMedia])
+  }, [lang, settings, liveSnap, liveRouteNodes, liveMedia])
 
   return <ClusterRenderer state={previewState} settingsOverride={settings} preview />
 }
