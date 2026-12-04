@@ -48,6 +48,7 @@ export interface RoadSpine {
   length: number
   routeWeight: number
   curvature: number
+  sinPitch: number
   maxVisibleS: number
 }
 
@@ -114,6 +115,8 @@ export interface BuildRoadSpineParams {
   routeShifts: ReadonlyMap<number, number>
   routeNext: number
   snapSmoothing?: boolean
+  /** When true (real vector map tiles active), keep the route at true world coordinates past s = 18 m. */
+  worldAligned?: boolean
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -148,6 +151,7 @@ export function createRoadSpine(): RoadSpine {
     length: SPINE_S.length,
     routeWeight: 0,
     curvature: 0,
+    sinPitch: 0,
     maxVisibleS: SPINE_S[SPINE_S.length - 1],
   }
 }
@@ -570,6 +574,7 @@ export function buildRoadSpineInto(
     routeShifts,
     routeNext,
     snapSmoothing = false,
+    worldAligned = false,
   } = params
 
   updateRoadMotion(est, px, pz, headingTurns, pitchTurns, speed, steering, dt, paused, routeId, snapSmoothing)
@@ -674,6 +679,7 @@ export function buildRoadSpineInto(
   spine.length = count
   spine.routeWeight = routeWeight
   spine.curvature = kappa
+  spine.sinPitch = sinPitch
   spine.maxVisibleS = SPINE_S[count - 1]
 
   for (let k = 0; k < count; k++) {
@@ -703,8 +709,18 @@ export function buildRoadSpineInto(
       const rnx = etz / etLen
       const rnz = -etx / etLen
 
-      const cxR = ex + laneAnchor * rnx
-      const czR = ez + laneAnchor * rnz
+      let anchorScale = 1
+      if (worldAligned) {
+        if (Math.abs(laneAnchor) > 4.2 || s >= 18) {
+          anchorScale = 0
+        } else if (s > 0) {
+          const u = 1 - s / 18
+          anchorScale = u * u * (3 - 2 * u)
+        }
+      }
+
+      const cxR = ex + laneAnchor * anchorScale * rnx
+      const czR = ez + laneAnchor * anchorScale * rnz
       const cyR = scaleElevation(polyTmp.wy - projY)
 
       if (routeWeight >= 0.999) {
@@ -844,4 +860,71 @@ export function projectOntoRoadSpineInto(
   out.up = bestUp
   out.tangentYaw = bestYaw
   return true
+}
+
+/**
+ * Evaluates a smooth 2D ground elevation field at ego-local `forward` distance (metres)
+ * so real-tile road surfaces share the exact same vertical hill relief as `roadSpine` and vehicles.
+ */
+export function sampleGroundUp(spine: RoadSpine, forward: number): number {
+  const n = spine.length
+  if (n < 2) return 0
+  if (spine.routeWeight > 0.05) {
+    // Interpolate spine elevation along forward station when near forward progression,
+    // softly capped so perpendicular cross-roads never distort vertically.
+    if (forward <= spine.s[0]) return spine.cy[0]
+    if (forward >= spine.s[n - 1]) return spine.cy[n - 1]
+    let lo = 0
+    let hi = n - 1
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >>> 1
+      if (spine.s[mid] <= forward) lo = mid
+      else hi = mid
+    }
+    const span = spine.s[hi] - spine.s[lo]
+    const t = span > 1e-6 ? (forward - spine.s[lo]) / span : 0
+    return spine.cy[lo] + (spine.cy[hi] - spine.cy[lo]) * t
+  }
+  return scaleElevation(forward * spine.sinPitch)
+}
+
+export interface SharpTurnHint {
+  /** Forward distance (metres) to the intersection center. */
+  forward: number
+  /** Turn direction: `-1` = left turn, `+1` = right turn. */
+  dirSign: -1 | 1
+}
+
+/**
+ * Detects a sharp (~>= 48 deg) upcoming intersection turn along `spine` within `[6 m, 110 m]`
+ * so procedural fallback mode (when map tiles are unavailable) renders a proper T/crossroad instead
+ * of bending the entire corridor into an isolated 90-degree ramp.
+ */
+export function detectSharpRouteTurn(spine: RoadSpine): SharpTurnHint | null {
+  if (spine.routeWeight < 0.5 || spine.length < 12) return null
+  const n = spine.length
+  // Find station near s = 0
+  let i0 = 0
+  while (i0 < n - 1 && spine.s[i0] < 0) i0++
+  const t0x = spine.tx[i0]
+  const t0z = spine.tz[i0]
+
+  for (let k = i0 + 1; k < n; k++) {
+    const sk = spine.s[k]
+    if (sk > 115) break
+    if (sk < 6) continue
+    const tx = spine.tx[k]
+    const tz = spine.tz[k]
+    const dot = t0x * tx + t0z * tz
+    // cos(48 deg) ≈ 0.669
+    if (dot < 0.67) {
+      // Cross product in ego (right, forward): t0z*tx - t0x*tz > 0 => turning right (+1), < 0 => turning left (-1)
+      const cross = t0z * tx - t0x * tz
+      const dirSign: -1 | 1 = cross >= 0 ? 1 : -1
+      // Estimate intersection center slightly ahead of where the turn begins
+      const turnForward = Math.max(8, spine.cz[k])
+      return { forward: turnForward, dirSign }
+    }
+  }
+  return null
 }

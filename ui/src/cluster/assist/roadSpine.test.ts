@@ -6,7 +6,9 @@ import {
   createLocalRouteCache,
   createRoadMotionEstimator,
   createRoadSpine,
+  detectSharpRouteTurn,
   projectOntoRoadSpineInto,
+  sampleGroundUp,
   sampleRoadSpineInto,
   scaleElevation,
   updateRoadMotion,
@@ -200,5 +202,66 @@ describe('roadSpine', () => {
     expect(projectOntoRoadSpineInto(spine, offSample.right, offSample.forward, proj)).toBe(true)
     expect(proj.s).toBeCloseTo(50, 0)
     expect(proj.lateral).toBeCloseTo(-3.7, 0)
+  })
+
+  it('keeps worldAligned nav path on true world post-turn road and detects sharp left turns', () => {
+    const spine = createRoadSpine()
+    const cache = createLocalRouteCache()
+    const est = createRoadMotionEstimator()
+    // 90-degree left turn at z = -26: route centerline at x = 0 going north, turning west onto z = -26.
+    // Ego truck is offset 2.25 m to the right of the route centerline (x = +2.25, z = 0).
+    const nodes: RawRouteNode[] = [
+      [0, 30, 0, -1, 200, 10],
+      [0, -26, 0, -1, 144, 10],
+      [-80, -26, -1, 0, 64, 10],
+    ]
+    const paths = new Map<number, [number, number][]>([
+      [
+        1,
+        [
+          [0, -26],
+          [-6, -26],
+          [-20, -26],
+          [-80, -26],
+        ],
+      ],
+    ])
+
+    buildRoadSpineInto(spine, cache, est, {
+      px: 2.25,
+      py: 10,
+      pz: 0,
+      headingTurns: 0,
+      pitchTurns: 0,
+      speed: 0,
+      steering: 0,
+      dt: 0.016,
+      paused: false,
+      routeId: 9,
+      routeNodes: nodes,
+      routePaths: paths,
+      routeShifts: new Map(),
+      routeNext: 1,
+      snapSmoothing: true,
+      worldAligned: true,
+    })
+
+    const atEgo = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+    const afterTurn = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+    sampleRoadSpineInto(spine, 0, 0, atEgo)
+    sampleRoadSpineInto(spine, 55, 0, afterTurn)
+
+    // At s = 0, gently anchored under ego truck
+    expect(Math.abs(atEgo.right)).toBeLessThan(0.25)
+    // Past s = 18 m (after the 90 deg left turn onto z = -26), forward in ego space stays locked at ~26 m
+    // (NOT shifted sideways by the 2.25 m pre-turn lane anchor!).
+    expect(afterTurn.forward).toBeCloseTo(26, 1)
+    expect(afterTurn.right).toBeLessThan(-15)
+
+    // Sharp left-turn hint detected for procedural fallback
+    const hint = detectSharpRouteTurn(spine)
+    expect(hint).not.toBeNull()
+    expect(hint!.dirSign).toBe(-1)
+    expect(sampleGroundUp(spine, 20)).toBeCloseTo(0, 2)
   })
 })

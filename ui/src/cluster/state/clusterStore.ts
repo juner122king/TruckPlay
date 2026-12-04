@@ -631,6 +631,384 @@ export function stepDemoState(prev: ClusterState, tSec: number, nowMs: number): 
   }
 }
 
+function getDevAssistDemoParam(): 'tjunction' | 'crossroad' | 'roundabout' | 'ramp' | null {
+  if (typeof window === 'undefined' || isInHost()) return null
+  const val = new URLSearchParams(window.location.search).get('assistDemo')
+  return val === 'tjunction' || val === 'crossroad' || val === 'roundabout' || val === 'ramp' ? val : null
+}
+
+function createDevJunctionDemoOverrides(
+  kind: 'tjunction' | 'crossroad' | 'roundabout' | 'ramp',
+): Partial<ClusterState> {
+  const base = createDemoState({ devPreview: true })
+  const px = 1200
+  const pz = -3400
+  if (kind === 'roundabout') {
+    // 2-lane circular roundabout taking the 3rd exit (270 deg CCW around central island)
+    const rcx = px - 2.25
+    const rcz = pz - 50
+    const rLane = 22.0
+    const arcPath: [number, number][] = [[px, pz - 20]]
+    const steps = 22
+    const aStart = Math.PI * 0.5 - 0.12
+    const aEnd = -Math.PI + 0.1
+    for (let i = 0; i <= steps; i++) {
+      const a = aStart + (aEnd - aStart) * (i / steps)
+      arcPath.push([rcx + Math.cos(a) * rLane, rcz + Math.sin(a) * rLane])
+    }
+    arcPath.push([rcx - 140, rcz - 2.25])
+    const routeNodes: [number, number, number, number, number, number][] = [
+      [px, pz + 35, 0, -1, 12_400, 12],
+      [px, pz - 20, 0, -1, 12_345, 12],
+      [rcx - 140, rcz - 2.25, -1, 0, 12_150, 12],
+    ]
+    return {
+      settings: { ...base.settings, activeDesign: 'assist' },
+      telemetry: {
+        ...base.telemetry,
+        x: px,
+        y: 12,
+        z: pz,
+        heading: 0,
+        pitch: 0,
+        steering: 0,
+        speed: 9.72, // 35 km/h approaching roundabout
+        engineRpm: 1120,
+        gear: 7,
+        displayedGear: 7,
+        cruiseControlSpeed: 0,
+        navigationSpeedLimit: 13.89, // 50 km/h
+        fuelRange: 1840,
+        adblue: 82,
+        adblueCapacity: 100,
+        gameTime: 16 * 60 + 25,
+        lowBeam: false,
+        trailerHeading: 0,
+      },
+      semaphores: [],
+      traffic: [
+        {
+          id: 401,
+          x: rcx + rLane * 0.72,
+          y: 12,
+          z: rcz - rLane * 0.7,
+          heading: 0.12,
+          speed: 8.5,
+          accel: 0,
+          width: 1.95,
+          height: 1.5,
+          length: 4.5,
+          kind: 0,
+          flags: 8,
+        },
+      ],
+      routeId: 103,
+      routeNodes,
+      routePaths: new Map([[1, arcPath]]),
+      routeShifts: new Map(),
+      routeNext: 1,
+      nav: {
+        active: true,
+        turn: 'roundabout',
+        angle: -90,
+        roundaboutExit: 3,
+        distanceToTurn: 25,
+        roadName: 'B 10 · 第3出口驶出环岛',
+        remainingDistance: 12_400,
+        remainingTime: 780,
+        nextSpeedLimit: 13.89,
+        speedCameraDistance: null,
+        speedCameraLimit: null,
+        lanes: [{ directions: ['left', 'straight'], recommended: true }],
+      },
+    }
+  }
+
+  if (kind === 'ramp') {
+    // 3+3 divided motorway taking right off-ramp exit beneath a crossing level 1 overpass
+    const mainRight = px + 2.25
+    const goreNoseZ = pz - 50
+    const rampEndZ = pz - 165
+    const rampSlope = 0.36
+    const rampWidth = 8.4
+    const rampPath: [number, number][] = [[px, pz - 12]]
+    for (let i = 1; i <= 14; i++) {
+      const z = pz - 12 + (rampEndZ - (pz - 12)) * (i / 14)
+      let x: number
+      if (z >= goreNoseZ) {
+        const u = (pz - 12 - z) / (pz - 12 - goreNoseZ)
+        x = px + (mainRight + 2.6 - px) * (u * u * (3 - 2 * u))
+      } else {
+        const dz = goreNoseZ - z
+        const inner = mainRight + 0.6 + dz * rampSlope
+        const outer = mainRight + rampWidth + (pz - 12 - z - 38) * rampSlope
+        x = (inner + outer) * 0.5
+      }
+      rampPath.push([x, z])
+    }
+    const lastPt = rampPath[rampPath.length - 1]
+    const routeNodes: [number, number, number, number, number, number][] = [
+      [px, pz + 35, 0, -1, 48_200, 12],
+      [px, pz - 12, 0, -1, 48_153, 12],
+      [lastPt[0], lastPt[1], 0.34, -0.94, 47_990, 12],
+    ]
+    return {
+      settings: { ...base.settings, activeDesign: 'assist' },
+      telemetry: {
+        ...base.telemetry,
+        x: px,
+        y: 12,
+        z: pz,
+        heading: 0,
+        pitch: 0,
+        steering: 0,
+        speed: 20.83, // 75 km/h exiting motorway
+        engineRpm: 1260,
+        gear: 11,
+        displayedGear: 11,
+        cruiseControlSpeed: 22.22, // 80 km/h
+        navigationSpeedLimit: 22.22,
+        fuelRange: 1620,
+        adblue: 79,
+        adblueCapacity: 100,
+        gameTime: 17 * 60 + 40,
+        lowBeam: false,
+        trailerHeading: 0,
+      },
+      semaphores: [],
+      traffic: [
+        {
+          id: 501,
+          x: px - 4.5,
+          y: 12,
+          z: pz - 36,
+          heading: 0,
+          speed: 23.0,
+          accel: 0,
+          width: 2.55,
+          height: 3.9,
+          length: 6.8,
+          kind: 1,
+          flags: 8,
+        },
+        {
+          id: 502,
+          x: mainRight + 4.4,
+          y: 12,
+          z: pz - 56,
+          heading: 0.94,
+          speed: 17.5,
+          accel: 0,
+          width: 1.95,
+          height: 1.5,
+          length: 4.5,
+          kind: 0,
+          flags: 8,
+        },
+      ],
+      routeId: 104,
+      routeNodes,
+      routePaths: new Map([[1, rampPath]]),
+      routeShifts: new Map(),
+      routeNext: 1,
+      nav: {
+        active: true,
+        turn: 'exit-right',
+        angle: 22,
+        roundaboutExit: null,
+        distanceToTurn: 38,
+        roadName: 'A 9 · 出口 42 · München-Nord',
+        remainingDistance: 48_200,
+        remainingTime: 2_340,
+        nextSpeedLimit: 16.67,
+        speedCameraDistance: null,
+        speedCameraLimit: null,
+        lanes: [
+          { directions: ['straight'], recommended: false },
+          { directions: ['straight'], recommended: false },
+          { directions: ['slight-right'], recommended: true },
+        ],
+      },
+    }
+  }
+  if (kind === 'tjunction') {
+    // 2-lane T-junction left turn (reproduces real ETS2 stopped-at-light left-turn scenario)
+    const jZ = pz - 24
+    const routeNodes: [number, number, number, number, number, number][] = [
+      [px, pz + 30, 0, -1, 558_060, 12],
+      [px, jZ + 8, 0, -1, 558_010, 12],
+      [px - 2.25, jZ, -1, 0, 558_000, 12],
+      [px - 150, jZ + 2.25, -1, 0, 557_850, 12],
+    ]
+    const routePaths = new Map<number, [number, number][]>([
+      [
+        1,
+        [
+          [px, jZ + 8],
+          [px - 0.5, jZ + 4.5],
+          [px - 2.2, jZ + 2.6],
+          [px - 5.5, jZ + 2.25],
+          [px - 150, jZ + 2.25],
+        ],
+      ],
+    ])
+    return {
+      settings: { ...base.settings, activeDesign: 'assist' },
+      telemetry: {
+        ...base.telemetry,
+        x: px,
+        y: 12,
+        z: pz,
+        heading: 0,
+        pitch: 0,
+        steering: 0,
+        speed: 0,
+        engineRpm: 568,
+        gear: 3,
+        displayedGear: 3,
+        cruiseControlSpeed: 0,
+        navigationSpeedLimit: 13.89, // 50 km/h
+        fuelRange: 2086,
+        adblue: 99,
+        adblueCapacity: 100,
+        gameTime: 3 * 60 + 37,
+        lowBeam: true,
+        trailerHeading: 0,
+      },
+      semaphores: [
+        {
+          x: px + 3.2,
+          y: 12,
+          z: pz - 16,
+          heading: 0,
+          state: 3, // green
+          countdown: 1,
+          duration: 20,
+        },
+      ],
+      traffic: [
+        {
+          id: 201,
+          x: px + 28,
+          y: 12,
+          z: jZ - 2.25,
+          heading: 0.25, // heading west along cross-road
+          speed: 11,
+          accel: 0,
+          width: 1.95,
+          height: 1.5,
+          length: 4.5,
+          kind: 0,
+          flags: 8,
+        },
+      ],
+      routeId: 101,
+      routeNodes,
+      routePaths,
+      routeShifts: new Map(),
+      routeNext: 1,
+      nav: {
+        active: true,
+        turn: 'left',
+        angle: -90,
+        roundaboutExit: null,
+        distanceToTurn: 10,
+        roadName: '沿路线行驶',
+        remainingDistance: 558_000,
+        remainingTime: 28_620,
+        nextSpeedLimit: null,
+        speedCameraDistance: null,
+        speedCameraLimit: null,
+        lanes: [{ directions: ['left', 'right'], recommended: true }],
+      },
+    }
+  }
+
+  // 4-way crossroad scenario (reproduces B 72 Graz reference layout)
+  const jZ = pz - 42
+  const routeNodes: [number, number, number, number, number, number][] = [
+    [px, pz + 35, 0, -1, 4_160, 12],
+    [px, jZ, 0, -1, 4_100, 12],
+    [px, jZ - 160, 0, -1, 3_940, 12],
+  ]
+  return {
+    settings: { ...base.settings, activeDesign: 'assist' },
+    telemetry: {
+      ...base.telemetry,
+      x: px,
+      y: 12,
+      z: pz,
+      heading: 0,
+      pitch: 0,
+      steering: 0,
+      speed: 12.78, // 46 km/h
+      engineRpm: 1300,
+      gear: 9,
+      displayedGear: 9,
+      cruiseControlSpeed: 22.22, // 80 km/h
+      navigationSpeedLimit: 22.22,
+      fuelRange: 1530,
+      adblue: 76,
+      adblueCapacity: 100,
+      gameTime: 18 * 60 + 18,
+      trailerHeading: 0,
+    },
+    semaphores: [],
+    traffic: [
+      {
+        id: 301,
+        x: px,
+        y: 12,
+        z: pz - 24,
+        heading: 0,
+        speed: 12.5,
+        accel: 0,
+        width: 1.95,
+        height: 1.5,
+        length: 4.5,
+        kind: 0,
+        flags: 8,
+      },
+      {
+        id: 302,
+        x: px + 3.9,
+        y: 12,
+        z: pz - 15,
+        heading: 0,
+        speed: 12.0,
+        accel: 0,
+        width: 2.1,
+        height: 2.25,
+        length: 5.2,
+        kind: 5,
+        flags: 8,
+      },
+    ],
+    routeId: 102,
+    routeNodes,
+    routePaths: new Map(),
+    routeShifts: new Map(),
+    routeNext: 1,
+    nav: {
+      active: true,
+      turn: 'straight',
+      angle: 0,
+      roundaboutExit: null,
+      distanceToTurn: 1200,
+      roadName: 'B 72 · Richtung Graz',
+      remainingDistance: 4_100,
+      remainingTime: 360,
+      nextSpeedLimit: null,
+      speedCameraDistance: null,
+      speedCameraLimit: null,
+      lanes: [
+        { directions: ['straight'], recommended: true },
+        { directions: ['straight', 'right'], recommended: false },
+      ],
+    },
+  }
+}
+
 function createInitialState(inHost: boolean): ClusterState {
   if (inHost) {
     return {
@@ -670,7 +1048,11 @@ function createInitialState(inHost: boolean): ClusterState {
       nowMs: Date.now(),
     }
   }
-  const demo = createDemoState({ devPreview: true })
+  const devKind = getDevAssistDemoParam()
+  const demo = createDemoState({
+    devPreview: true,
+    ...(devKind ? createDevJunctionDemoOverrides(devKind) : null),
+  })
   assistLiveRef.traffic = demo.traffic
   assistLiveRef.nearbyPlayers = demo.nearbyPlayers
   assistLiveRef.semaphores = demo.semaphores
@@ -795,7 +1177,7 @@ function syncDemoTimer() {
     return
   }
   const s = useClusterStore.getState()
-  const shouldRun = runtimeInHost ? Boolean(s.devPreview && !s.gameRunning) : true
+  const shouldRun = runtimeInHost ? Boolean(s.devPreview && !s.gameRunning) : getDevAssistDemoParam() === null
   if (shouldRun) {
     if (demoTimer === null) {
       demoTimer = setInterval(() => {
