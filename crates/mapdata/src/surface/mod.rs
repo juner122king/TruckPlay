@@ -1346,11 +1346,195 @@ fn carriageways(section: &roads::Section) -> Vec<(f64, f64)> {
     }
 }
 
+/// Measures lateral lane-center offsets (metres right of the road node line) for single-surface one-way road looks
+/// from connected prefab nodes, matching `lanes::road_offsets` using the already-loaded `Scene` data.
+fn oneway_look_offsets(scene: &Scene) -> HashMap<u64, f32> {
+    let map = scene.map;
+    let definitions = scene.tables.definitions;
+    let looks = &scene.tables.looks;
+    let road_looks: HashMap<u64, u64> = map
+        .items
+        .iter()
+        .filter_map(|item| match &item.data {
+            ItemData::Road { look, .. } if looks.get(*look).is_some_and(roads::Look::is_oneway_template) => Some((item.uid, *look)),
+            _ => None,
+        })
+        .collect();
+    if road_looks.is_empty() {
+        return HashMap::new();
+    }
+    let mut measured: HashMap<u64, (Vec<f32>, Vec<f32>)> = HashMap::new();
+    let mut indexes: Vec<&usize> = scene.keys.keys().collect();
+    indexes.sort_unstable();
+    for &index in indexes {
+        let Some((nodes, origin, model)) = prefab_nodes(&map.items[index]) else { continue };
+        let Some(prefab) = scene.prefabs.get(&model) else { continue };
+        let Some(placed) = nodes.first().and_then(|uid| map.nodes.get(uid)).and_then(|at| Placed::new(prefab, origin, at)) else {
+            continue;
+        };
+        let count = prefab.nodes.len();
+        for (world_idx, &uid) in nodes.iter().enumerate() {
+            let Some(node) = map.nodes.get(&uid) else { continue };
+            if !road_looks.contains_key(&node.forward_item) && !road_looks.contains_key(&node.backward_item) {
+                continue;
+            }
+            let own = geometry::prefab_own_node(world_idx, origin, count);
+            let Some(own_node) = prefab.nodes.get(own) else { continue };
+            if !own_node.curves_in.is_empty() && !own_node.curves_out.is_empty() {
+                continue;
+            }
+            let lanes = crate::lanes::lanes_at(prefab, own);
+            if lanes.is_empty() {
+                continue;
+            }
+            let (way, line) = (geometry::node_forward(node), geometry::node_point(node));
+            let offset = lanes
+                .iter()
+                .map(|&lane| {
+                    let at = placed.world([f64::from(lane[0]), f64::from(own_node.height), f64::from(lane[1])]);
+                    crate::lanes::right_of(way, [at[0] as f32 - line[0], at[2] as f32 - line[1]])
+                })
+                .sum::<f32>()
+                / lanes.len() as f32;
+            for road_uid in [node.forward_item, node.backward_item] {
+                if let Some(&look) = road_looks.get(&road_uid) {
+                    let fits = definitions.road_looks.get(&look).is_some_and(|l| l.lanes as usize == lanes.len());
+                    let (fitting, others) = measured.entry(look).or_default();
+                    if fits { fitting.push(offset) } else { others.push(offset) }
+                }
+            }
+        }
+    }
+    measured
+        .into_iter()
+        .filter_map(|(look, (fitting, others))| {
+            let mut vals = if fitting.is_empty() { others } else { fitting };
+            if vals.is_empty() {
+                return None;
+            }
+            vals.sort_by(f32::total_cmp);
+            let median = (vals[vals.len() / 2] * 4.0).round() / 4.0;
+            let agreeing = vals.iter().filter(|&&v| (v - median).abs() < crate::lanes::AGREEMENT).count();
+            let trusted = if vals.len() >= crate::lanes::TRUSTED_COUNT {
+                agreeing as f32 >= crate::lanes::TRUSTED_SHARE * vals.len() as f32
+            } else {
+                agreeing == vals.len()
+            };
+            trusted.then_some((look, median))
+        })
+        .collect()
+}
+
+/// Clusters prefab lane endpoints within `1.0 m` (merging shared curve starts/ends into one physical lane)
+/// and returns `(lane_count, center_point)`.
+fn cluster_lane_points(points: &[geometry::Point]) -> Option<(usize, geometry::Point)> {
+    const SAME_LANE: f32 = 1.0;
+    if points.is_empty() {
+        return None;
+    }
+    let mut clusters: Vec<Vec<geometry::Point>> = Vec::new();
+    for &p in points {
+        if let Some(cluster) = clusters.iter_mut().find(|c| (c[0][0] - p[0]).hypot(c[0][1] - p[1]) < SAME_LANE) {
+            cluster.push(p);
+        } else {
+            clusters.push(vec![p]);
+        }
+    }
+    let centers: Vec<geometry::Point> = clusters
+        .iter()
+        .map(|c| {
+            let n = c.len() as f32;
+            [c.iter().map(|p| p[0]).sum::<f32>() / n, c.iter().map(|p| p[1]).sum::<f32>() / n]
+        })
+        .collect();
+    let count = centers.len();
+    let mid = [
+        centers.iter().map(|p| p[0]).sum::<f32>() / count as f32,
+        centers.iter().map(|p| p[1]).sum::<f32>() / count as f32,
+    ];
+    Some((count, mid))
+}
+
+fn shift_prefab_way(way: &[geometry::Point], start: Option<geometry::Point>, end: Option<geometry::Point>) -> Vec<geometry::Point> {
+    const MAX_ANCHOR_SHIFT: f32 = 12.0;
+    let (Some(&first), Some(&last)) = (way.first(), way.last()) else { return way.to_vec() };
+    let from = start
+        .map(|p| [p[0] - first[0], p[1] - first[1]])
+        .filter(|d| d[0].hypot(d[1]) <= MAX_ANCHOR_SHIFT)
+        .unwrap_or([0.0, 0.0]);
+    let to = end
+        .map(|p| [p[0] - last[0], p[1] - last[1]])
+        .filter(|d| d[0].hypot(d[1]) <= MAX_ANCHOR_SHIFT)
+        .unwrap_or([0.0, 0.0]);
+    if from == [0.0, 0.0] && to == [0.0, 0.0] {
+        return way.to_vec();
+    }
+    let mut along = Vec::with_capacity(way.len());
+    along.push(0.0f32);
+    for pair in way.windows(2) {
+        let d = (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
+        along.push(along.last().copied().unwrap_or(0.0) + d);
+    }
+    let total = along.last().copied().unwrap_or(0.0).max(f32::EPSILON);
+    way.iter()
+        .zip(&along)
+        .map(|(p, &at)| {
+            let t = at / total;
+            [p[0] + from[0] + (to[0] - from[0]) * t, p[1] + from[1] + (to[1] - from[1]) * t]
+        })
+        .collect()
+}
+
+fn prefab_way_with_lanes(
+    prefab: &Prefab,
+    from: usize,
+    to: usize,
+    way: &[geometry::Point],
+    has_close_back: bool,
+) -> (Vec<geometry::Point>, Option<(u8, f32, bool)>) {
+    let fwd_in = cluster_lane_points(&crate::lanes::lanes_driven(prefab, from, to, true));
+    let fwd_out = cluster_lane_points(&crate::lanes::lanes_driven(prefab, to, from, false));
+    let fwd_lanes = match (fwd_in, fwd_out) {
+        (Some((a, _)), Some((b, _))) => a.min(b),
+        (Some((a, _)), None) | (None, Some((a, _))) => a,
+        (None, None) => return (way.to_vec(), None),
+    };
+    let avg_opt = |a: Option<geometry::Point>, b: Option<geometry::Point>| -> Option<geometry::Point> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]),
+            (Some(x), None) | (None, Some(x)) => Some(x),
+            (None, None) => None,
+        }
+    };
+    let (total_lanes, oneway, start_anchor, end_anchor) = if has_close_back {
+        let back_in = cluster_lane_points(&crate::lanes::lanes_driven(prefab, to, from, true));
+        let back_out = cluster_lane_points(&crate::lanes::lanes_driven(prefab, from, to, false));
+        let back_lanes = match (back_in, back_out) {
+            (Some((a, _)), Some((b, _))) => a.min(b),
+            (Some((a, _)), None) | (None, Some((a, _))) => a,
+            (None, None) => 0,
+        };
+        (
+            fwd_lanes + back_lanes,
+            back_lanes == 0,
+            avg_opt(fwd_in.map(|x| x.1), back_out.map(|x| x.1)),
+            avg_opt(fwd_out.map(|x| x.1), back_in.map(|x| x.1)),
+        )
+    } else {
+        (fwd_lanes, true, fwd_in.map(|x| x.1), fwd_out.map(|x| x.1))
+    };
+    let total_lanes_u8 = total_lanes.clamp(1, u8::MAX as usize) as u8;
+    let drive_width = f32::from(total_lanes_u8) * crate::lanes::GAME_LANE;
+    let shifted = shift_prefab_way(way, start_anchor, end_anchor);
+    (shifted, Some((total_lanes_u8, drive_width, oneway)))
+}
+
 /// The road lines from far: each road's carriageways, and through each prefab the way its lanes go between the nodes
 /// with a road on them.
 fn road_lines(scene: &Scene) -> Vec<RoadLine> {
     let map = scene.map;
     let definitions = scene.tables.definitions;
+    let oneway_offsets = oneway_look_offsets(scene);
     let mut lines = Vec::new();
     // The roads in the map's order (the network's map has its own each run): two lines starting at the same point keep
     // it through the sort below, and the lines are joined from it (geometry::join_lines), the same from one build to the
@@ -1366,13 +1550,15 @@ fn road_lines(scene: &Scene) -> Vec<RoadLine> {
         if road.class == RoadClass::Rail {
             continue;
         }
+        let Some(table) = scene.tables.looks.get(*look) else { continue };
+        let measured = oneway_offsets.get(look).copied();
         let length = f64::from(*length);
         let steps = ((length / LINE_STEP).ceil() as usize).clamp(2, 200);
         let stations: Vec<([f64; 3], [f64; 2])> = (0..=steps).map(|i| frame(a, b, length, i as f64 / steps as f64, true)).collect();
         let tunnel_all = scene.tunnels.contains(&index);
-        for (across, width) in carriageways(section) {
-            let line: Vec<[f64; 3]> = stations.iter().map(|(p, n)| [p[0] + n[0] * across, p[1], p[2] + n[1] * across]).collect();
-            let inside = if tunnel_all { vec![true; steps] } else { scene.tubes.steps_inside(&line, width as f32) };
+        for dc in table.drivable_carriageways(section, measured) {
+            let line: Vec<[f64; 3]> = stations.iter().map(|(p, n)| [p[0] + n[0] * dc.across, p[1], p[2] + n[1] * dc.across]).collect();
+            let inside = if tunnel_all { vec![true; steps] } else { scene.tubes.steps_inside(&line, dc.surface_width as f32) };
             let mut start = 0;
             for step in 1..=inside.len() {
                 if step == inside.len() || inside[step] != inside[start] {
@@ -1380,9 +1566,12 @@ fn road_lines(scene: &Scene) -> Vec<RoadLine> {
                     lines.push(RoadLine {
                         points,
                         class: road.class,
-                        width: width as f32,
+                        width: dc.surface_width as f32,
                         minzoom: road_zoom(road.class),
                         tunnel: inside[start],
+                        lanes: Some(dc.lanes.min(u32::from(u8::MAX)) as u8),
+                        drive_width: Some(dc.drive_width as f32),
+                        oneway: Some(dc.oneway),
                     });
                     start = step;
                 }
@@ -1412,11 +1601,13 @@ fn road_lines(scene: &Scene) -> Vec<RoadLine> {
                     continue;
                 }
                 let Some(way) = prefab.path(from, to) else { continue };
+                let has_close_back = prefab.path(to, from).is_some_and(|back| close_lines(&back, &way));
                 // Both ways on the one line: the way back only where it isn't the same road.
-                if from > to && prefab.path(to, from).is_some_and(|back| close_lines(&back, &way)) {
+                if from > to && has_close_back {
                     continue;
                 }
                 let Some(class) = classes[from].max(classes[to]) else { continue };
+                let (way, lane_meta) = prefab_way_with_lanes(prefab, from, to, &way, has_close_back);
                 let height = |own: usize| f64::from(prefab.nodes[own].height);
                 let points = way
                     .iter()
@@ -1425,7 +1616,12 @@ fn road_lines(scene: &Scene) -> Vec<RoadLine> {
                         [world[0] as f32, world[2] as f32]
                     })
                     .collect();
-                lines.push(RoadLine { tunnel: scene.tunnels.contains(&index), ..RoadLine::junction(points, class) });
+                let mut road = match lane_meta {
+                    Some((lanes, drive_width, oneway)) => RoadLine::junction_with_lanes(points, class, lanes, drive_width, oneway),
+                    None => RoadLine::junction(points, class),
+                };
+                road.tunnel = scene.tunnels.contains(&index);
+                lines.push(road);
             }
         }
     }
@@ -2044,5 +2240,61 @@ mod tests {
         assert_eq!(*budget.state.lock().unwrap(), (30, 3));
         drop(held);
         assert_eq!(budget.state.lock().unwrap().0, 0);
+    }
+
+    #[test]
+    fn prefab_way_with_lanes_detects_single_lane_ramps_and_centers_multilane_paths() {
+        use crate::prefab::{NavCurve, PrefabNode};
+        let node = |pos: [f32; 2], dir: [f32; 2], curves_in: Vec<usize>, curves_out: Vec<usize>| PrefabNode {
+            position: pos,
+            height: 0.0,
+            direction: dir,
+            rise: 0.0,
+            lanes: 2,
+            curves_in,
+            curves_out,
+            terrain_points: Vec::new(),
+        };
+        let curve = |start: [f32; 2], end: [f32; 2]| NavCurve {
+            heights: [0.0, 0.0],
+            start,
+            end,
+            start_direction: [0.0, -1.0],
+            end_direction: [0.0, -1.0],
+            rotations: [[1.0, 0.0, 0.0, 0.0]; 2],
+            length: 20.0,
+            next: Vec::new(),
+            trucks: true,
+            semaphore: None,
+        };
+        // Fork: 2-lane mainline (0 -> 1) + 1-lane off-ramp (0 -> 2)
+        let fork = Prefab {
+            nodes: vec![
+                node([0.0, 0.0], [0.0, -1.0], vec![0, 1, 2], vec![]),
+                node([0.0, -20.0], [0.0, 1.0], vec![], vec![0, 1]),
+                node([8.0, -20.0], [0.0, 1.0], vec![], vec![2]),
+            ],
+            curves: vec![
+                curve([-4.5, 0.0], [-4.5, -20.0]),
+                curve([0.0, 0.0], [0.0, -20.0]),
+                curve([4.5, 0.0], [8.0, -20.0]),
+            ],
+            map_points: Vec::new(),
+            spawn_points: Vec::new(),
+            triggers: Vec::new(),
+        };
+        // 1-lane exit ramp keeps 1 lane (4.5 m), oneway = true
+        let ramp_way = fork.path(0, 2).unwrap();
+        let (shifted_ramp, ramp_meta) = prefab_way_with_lanes(&fork, 0, 2, &ramp_way, false);
+        assert_eq!(ramp_meta, Some((1, 4.5, true)));
+        assert_eq!(shifted_ramp.first(), Some(&[4.5, 0.0]));
+        assert_eq!(shifted_ramp.last(), Some(&[8.0, -20.0]));
+
+        // 2-lane mainline centers between -4.5 and 0.0 -> x = -2.25
+        let main_way = fork.path(0, 1).unwrap();
+        let (shifted_main, main_meta) = prefab_way_with_lanes(&fork, 0, 1, &main_way, false);
+        assert_eq!(main_meta, Some((2, 9.0, true)));
+        assert!((shifted_main[0][0] - (-2.25)).abs() < 1e-4);
+        assert!((shifted_main.last().unwrap()[0] - (-2.25)).abs() < 1e-4);
     }
 }

@@ -1,16 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import {
+  type AssistSurfacePolygon,
   buildSyntheticJunctionSnapshot,
   extractRoadMarkings,
   extrudeFallbackRoadPolygons,
   inferLaneCountFromWidth,
   type RawRoadLine,
+  suppressInternalSurfaceSeams,
 } from './assistMapTiles'
 
 function makeRoad(
   pts: readonly [number, number][],
   width: number,
   roadClass: RawRoadLine['roadClass'] = 'local',
+  extra?: Partial<Pick<RawRoadLine, 'lanes' | 'driveWidth' | 'oneway'>>,
 ): RawRoadLine {
   const coords = new Float32Array(pts.length * 2)
   let minX = Infinity
@@ -25,7 +28,7 @@ function makeRoad(
     minZ = Math.min(minZ, pts[i][1])
     maxZ = Math.max(maxZ, pts[i][1])
   }
-  return { coords, width, roadClass, tunnel: false, minX, minZ, maxX, maxZ }
+  return { coords, width, roadClass, tunnel: false, ...extra, minX, minZ, maxX, maxZ }
 }
 
 describe('assistMapTiles', () => {
@@ -248,5 +251,209 @@ describe('assistMapTiles', () => {
     const { ats } = extractRoadMarkings([rightWay, leftWay])
     expect(ats.filter((m) => m.style === 'centerYellow')).toHaveLength(0)
     expect(ats.filter((m) => m.style === 'dashWhite').length).toBeGreaterThan(0)
+  })
+
+  it('compensates legacy motorway shoulders and single-lane ramps without extra phantom lanes', () => {
+    // Legacy single-carriageway motorway ramp with left emergency shoulder (8.5 m / 9.5 m) -> 1 lane
+    expect(inferLaneCountFromWidth(8.5, { roadClass: 'motorway', isDividedTwin: false, isRampLike: true })).toBe(1)
+    expect(inferLaneCountFromWidth(9.5, { roadClass: 'motorway', isDividedTwin: false, isRampLike: true })).toBe(1)
+    // Legacy hardcoded prefab motorway ramp connector (16.0 m) -> 1 lane when ramp-like
+    expect(inferLaneCountFromWidth(16.0, { roadClass: 'motorway', isDividedTwin: false, isRampLike: true })).toBe(1)
+    // Legacy divided 2-lane motorway with shoulders (12.5..13.5 m) -> 2 lanes (not 3)
+    expect(inferLaneCountFromWidth(12.5, { roadClass: 'motorway', isDividedTwin: true })).toBe(2)
+    expect(inferLaneCountFromWidth(13.5, { roadClass: 'motorway', isDividedTwin: true })).toBe(2)
+    // Legacy divided 3-lane motorway with shoulders (17.5..18.0 m) -> 3 lanes (not 4)
+    expect(inferLaneCountFromWidth(18.0, { roadClass: 'motorway', isDividedTwin: true })).toBe(3)
+
+    // Legacy 1-lane motorway ramp emits 0 dashed dividers
+    const legacyRamp = makeRoad(
+      [
+        [0, 40],
+        [12, -20],
+        [36, -65],
+      ],
+      8.5,
+      'motorway',
+    )
+    const legacyRes = extractRoadMarkings([legacyRamp])
+    expect(legacyRes.hasDriveMeta).toBe(false)
+    expect(legacyRes.ets.filter((m) => m.style === 'dashWhite')).toHaveLength(0)
+  })
+
+  it('emits authoritative drivable corridors, true lane edges, and zero interior dashes on 1-lane motorway ramps', () => {
+    // 1-lane motorway ramp with left shoulder (8.5 m total surface, 4.5 m driving lane)
+    const ramp = makeRoad(
+      [
+        [0, 50],
+        [0, -100],
+      ],
+      8.5,
+      'motorway',
+      { lanes: 1, driveWidth: 4.5, oneway: true },
+    )
+    const res = extractRoadMarkings([ramp])
+    expect(res.hasDriveMeta).toBe(true)
+    expect(res.ets.filter((m) => m.style === 'dashWhite')).toHaveLength(0)
+    expect(res.ats.filter((m) => m.style === 'centerYellow')).toHaveLength(0)
+
+    const edges = res.ets.filter((m) => m.style === 'edgeWhite')
+    expect(edges.length).toBeGreaterThan(0)
+    const xs = new Set<number>()
+    for (const chunk of edges) {
+      for (let i = 0; i < chunk.segments.length; i += 4) {
+        xs.add(Number(chunk.segments[i].toFixed(2)))
+      }
+    }
+    expect([...xs].sort((a, b) => a - b)).toEqual([-2.25, 2.25])
+    expect(res.driveCorridors.length).toBeGreaterThan(0)
+    expect(res.driveCorridors[0].maxX - res.driveCorridors[0].minX).toBeCloseTo(4.5, 2)
+
+    // 2-lane motorway with shoulders (13.5 m surface, 9.0 m driving width): 1 centerline dash + ±4.5 m edgeWhite
+    const hwy2 = makeRoad(
+      [
+        [0, 60],
+        [0, -120],
+      ],
+      13.5,
+      'motorway',
+      { lanes: 2, driveWidth: 9.0, oneway: true },
+    )
+    const hwy2Res = extractRoadMarkings([hwy2])
+    const dashXs = new Set<number>()
+    for (const chunk of hwy2Res.ets.filter((m) => m.style === 'dashWhite')) {
+      for (let i = 0; i < chunk.segments.length; i += 4) {
+        dashXs.add(Number(chunk.segments[i].toFixed(2)))
+      }
+    }
+    expect([...dashXs]).toEqual([0])
+
+    // Synthetic ramp demo scene exposes drive metadata and 1-lane off-ramp with zero interior dashes
+    const synthRamp = buildSyntheticJunctionSnapshot('ramp', 1200, -3400)
+    expect(synthRamp.roadTiles[0].hasDriveMeta).toBe(true)
+    expect(synthRamp.roadTiles[0].driveCorridors.length).toBeGreaterThan(0)
+  })
+
+  it('keeps through-motorway bridge markings continuous across perpendicular grade-separated underpasses', () => {
+    const motorway = makeRoad(
+      [
+        [0, 80],
+        [0, -80],
+      ],
+      12.5,
+      'motorway',
+      { lanes: 2, driveWidth: 9.0, oneway: true },
+    )
+    const underpass = makeRoad(
+      [
+        [-80, 0],
+        [80, 0],
+      ],
+      9.0,
+      'local',
+    )
+    const res = extractRoadMarkings([motorway, underpass])
+    // Motorway edgeWhite lines must remain continuous right over z = 0 (no 30 m overpass gap!)
+    const edgesOverBridge = res.ets
+      .filter((m) => m.style === 'edgeWhite')
+      .flatMap((c) => {
+        const out: number[] = []
+        for (let i = 0; i < c.segments.length; i += 4) {
+          const z0 = c.segments[i + 1]
+          const z1 = c.segments[i + 3]
+          if (Math.min(z0, z1) <= 2 && Math.max(z0, z1) >= -2) out.push(c.segments[i])
+        }
+        return out
+      })
+    expect(edgesOverBridge.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('shifts legacy divided motorways inward toward the median and inherits connected widths on 16 m prefabs', () => {
+    // Legacy 2+2 divided motorway (`w = 12.5 m`, 3.5 m outer shoulders):
+    // Right carriageway centered at x = +8.0, left twin at x = -8.0 (median at x = 0)
+    const rightMain = makeRoad(
+      [
+        [8.0, 60],
+        [8.0, 0],
+      ],
+      12.5,
+      'motorway',
+    )
+    // Legacy 16.0 m prefab bridge connector continuing from rightMain (`z = 0 -> -60`)
+    const rightPrefab = makeRoad(
+      [
+        [8.0, 0],
+        [8.0, -60],
+      ],
+      16.0,
+      'motorway',
+    )
+    const leftMain = makeRoad(
+      [
+        [-8.0, 60],
+        [-8.0, -60],
+      ],
+      12.5,
+      'motorway',
+    )
+
+    const res = extractRoadMarkings([rightMain, rightPrefab, leftMain])
+    expect(res.hasDriveMeta).toBe(false)
+    expect(res.driveCorridors.length).toBeGreaterThan(0)
+
+    // Right carriageway (including its 16 m prefab!) must have ONLY 1 dashed divider shifted inward (< 8.0 -> ~6.53)
+    // and left twin must shift inward (> -8.0 -> ~-6.53)
+    const rightDashXs = new Set<number>()
+    const leftDashXs = new Set<number>()
+    for (const chunk of res.ets.filter((m) => m.style === 'dashWhite')) {
+      for (let i = 0; i < chunk.segments.length; i += 4) {
+        const mx = Number(((chunk.segments[i] + chunk.segments[i + 2]) * 0.5).toFixed(2))
+        if (mx > 0) rightDashXs.add(mx)
+        else leftDashXs.add(mx)
+      }
+    }
+    expect(rightDashXs.size).toBe(1)
+    expect(leftDashXs.size).toBe(1)
+    const rx = [...rightDashXs][0]
+    const lx = [...leftDashXs][0]
+    expect(rx).toBeLessThan(7.0)
+    expect(rx).toBeGreaterThan(6.0)
+    expect(lx).toBeGreaterThan(-7.0)
+    expect(lx).toBeLessThan(-6.0)
+
+    // Corridor chunks are <= 10 m long and carry start/mid/end probes for short overpass decks
+    for (const cor of res.driveCorridors) {
+      expect(Math.hypot(cor.endX - cor.startX, cor.endZ - cor.startZ)).toBeLessThanOrEqual(12.5)
+      expect(Number.isFinite(cor.startX) && Number.isFinite(cor.endZ)).toBe(true)
+    }
+  })
+
+  it('suppresses internal transverse seam edges between touching level-0 road surface polygons', () => {
+    const makeRectPoly = (z0: number, z1: number): AssistSurfacePolygon => {
+      // 4 edges: 0: left (-5,z0)->(-5,z1), 1: top (-5,z1)->(5,z1), 2: right (5,z1)->(5,z0), 3: bottom (5,z0)->(-5,z0)
+      const coords = new Float32Array([-5, z0, -5, z1, 5, z1, 5, z0])
+      const borderFlags = new Uint8Array(4)
+      return {
+        kind: 'road',
+        roadClass: 'motorway',
+        level: 0,
+        rings: [{ coords, borderFlags, minX: -5, maxX: 5, minZ: Math.min(z0, z1), maxZ: Math.max(z0, z1) }],
+        minX: -5,
+        maxX: 5,
+        minZ: Math.min(z0, z1),
+        maxZ: Math.max(z0, z1),
+      }
+    }
+    const south = makeRectPoly(20, 0)
+    const north = makeRectPoly(0, -20)
+    suppressInternalSurfaceSeams([south, north])
+
+    // Shared transverse seam at z = 0 (`south` edge 1 and `north` edge 3) must be suppressed (`1`)
+    expect(south.rings[0].borderFlags[1]).toBe(1)
+    expect(north.rings[0].borderFlags[3]).toBe(1)
+    // True left/right outer curbs (`edge 0` and `edge 2`) must remain unsuppressed (`0`)
+    expect(south.rings[0].borderFlags[0]).toBe(0)
+    expect(south.rings[0].borderFlags[2]).toBe(0)
+    expect(north.rings[0].borderFlags[0]).toBe(0)
+    expect(north.rings[0].borderFlags[2]).toBe(0)
   })
 })

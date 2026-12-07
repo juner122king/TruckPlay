@@ -45,6 +45,21 @@ struct Span {
     to: f64,
 }
 
+/// A road's drivable carriageway geometry relative to the road's node line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrivableCarriageway {
+    /// Lateral offset of the drivable lane center to the right of the node line (metres, left negative).
+    pub across: f64,
+    /// Full drawn asphalt surface width (metres, including any shoulders).
+    pub surface_width: f64,
+    /// True width of drivable lanes only (metres, excluding shoulders).
+    pub drive_width: f64,
+    /// Number of drivable lanes in this carriageway.
+    pub lanes: u32,
+    /// Whether traffic on this carriageway travels in one direction only.
+    pub oneway: bool,
+}
+
 /// A road look's cross-section, as its definition gives it.
 #[derive(Clone, Debug, Default)]
 pub struct Look {
@@ -63,6 +78,195 @@ pub struct Look {
     pub ways: Option<lanes::Carriageways>,
     /// Exact lane centres used to verify the approach of a lane-guidance event.
     pub lane_offsets: Vec<f32>,
+    /// Drivable lane lateral offsets on the left and right sides of the node line (excluding rail / auxiliary strips).
+    drive_left: Vec<f32>,
+    drive_right: Vec<f32>,
+}
+
+/// Extracts drivable `(left, right)` lane lateral offsets from a `road_look` unit, filtering out rail tracks and
+/// auxiliary `no_vehicles` shoulder strips when normal traffic lanes are present.
+fn drivable_look_lanes(unit: &sii::Unit) -> (Vec<f32>, Vec<f32>) {
+    let offset = unit.number("road_offset").unwrap_or(0.0);
+    let entries = |key: &'static str| unit.all(key).filter(|value| value.parse::<u32>().is_err());
+    let side = |lanes_key: &'static str, moved_key: &'static str, sign: f32| -> Vec<(&str, f32)> {
+        let moved: Vec<f32> = entries(moved_key)
+            .map(|pair| pair.trim_matches(['(', ')']).split(',').next().and_then(|x| x.trim().parse().ok()).unwrap_or(0.0))
+            .collect();
+        entries(lanes_key)
+            .enumerate()
+            .map(|(i, kind)| {
+                let off = sign * (offset + (i as f32 + 0.5) * lanes::GAME_LANE + moved.get(i).copied().unwrap_or(0.0));
+                (kind, off)
+            })
+            .collect()
+    };
+    let left_raw = side("lanes_left", "lane_offsets_left", -1.0);
+    let right_raw = side("lanes_right", "lane_offsets_right", 1.0);
+    let is_regular = |kind: &str| !kind.starts_with("traffic_lane.rail") && !kind.starts_with("traffic_lane.no_vehicles");
+    let has_regular = left_raw.iter().chain(&right_raw).any(|(kind, _)| is_regular(kind));
+    let keep = |kind: &str| !kind.starts_with("traffic_lane.rail") && (!has_regular || !kind.starts_with("traffic_lane.no_vehicles"));
+    let left = left_raw.into_iter().filter(|(kind, _)| keep(kind)).map(|(_, off)| off).collect();
+    let right = right_raw.into_iter().filter(|(kind, _)| keep(kind)).map(|(_, off)| off).collect();
+    (left, right)
+}
+
+/// Clamps a drivable lane span `[d_lo, d_hi]` cleanly inside a surface span `[s_lo, s_hi]`, returning `(mid, width)`.
+fn fit_band(s_lo: f64, s_hi: f64, d_lo: f64, d_hi: f64) -> (f64, f64) {
+    let surf_w = (s_hi - s_lo).max(0.0);
+    let surf_mid = (s_lo + s_hi) * 0.5;
+    let raw_w = d_hi - d_lo;
+    if surf_w <= 0.0 || raw_w <= 0.0 {
+        return (surf_mid, surf_w);
+    }
+    if raw_w >= surf_w {
+        return (surf_mid, surf_w);
+    }
+    let shift = if d_lo < s_lo {
+        s_lo - d_lo
+    } else if d_hi > s_hi {
+        s_hi - d_hi
+    } else {
+        0.0
+    };
+    let lo = (d_lo + shift).max(s_lo);
+    let hi = (d_hi + shift).min(s_hi);
+    ((lo + hi) * 0.5, (hi - lo).max(0.0))
+}
+
+fn band_from_offsets(offsets: &[f32]) -> Option<(f64, f64, u32)> {
+    let (&first, rest) = offsets.split_first()?;
+    let (mut min_c, mut max_c) = (f64::from(first), f64::from(first));
+    for &c in rest {
+        let c = f64::from(c);
+        min_c = min_c.min(c);
+        max_c = max_c.max(c);
+    }
+    Some((min_c - LANE_HALF, max_c + LANE_HALF, offsets.len() as u32))
+}
+
+impl Look {
+    /// Whether this look is a single-surface one-way road (only `lanes_left` or only `lanes_right`).
+    pub fn is_oneway_template(&self) -> bool {
+        !self.footpath && self.left.is_none() && (self.drive_left.is_empty() != self.drive_right.is_empty())
+    }
+
+    /// Computes each carriageway's drivable lane center, drivable width (excluding shoulders), lane count, and
+    /// directionality, while preserving `surface_width` for 2D map compatibility.
+    pub fn drivable_carriageways(&self, section: &Section, measured_oneway_offset: Option<f32>) -> Vec<DrivableCarriageway> {
+        let lane_w = 2.0 * LANE_HALF;
+        let [right, left] = section.outer;
+        if let Some([inner_right, inner_left]) = section.inner {
+            let side = |s_lo: f64, s_hi: f64, offsets: &[f32], legacy_size: Option<f64>, sign: f64| -> DrivableCarriageway {
+                let surf_w = (s_hi - s_lo).max(0.0);
+                if let Some((d_lo, d_hi, lanes)) = band_from_offsets(offsets) {
+                    let (across, drive_width) = fit_band(s_lo, s_hi, d_lo, d_hi);
+                    DrivableCarriageway { across, surface_width: surf_w, drive_width, lanes, oneway: true }
+                } else if let Some(size) = legacy_size.filter(|&s| s > 0.0) {
+                    let (d_lo, d_hi) = if sign > 0.0 {
+                        (self.offset, self.offset + size)
+                    } else {
+                        (-(self.offset + size), -self.offset)
+                    };
+                    let (across, drive_width) = fit_band(s_lo, s_hi, d_lo, d_hi);
+                    let lanes = ((size / lane_w).round() as u32).max(1);
+                    DrivableCarriageway { across, surface_width: surf_w, drive_width, lanes, oneway: true }
+                } else {
+                    let lanes = ((surf_w / lane_w).round() as u32).max(1);
+                    DrivableCarriageway {
+                        across: (s_lo + s_hi) * 0.5,
+                        surface_width: surf_w,
+                        drive_width: surf_w,
+                        lanes,
+                        oneway: true,
+                    }
+                }
+            };
+            return vec![
+                side(inner_right, right, &self.drive_right, self.sizes.map(|(_, r)| r), 1.0),
+                side(-left, -inner_left, &self.drive_left, self.sizes.map(|(l, _)| l), -1.0),
+            ];
+        }
+
+        let (s_lo, s_hi) = (-left, right);
+        let surf_w = (s_hi - s_lo).max(0.0);
+        let surf_mid = (s_lo + s_hi) * 0.5;
+        if self.footpath {
+            return vec![DrivableCarriageway {
+                across: surf_mid,
+                surface_width: surf_w,
+                drive_width: surf_w,
+                lanes: 1,
+                oneway: false,
+            }];
+        }
+
+        if !self.drive_left.is_empty() && !self.drive_right.is_empty() {
+            let mut all = Vec::with_capacity(self.drive_left.len() + self.drive_right.len());
+            all.extend_from_slice(&self.drive_left);
+            all.extend_from_slice(&self.drive_right);
+            if let Some((d_lo, d_hi, lanes)) = band_from_offsets(&all) {
+                let (across, drive_width) = fit_band(s_lo, s_hi, d_lo, d_hi);
+                return vec![DrivableCarriageway {
+                    across,
+                    surface_width: surf_w,
+                    drive_width,
+                    lanes,
+                    oneway: false,
+                }];
+            }
+        }
+
+        if self.drive_left.is_empty() != self.drive_right.is_empty() {
+            let (offsets, is_right) = if !self.drive_right.is_empty() {
+                (&self.drive_right, true)
+            } else {
+                (&self.drive_left, false)
+            };
+            if let Some((raw_lo, raw_hi, lanes)) = band_from_offsets(offsets) {
+                let raw_w = raw_hi - raw_lo;
+                let n = lanes as usize;
+                let default_mid = if is_right {
+                    ((n / 2) as f64 - n.div_ceil(2) as f64) * LANE_HALF + self.offset
+                } else {
+                    (n.div_ceil(2) as f64 - (n / 2) as f64) * LANE_HALF - self.offset
+                };
+                let mid = measured_oneway_offset.map_or(default_mid, f64::from);
+                let (across, drive_width) = fit_band(s_lo, s_hi, mid - raw_w * 0.5, mid + raw_w * 0.5);
+                return vec![DrivableCarriageway {
+                    across,
+                    surface_width: surf_w,
+                    drive_width,
+                    lanes,
+                    oneway: true,
+                }];
+            }
+        }
+
+        if let Some((size_left, size_right)) = self.sizes {
+            let d_lo = -(self.offset + size_left);
+            let d_hi = self.offset + size_right;
+            let raw_w = (d_hi - d_lo).max(0.0);
+            let lanes = ((raw_w / lane_w).round() as u32).max(1);
+            let oneway = size_left <= 0.05 || size_right <= 0.05;
+            let (across, drive_width) = fit_band(s_lo, s_hi, d_lo, d_hi);
+            return vec![DrivableCarriageway {
+                across,
+                surface_width: surf_w,
+                drive_width,
+                lanes,
+                oneway,
+            }];
+        }
+
+        let lanes = ((surf_w / lane_w).round() as u32).max(1);
+        vec![DrivableCarriageway {
+            across: surf_mid,
+            surface_width: surf_w,
+            drive_width: surf_w,
+            lanes,
+            oneway: false,
+        }]
+    }
 }
 
 /// A strip of a road edge model, outward from the road's edge.
@@ -114,6 +318,7 @@ impl Looks {
             };
             let lanes = unit.all("lanes_left").count() + unit.all("lanes_right").count();
             let invisible = unit.get("invisible") == Some("true");
+            let (drive_left, drive_right) = drivable_look_lanes(&unit);
             let look = Look {
                 right: span_of("template_right"),
                 left: span_of("template_left"),
@@ -124,6 +329,8 @@ impl Looks {
                 lanes: invisible.then(|| lanes_reach(&unit)),
                 ways: lanes::directions_of(&lanes::look_lanes(&unit)),
                 lane_offsets: lanes::look_lanes(&unit),
+                drive_left,
+                drive_right,
             };
             looks.insert(token, look);
         }
@@ -693,5 +900,70 @@ mod tests {
     fn sidewalks_are_read_as_the_game_stores_them() {
         assert_eq!(sidewalk_widths(0b0100), [8.0, 4.0]);
         assert_eq!(sidewalk_widths(0b1011), [0.0, 2.0]);
+    }
+
+    #[test]
+    fn drivable_carriageways_exclude_shoulders_and_center_on_driving_lanes() {
+        // ATS 3+3 divided freeway (`us_tmpl14`): 1 m inner shoulder + 3*4.5 m lanes + 3.5 m outer shoulder = 18 m surface
+        let freeway_unit = look(&[
+            ("road_offset", "2"),
+            ("lanes_left", "traffic_lane.road.freeway"),
+            ("lanes_left", "traffic_lane.road.freeway"),
+            ("lanes_left", "traffic_lane.road.freeway"),
+            ("lanes_right", "traffic_lane.road.freeway"),
+            ("lanes_right", "traffic_lane.road.freeway"),
+            ("lanes_right", "traffic_lane.road.freeway"),
+        ]);
+        let (drive_left, drive_right) = drivable_look_lanes(&freeway_unit);
+        let freeway = Look {
+            right: Some(Span { from: -1.0, to: 17.0 }),
+            left: Some(Span { from: -1.0, to: 17.0 }),
+            offset: 2.0,
+            drive_left,
+            drive_right,
+            ..Look::default()
+        };
+        let sec = Section { outer: [19.0, 19.0], inner: Some([1.0, 1.0]), strips: Vec::new(), ground_from: [19.0, 19.0] };
+        let ways = freeway.drivable_carriageways(&sec, None);
+        assert_eq!(
+            ways,
+            vec![
+                DrivableCarriageway { across: 8.75, surface_width: 18.0, drive_width: 13.5, lanes: 3, oneway: true },
+                DrivableCarriageway { across: -8.75, surface_width: 18.0, drive_width: 13.5, lanes: 3, oneway: true },
+            ]
+        );
+
+        // 1-lane one-way ramp (`0-1` + 3.5 m left shoulder + 0.5 m right edge = 8.5 m surface, lane at [-4.5, 0.0])
+        let ramp_unit = look(&[("lanes_right", "traffic_lane.road.motorway.exit")]);
+        let (drive_left, drive_right) = drivable_look_lanes(&ramp_unit);
+        let ramp = Look { right: Some(Span { from: -8.0, to: 0.5 }), drive_left, drive_right, ..Look::default() };
+        let ramp_sec = Section { outer: [0.5, 8.0], inner: None, strips: Vec::new(), ground_from: [0.5, 8.0] };
+        assert_eq!(
+            ramp.drivable_carriageways(&ramp_sec, None),
+            vec![DrivableCarriageway { across: -2.25, surface_width: 8.5, drive_width: 4.5, lanes: 1, oneway: true }]
+        );
+
+        // Measured prefab offset shifts a one-way look to exact lane center inside wide asphalt
+        assert_eq!(
+            ramp.drivable_carriageways(&ramp_sec, Some(-3.0)),
+            vec![DrivableCarriageway { across: -3.0, surface_width: 8.5, drive_width: 4.5, lanes: 1, oneway: true }]
+        );
+
+        // Legacy 2-lane road with 2.5 m paved shoulders on both sides
+        let legacy = Look { sizes: Some((4.5, 4.5)), shoulders: (2.5, 2.5), ..Look::default() };
+        let legacy_sec = Section { outer: [7.5, 7.5], inner: None, strips: Vec::new(), ground_from: [8.0, 8.0] };
+        assert_eq!(
+            legacy.drivable_carriageways(&legacy_sec, None),
+            vec![DrivableCarriageway { across: 0.0, surface_width: 15.0, drive_width: 9.0, lanes: 2, oneway: false }]
+        );
+
+        // `no_vehicles` auxiliary strip is excluded when normal lanes exist
+        let with_aux = look(&[
+            ("lanes_right", "traffic_lane.road.motorway"),
+            ("lanes_right", "traffic_lane.road.motorway"),
+            ("lanes_right", "traffic_lane.no_vehicles"),
+        ]);
+        let (_, right_only) = drivable_look_lanes(&with_aux);
+        assert_eq!(right_only, vec![2.25, 6.75]);
     }
 }

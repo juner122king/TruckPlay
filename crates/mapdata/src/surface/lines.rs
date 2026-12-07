@@ -54,13 +54,46 @@ pub struct RoadLine {
     pub width: f32,
     pub minzoom: u8,
     pub tunnel: bool,
+    pub lanes: Option<u8>,
+    pub drive_width: Option<f32>,
+    pub oneway: Option<bool>,
 }
 
 impl RoadLine {
     /// A junction's way through.
     pub fn junction(points: Vec<Point>, class: RoadClass) -> Self {
         let minzoom = road_zoom(class).max(JUNCTION_ZOOM);
-        Self { points, class, width: class.typical_width(), minzoom, tunnel: false }
+        Self {
+            points,
+            class,
+            width: class.typical_width(),
+            minzoom,
+            tunnel: false,
+            lanes: None,
+            drive_width: None,
+            oneway: None,
+        }
+    }
+
+    /// A junction's way through with resolved drivable lane count, drivable width, and directionality.
+    pub fn junction_with_lanes(
+        points: Vec<Point>,
+        class: RoadClass,
+        lanes: u8,
+        drive_width: f32,
+        oneway: bool,
+    ) -> Self {
+        let minzoom = road_zoom(class).max(JUNCTION_ZOOM);
+        Self {
+            points,
+            class,
+            width: drive_width,
+            minzoom,
+            tunnel: false,
+            lanes: Some(lanes),
+            drive_width: Some(drive_width),
+            oneway: Some(oneway),
+        }
     }
 }
 
@@ -207,26 +240,70 @@ pub fn road_features(roads: Vec<RoadLine>) -> Vec<Feature> {
             .collect()
     }
     let mut features = Vec::new();
-    let detailed = |road: &RoadLine| Some((road.class, road.width.to_bits(), road.tunnel));
-    for ((class, width, tunnel), members) in grouped(&roads, detailed) {
+    let detailed = |road: &RoadLine| {
+        let drive_dm = road.drive_width.map(|w| (w * 10.0).round() as u16);
+        Some((road.class, road.width.to_bits(), road.tunnel, road.lanes, drive_dm, road.oneway))
+    };
+    for ((class, width, tunnel, lanes, drive_dm, oneway), members) in grouped(&roads, detailed) {
+        let drive_width = drive_dm.map(|dm| f32::from(dm) / 10.0);
         for (line, minzoom) in joined(&roads, &members, DETAILED_ROADS_SNAP) {
             let minzoom = minzoom.max(GENERAL_ROADS_ZOOM + 1);
-            features.push(road_feature(&line, class, f32::from_bits(width), minzoom, u8::MAX, tunnel));
+            features.push(road_feature(
+                &line,
+                class,
+                f32::from_bits(width),
+                minzoom,
+                u8::MAX,
+                tunnel,
+                lanes,
+                drive_width,
+                oneway,
+            ));
         }
     }
     let general = |road: &RoadLine| (road.minzoom <= GENERAL_ROADS_ZOOM).then_some((road.class, road.tunnel));
     for ((class, tunnel), members) in grouped(&roads, general) {
         for (line, minzoom) in joined(&roads, &members, GENERAL_ROADS_SNAP) {
-            features.push(road_feature(&line, class, class.typical_width(), minzoom, GENERAL_ROADS_ZOOM, tunnel));
+            features.push(road_feature(
+                &line,
+                class,
+                class.typical_width(),
+                minzoom,
+                GENERAL_ROADS_ZOOM,
+                tunnel,
+                None,
+                None,
+                None,
+            ));
         }
     }
     features
 }
 
-fn road_feature(line: &[Point], class: RoadClass, width: f32, minzoom: u8, maxzoom: u8, tunnel: bool) -> Feature {
+#[allow(clippy::too_many_arguments)]
+fn road_feature(
+    line: &[Point],
+    class: RoadClass,
+    width: f32,
+    minzoom: u8,
+    maxzoom: u8,
+    tunnel: bool,
+    lanes: Option<u8>,
+    drive_width: Option<f32>,
+    oneway: Option<bool>,
+) -> Feature {
     let mut props = vec![("class", Value::Str(class.name().into())), ("width", Value::Num(f64::from(width)))];
     if tunnel {
         props.push(("tunnel", Value::Bool(true)));
+    }
+    if let Some(lanes) = lanes {
+        props.push(("lanes", Value::Num(f64::from(lanes))));
+    }
+    if let Some(drive_width) = drive_width {
+        props.push(("drive_width", Value::Num(f64::from(drive_width))));
+    }
+    if let Some(oneway) = oneway {
+        props.push(("oneway", Value::Bool(oneway)));
     }
     Feature {
         layer: "road",
@@ -285,5 +362,26 @@ mod tests {
     fn a_road_over_a_tunnel_or_across_it_is_not_in_it() {
         assert!(!tube().steps_inside(&road(1.0, 30.0, false), 8.0).contains(&true));
         assert!(!tube().steps_inside(&road(0.0, 0.0, true), 8.0).contains(&true));
+    }
+
+    #[test]
+    fn road_features_encode_drivable_metadata_only_at_detailed_zooms() {
+        let ramp = RoadLine::junction_with_lanes(
+            vec![[0.0, 0.0], [0.0, -50.0]],
+            RoadClass::Motorway,
+            1,
+            4.5,
+            true,
+        );
+        let features = road_features(vec![ramp]);
+        assert_eq!(features.len(), 2);
+        let detailed = features.iter().find(|f| f.minzoom > GENERAL_ROADS_ZOOM).unwrap();
+        assert!(detailed.props.contains(&("lanes", Value::Num(1.0))));
+        assert!(detailed.props.contains(&("drive_width", Value::Num(4.5))));
+        assert!(detailed.props.contains(&("oneway", Value::Bool(true))));
+        let general = features.iter().find(|f| f.maxzoom <= GENERAL_ROADS_ZOOM).unwrap();
+        assert!(!general.props.iter().any(|(k, _)| *k == "lanes"));
+        assert!(!general.props.iter().any(|(k, _)| *k == "drive_width"));
+        assert!(!general.props.iter().any(|(k, _)| *k == "oneway"));
     }
 }

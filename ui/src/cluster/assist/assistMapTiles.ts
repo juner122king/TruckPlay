@@ -11,7 +11,7 @@ import {
 
 export type AssistRoadClass = 'motorway' | 'trunk' | 'local' | 'minor'
 export type AssistSurfaceKind = 'road' | 'tunnel' | 'quiet'
-export type AssistMarkingStyle = 'dashWhite' | 'centerYellow' | 'centerSolid'
+export type AssistMarkingStyle = 'dashWhite' | 'centerYellow' | 'centerSolid' | 'edgeWhite'
 export type AssistDemoKind = 'tjunction' | 'crossroad' | 'roundabout' | 'ramp'
 
 export interface AssistSurfacePolygon {
@@ -40,6 +40,23 @@ export interface AssistMarkingSegments {
   maxZ: number
 }
 
+export interface AssistDriveCorridor {
+  roadClass: AssistRoadClass
+  tunnel: boolean
+  /** Closed world-space polygon `[x0, z0, ...]` in SCS metres (~10 m chunks sharing exact boundary edges). */
+  coords: Float32Array
+  startX: number
+  startZ: number
+  midX: number
+  midZ: number
+  endX: number
+  endZ: number
+  minX: number
+  minZ: number
+  maxX: number
+  maxZ: number
+}
+
 export interface DecodedSurfaceTile {
   key: string
   tx: number
@@ -54,8 +71,10 @@ export interface DecodedRoadTile {
   tx: number
   ty: number
   zoom: number
+  hasDriveMeta: boolean
   markingsEts: AssistMarkingSegments[]
   markingsAts: AssistMarkingSegments[]
+  driveCorridors: AssistDriveCorridor[]
   fallbackPolygons: AssistSurfacePolygon[]
 }
 
@@ -64,6 +83,12 @@ export interface RawRoadLine {
   width: number
   roadClass: AssistRoadClass
   tunnel: boolean
+  /** Authoritative drivable lane count exported by `mapdata` (absent on legacy tiles). */
+  lanes?: number
+  /** Authoritative drivable lane width in metres excluding shoulders (absent on legacy tiles). */
+  driveWidth?: number
+  /** Authoritative directionality exported by `mapdata` (absent on legacy tiles). */
+  oneway?: boolean
   minX: number
   minZ: number
   maxX: number
@@ -88,6 +113,10 @@ const ROAD_LAYER_FILTER = new Set(['road'])
 export const SCS_GAME_LANE_M = 4.5
 const LANE_CALIBRATION_MARGIN_M = 0.6
 const LANE_CALIBRATION_UNIT_M = 4.35
+const MOTORWAY_SHOULDER_ALLOWANCE_M = 2.8
+const TRUNK_SHOULDER_ALLOWANCE_M = 2.4
+const CORRIDOR_CHUNK_M = 10.0
+const MOTORWAY_ENDPOINT_CLEAR_M = 14.0
 
 const DASH_LENGTH_M = 4.2
 const DASH_CYCLE_M = 11.5
@@ -105,16 +134,42 @@ function parseRoadClass(val: unknown): AssistRoadClass {
   return 'local'
 }
 
+export interface LaneInferContext {
+  roadClass?: AssistRoadClass
+  isDividedTwin?: boolean
+  isRampLike?: boolean
+}
+
 /**
  * Infers the physical lane count of a single carriageway polyline from its exported `width` (metres).
- * Calibrated against `crates/mapdata/src/lanes.rs` (`GAME_LANE = 4.5 m`) and road templates:
- * - ~5..7.0 m (ramp / narrow minor) -> 1 lane (0 interior dividers)
- * - ~7.1..11.4 m (standard 2-lane city/country road) -> 2 lanes (1 center divider)
- * - ~11.5..15.7 m (3-lane carriageway) -> 3 lanes (2 interior dividers)
- * - ~15.8..20.1 m (4-lane boulevard / wide motorway) -> 4 lanes (3 interior dividers)
+ * Calibrated against `crates/mapdata/src/lanes.rs` (`GAME_LANE = 4.5 m`) and road templates, with
+ * shoulder compensation on legacy motorway/trunk tiles so emergency shoulders are not counted as extra lanes:
+ * - `local`/`minor`: ~5..7.0 m -> 1 lane, ~7.1..11.4 m -> 2 lanes, ~11.5..15.7 m -> 3 lanes, ~15.8..20.1 m -> 4 lanes
+ * - `motorway`: subtracts standard highway shoulder allowance; single-carriageway ramps < 10.5 m -> 1 lane
  */
-export function inferLaneCountFromWidth(width: number): number {
+export function inferLaneCountFromWidth(width: number, context?: LaneInferContext): number {
   if (!Number.isFinite(width) || width < 6.8) return 1
+  const roadClass = context?.roadClass
+  if (roadClass === 'motorway') {
+    if (!context?.isDividedTwin) {
+      if (width < 10.5) return 1
+      if (context?.isRampLike && Math.abs(width - 16.0) < 0.25) return 1
+    } else if (width < 10.5) {
+      return width >= 8.2 ? 2 : 1
+    }
+    const effective = Math.max(0, width - MOTORWAY_SHOULDER_ALLOWANCE_M - LANE_CALIBRATION_MARGIN_M)
+    return Math.max(1, Math.min(6, Math.round(effective / LANE_CALIBRATION_UNIT_M)))
+  }
+  if (roadClass === 'trunk') {
+    if (context?.isDividedTwin) {
+      if (width < 10.3) return width >= 8.2 ? 2 : 1
+      const effective = Math.max(0, width - TRUNK_SHOULDER_ALLOWANCE_M - LANE_CALIBRATION_MARGIN_M)
+      return Math.max(1, Math.min(6, Math.round(effective / LANE_CALIBRATION_UNIT_M)))
+    }
+    if (context?.isRampLike && (width < 8.4 || Math.abs(width - 12.0) < 0.25)) {
+      return 1
+    }
+  }
   const effective = Math.max(0, width - LANE_CALIBRATION_MARGIN_M)
   return Math.max(1, Math.min(6, Math.round(effective / LANE_CALIBRATION_UNIT_M)))
 }
@@ -122,6 +177,8 @@ export function inferLaneCountFromWidth(width: number): number {
 interface SegRecord {
   lineIdx: number
   segIdx: number
+  roadClass: AssistRoadClass
+  nearEndpoint: boolean
   ax: number
   az: number
   bx: number
@@ -232,7 +289,14 @@ function detectJunctionClearings(lines: readonly RawRoadLine[]): ClearingZone[] 
     const line = lines[li]
     const coords = line.coords
     const pts = coords.length >>> 1
+    if (pts < 2) continue
     const halfW = Math.max(2.5, line.width * 0.5)
+    const cumLen = new Float64Array(pts)
+    for (let si = 0; si < pts - 1; si++) {
+      cumLen[si + 1] =
+        cumLen[si] + Math.hypot(coords[(si + 1) * 2] - coords[si * 2], coords[(si + 1) * 2 + 1] - coords[si * 2 + 1])
+    }
+    const totalLen = cumLen[pts - 1]
     for (let si = 0; si < pts - 1; si++) {
       const ax = coords[si * 2]
       const az = coords[si * 2 + 1]
@@ -240,9 +304,13 @@ function detectJunctionClearings(lines: readonly RawRoadLine[]): ClearingZone[] 
       const bz = coords[(si + 1) * 2 + 1]
       const len = Math.hypot(bx - ax, bz - az)
       if (len < 0.25) continue
+      const midAlong = (cumLen[si] + cumLen[si + 1]) * 0.5
+      const nearEndpoint = midAlong <= MOTORWAY_ENDPOINT_CLEAR_M || totalLen - midAlong <= MOTORWAY_ENDPOINT_CLEAR_M
       const rec: SegRecord = {
         lineIdx: li,
         segIdx: si,
+        roadClass: line.roadClass,
+        nearEndpoint,
         ax,
         az,
         bx,
@@ -290,6 +358,12 @@ function detectJunctionClearings(lines: readonly RawRoadLine[]): ClearingZone[] 
           // Non-parallel crossing check
           const dot = Math.abs(a.dx * b.dx + a.dz * b.dz)
           if (dot >= JUNCTION_COS_LIMIT) continue
+
+          // Through-motorways never have at-grade perpendicular intersections: steep crossings are
+          // grade-separated overpasses/underpasses and must NOT erase highway bridge markings.
+          if ((a.roadClass === 'motorway' && !a.nearEndpoint) || (b.roadClass === 'motorway' && !b.nearEndpoint)) {
+            continue
+          }
 
           const reach = Math.max(a.halfW, b.halfW) + 1.2
           const { distSq, mx, mz } = closestSegmentDistanceSq(a.ax, a.az, a.bx, a.bz, b.ax, b.az, b.bx, b.bz)
@@ -387,6 +461,7 @@ interface MarkingCollector {
   dashWhite: number[]
   centerYellow: number[]
   centerSolid: number[]
+  edgeWhite: number[]
 }
 
 function pushOffsetRunSegments(
@@ -588,13 +663,14 @@ function overlapsEmittedCarriageway(
 }
 
 /**
- * Detects paired one-way carriageways of divided non-motorway highways (e.g. ATS 4-lane divided
- * trunk expressways split by `carriageways(section)`), so each 2-lane carriageway uses white
- * dashed lane dividers rather than opposing-traffic double yellow centerlines.
+ * Detects paired one-way carriageways of divided highways (both motorway mainlines and divided
+ * trunk expressways), recording both whether each line has a parallel twin and which normal side
+ * (`+1` or `-1` along `(-dz, dx)`) faces the central median. Works identically for RHT and LHT.
  */
-function detectDividedTwinFlags(lines: readonly RawRoadLine[], laneCounts: ArrayLike<number>): Uint8Array {
-  const flags = new Uint8Array(lines.length)
-  if (lines.length < 2) return flags
+function detectDividedTwinInfo(lines: readonly RawRoadLine[]): { isTwin: Uint8Array; medianSide: Int8Array } {
+  const isTwin = new Uint8Array(lines.length)
+  const medianSide = new Int8Array(lines.length)
+  if (lines.length < 2) return { isTwin, medianSide }
 
   interface TwinSeg {
     lineIdx: number
@@ -613,7 +689,7 @@ function detectDividedTwinFlags(lines: readonly RawRoadLine[], laneCounts: Array
 
   for (let li = 0; li < lines.length; li++) {
     const line = lines[li]
-    if (line.roadClass === 'motorway' || laneCounts[li] < 2) continue
+    if ((line.roadClass !== 'motorway' && line.roadClass !== 'trunk') || line.width < 6.8) continue
     const coords = line.coords
     const pts = coords.length >>> 1
     for (let i = 0; i < pts - 1; i++) {
@@ -654,16 +730,17 @@ function detectDividedTwinFlags(lines: readonly RawRoadLine[], laneCounts: Array
   }
 
   const matchedLen = new Float64Array(lines.length)
+  const medianVote = new Float64Array(lines.length)
   for (let i = 0; i < segs.length; i++) {
     const a = segs[i]
-    if (flags[a.lineIdx]) continue
     const mx = (a.ax + a.bx) * 0.5
     const mz = (a.az + a.bz) * 0.5
     const cx0 = Math.floor(mx / 32)
     const cz0 = Math.floor(mz / 32)
-    let hit = false
-    for (let cx = cx0 - 1; cx <= cx0 + 1 && !hit; cx++) {
-      for (let cz = cz0 - 1; cz <= cz0 + 1 && !hit; cz++) {
+    let bestLat = Infinity
+    let bestSigned = 0
+    for (let cx = cx0 - 1; cx <= cx0 + 1; cx++) {
+      for (let cz = cz0 - 1; cz <= cz0 + 1; cz++) {
         const bucket = grid.get(`${cx},${cz}`)
         if (!bucket) continue
         for (let bi = 0; bi < bucket.length; bi++) {
@@ -677,49 +754,306 @@ function detectDividedTwinFlags(lines: readonly RawRoadLine[], laneCounts: Array
           const proj = vx * b.dx + vz * b.dz
           if (proj < -4 || proj > b.len + 4) continue
           const lat = Math.abs(vx * -b.dz + vz * b.dx)
-          if (lat >= DIVIDED_MIN_SEP_M && lat <= DIVIDED_MAX_SEP_M) {
-            hit = true
-            break
+          if (lat >= DIVIDED_MIN_SEP_M && lat <= DIVIDED_MAX_SEP_M && lat < bestLat) {
+            bestLat = lat
+            const qx = b.ax + b.dx * proj
+            const qz = b.az + b.dz * proj
+            // Vector from `a` toward `b` (median) projected onto `a`'s positive normal `(-a.dz, a.dx)`
+            bestSigned = (qx - mx) * -a.dz + (qz - mz) * a.dx
           }
         }
       }
     }
-    if (hit) {
+    if (bestLat < Infinity) {
       matchedLen[a.lineIdx] += a.len
+      if (Math.abs(bestSigned) > 0.5) {
+        medianVote[a.lineIdx] += (bestSigned > 0 ? 1 : -1) * a.len
+      }
       if (matchedLen[a.lineIdx] >= 18.0) {
-        flags[a.lineIdx] = 1
+        isTwin[a.lineIdx] = 1
       }
     }
   }
 
-  return flags
+  for (let li = 0; li < lines.length; li++) {
+    if (isTwin[li] && Math.abs(medianVote[li]) >= 6.0) {
+      medianSide[li] = medianVote[li] > 0 ? 1 : -1
+    }
+  }
+
+  return { isTwin, medianSide }
 }
 
 /**
- * Generates intersection-cleared, overlap-deduplicated ETS2 and ATS lane markings from decoded `road` LineStrings.
+ * On legacy tiles (`builder <= 48`), prefab junction connectors on motorways carry the hardcoded
+ * `RoadClass::Motorway.typical_width() == 16.0 m`, causing 2-lane (`12.5 m`) or 1-lane (`8.0 m`)
+ * motorway prefabs to inflate to 3 lanes. Inherit the width of directly connected real road lines.
+ */
+function resolveLegacyPrefabMotorwayWidths(lines: readonly RawRoadLine[]): Float64Array {
+  const resolved = new Float64Array(lines.length)
+  for (let i = 0; i < lines.length; i++) resolved[i] = lines[i].width
+
+  interface EndpointInfo {
+    x: number
+    z: number
+    width: number
+  }
+  const realEndpoints: EndpointInfo[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]
+    if (l.roadClass !== 'motorway' || l.lanes !== undefined) continue
+    if (Math.abs(l.width - 16.0) < 0.25) continue
+    const pts = l.coords.length >>> 1
+    if (pts < 2) continue
+    realEndpoints.push({ x: l.coords[0], z: l.coords[1], width: l.width })
+    realEndpoints.push({ x: l.coords[(pts - 1) * 2], z: l.coords[(pts - 1) * 2 + 1], width: l.width })
+  }
+  if (realEndpoints.length === 0) return resolved
+
+  const SNAP_R2 = 8.0 * 8.0
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]
+    if (l.roadClass !== 'motorway' || l.lanes !== undefined) continue
+    if (Math.abs(l.width - 16.0) >= 0.25) continue
+    const pts = l.coords.length >>> 1
+    if (pts < 2) continue
+    const sx = l.coords[0]
+    const sz = l.coords[1]
+    const ex = l.coords[(pts - 1) * 2]
+    const ez = l.coords[(pts - 1) * 2 + 1]
+    let minConnected = Infinity
+    for (let j = 0; j < realEndpoints.length; j++) {
+      const ep = realEndpoints[j]
+      const ds = (ep.x - sx) * (ep.x - sx) + (ep.z - sz) * (ep.z - sz)
+      const de = (ep.x - ex) * (ep.x - ex) + (ep.z - ez) * (ep.z - ez)
+      if (ds <= SNAP_R2 || de <= SNAP_R2) {
+        if (ep.width < minConnected) minConnected = ep.width
+      }
+    }
+    if (minConnected < Infinity) {
+      resolved[i] = minConnected
+    }
+  }
+  return resolved
+}
+
+/** Shifts a world-space polyline laterally by `offset` metres along its local averaged normal `(-dz, dx)`. */
+function shiftPolyline(coords: Float32Array, offset: number): Float32Array {
+  if (Math.abs(offset) < 1e-3) return coords
+  const pts = coords.length >>> 1
+  if (pts < 2) return coords
+  const out = new Float32Array(coords.length)
+  for (let i = 0; i < pts; i++) {
+    let nx = 0
+    let nz = 0
+    if (i > 0) {
+      const dx = coords[i * 2] - coords[(i - 1) * 2]
+      const dz = coords[i * 2 + 1] - coords[(i - 1) * 2 + 1]
+      const l = Math.hypot(dx, dz)
+      if (l > 1e-4) {
+        nx += -dz / l
+        nz += dx / l
+      }
+    }
+    if (i + 1 < pts) {
+      const dx = coords[(i + 1) * 2] - coords[i * 2]
+      const dz = coords[(i + 1) * 2 + 1] - coords[i * 2 + 1]
+      const l = Math.hypot(dx, dz)
+      if (l > 1e-4) {
+        nx += -dz / l
+        nz += dx / l
+      }
+    }
+    const nl = Math.hypot(nx, nz)
+    if (nl > 1e-4) {
+      out[i * 2] = coords[i * 2] + (nx / nl) * offset
+      out[i * 2 + 1] = coords[i * 2 + 1] + (nz / nl) * offset
+    } else {
+      out[i * 2] = coords[i * 2]
+      out[i * 2 + 1] = coords[i * 2 + 1]
+    }
+  }
+  return out
+}
+
+function appendDriveCorridors(
+  coords: Float32Array,
+  driveWidth: number,
+  roadClass: AssistRoadClass,
+  tunnel: boolean,
+  out: AssistDriveCorridor[],
+) {
+  const rawPts = coords.length >>> 1
+  if (rawPts < 2) return
+
+  // Subdivide long thinned straight segments so every corridor chunk is <= CORRIDOR_CHUNK_M
+  // and reliably intersects short `level > 0` overpass bridge decks.
+  const subX: number[] = [coords[0]]
+  const subZ: number[] = [coords[1]]
+  for (let i = 1; i < rawPts; i++) {
+    const ax = coords[(i - 1) * 2]
+    const az = coords[(i - 1) * 2 + 1]
+    const bx = coords[i * 2]
+    const bz = coords[i * 2 + 1]
+    const segLen = Math.hypot(bx - ax, bz - az)
+    if (segLen < 1e-4) continue
+    const steps = Math.max(1, Math.ceil(segLen / CORRIDOR_CHUNK_M))
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps
+      subX.push(ax + (bx - ax) * t)
+      subZ.push(az + (bz - az) * t)
+    }
+  }
+  const pts = subX.length
+  if (pts < 2) return
+
+  const halfW = Math.max(1.8, driveWidth * 0.5)
+  const leftX = new Float32Array(pts)
+  const leftZ = new Float32Array(pts)
+  const rightX = new Float32Array(pts)
+  const rightZ = new Float32Array(pts)
+
+  for (let i = 0; i < pts; i++) {
+    let nx = 0
+    let nz = 0
+    if (i > 0) {
+      const dx = subX[i] - subX[i - 1]
+      const dz = subZ[i] - subZ[i - 1]
+      const l = Math.hypot(dx, dz)
+      if (l > 1e-4) {
+        nx += -dz / l
+        nz += dx / l
+      }
+    }
+    if (i + 1 < pts) {
+      const dx = subX[i + 1] - subX[i]
+      const dz = subZ[i + 1] - subZ[i]
+      const l = Math.hypot(dx, dz)
+      if (l > 1e-4) {
+        nx += -dz / l
+        nz += dx / l
+      }
+    }
+    const nl = Math.hypot(nx, nz) || 1
+    const ox = (nx / nl) * halfW
+    const oz = (nz / nl) * halfW
+    leftX[i] = subX[i] - ox
+    leftZ[i] = subZ[i] - oz
+    rightX[i] = subX[i] + ox
+    rightZ[i] = subZ[i] + oz
+  }
+
+  let chunkStart = 0
+  let chunkLen = 0
+  for (let i = 1; i < pts; i++) {
+    chunkLen += Math.hypot(subX[i] - subX[i - 1], subZ[i] - subZ[i - 1])
+    if (chunkLen >= CORRIDOR_CHUNK_M - 0.5 || i === pts - 1) {
+      const span = i - chunkStart + 1
+      if (span >= 2) {
+        const ring = new Float32Array(span * 4)
+        let minX = Infinity
+        let minZ = Infinity
+        let maxX = -Infinity
+        let maxZ = -Infinity
+        for (let k = 0; k < span; k++) {
+          const idx = chunkStart + k
+          const lx = leftX[idx]
+          const lz = leftZ[idx]
+          ring[k * 2] = lx
+          ring[k * 2 + 1] = lz
+          if (lx < minX) minX = lx
+          if (lx > maxX) maxX = lx
+          if (lz < minZ) minZ = lz
+          if (lz > maxZ) maxZ = lz
+        }
+        for (let k = 0; k < span; k++) {
+          const idx = i - k
+          const rx = rightX[idx]
+          const rz = rightZ[idx]
+          ring[(span + k) * 2] = rx
+          ring[(span + k) * 2 + 1] = rz
+          if (rx < minX) minX = rx
+          if (rx > maxX) maxX = rx
+          if (rz < minZ) minZ = rz
+          if (rz > maxZ) maxZ = rz
+        }
+        const midIdx = chunkStart + (span >> 1)
+        out.push({
+          roadClass,
+          tunnel,
+          coords: ring,
+          startX: subX[chunkStart],
+          startZ: subZ[chunkStart],
+          midX: subX[midIdx],
+          midZ: subZ[midIdx],
+          endX: subX[i],
+          endZ: subZ[i],
+          minX,
+          minZ,
+          maxX,
+          maxZ,
+        })
+      }
+      chunkStart = i
+      chunkLen = 0
+    }
+  }
+}
+
+/**
+ * Generates intersection-cleared, overlap-deduplicated ETS2 and ATS lane markings (plus authoritative
+ * drivable-corridor polygons when `lanes` / `driveWidth` metadata is present) from decoded `road` LineStrings.
  */
 export function extractRoadMarkings(lines: readonly RawRoadLine[]): {
+  hasDriveMeta: boolean
   ets: AssistMarkingSegments[]
   ats: AssistMarkingSegments[]
+  driveCorridors: AssistDriveCorridor[]
 } {
-  if (lines.length === 0) return { ets: [], ats: [] }
+  if (lines.length === 0) return { hasDriveMeta: false, ets: [], ats: [], driveCorridors: [] }
   const zones = detectJunctionClearings(lines)
   const zoneGrid = buildZoneGrid(zones)
 
+  const hasDriveMeta = lines.some((l) => l.lanes !== undefined && l.driveWidth !== undefined)
+  const dividedInfo = detectDividedTwinInfo(lines)
+  const effectiveWidths = hasDriveMeta ? null : resolveLegacyPrefabMotorwayWidths(lines)
+
   const laneCounts = new Int32Array(lines.length)
+  const driveWidths = new Float64Array(lines.length)
   const totalLens = new Float64Array(lines.length)
   const totalTurns = new Float64Array(lines.length)
   const order = new Int32Array(lines.length)
 
   for (let i = 0; i < lines.length; i++) {
-    laneCounts[i] = inferLaneCountFromWidth(lines[i].width)
-    const { totalLen, totalTurn } = polylineLengthAndTurn(lines[i].coords)
+    const line = lines[i]
+    const effWidth = effectiveWidths ? effectiveWidths[i] : line.width
+    const { totalLen, totalTurn } = polylineLengthAndTurn(line.coords)
     totalLens[i] = totalLen
     totalTurns[i] = totalTurn
+    const isRampLike = totalTurn > 0.35 || (totalLen > 6 && totalTurn / totalLen > 0.006) || totalLen < 80
+
+    if (typeof line.lanes === 'number' && Number.isFinite(line.lanes) && line.lanes >= 1) {
+      laneCounts[i] = Math.min(8, Math.round(line.lanes))
+    } else {
+      laneCounts[i] = inferLaneCountFromWidth(effWidth, {
+        roadClass: line.roadClass,
+        isDividedTwin: dividedInfo.isTwin[i] === 1,
+        isRampLike,
+      })
+    }
+
+    if (typeof line.driveWidth === 'number' && Number.isFinite(line.driveWidth) && line.driveWidth > 1.5) {
+      driveWidths[i] = line.driveWidth
+    } else {
+      const lanes = laneCounts[i]
+      if (line.roadClass === 'motorway') {
+        driveWidths[i] = Math.min(effWidth, lanes * SCS_GAME_LANE_M)
+      } else {
+        driveWidths[i] = Math.min(lanes * SCS_GAME_LANE_M, Math.max(lanes * 3.4, effWidth - 0.8))
+      }
+    }
     order[i] = i
   }
-
-  const dividedTwins = detectDividedTwinFlags(lines, laneCounts)
 
   // Process longer / wider primary carriageways before shorter prefab junction/roundabout connectors
   // so duplicate overlapping arcs and shallow ramp merge tails are cleanly suppressed.
@@ -731,22 +1065,34 @@ export function extractRoadMarkings(lines: readonly RawRoadLine[]): {
 
   const emittedGrid = new Map<string, EmittedSeg[]>()
 
-  const etsCol: MarkingCollector = { dashWhite: [], centerYellow: [], centerSolid: [] }
-  const atsCol: MarkingCollector = { dashWhite: [], centerYellow: [], centerSolid: [] }
+  const etsCol: MarkingCollector = { dashWhite: [], centerYellow: [], centerSolid: [], edgeWhite: [] }
+  const atsCol: MarkingCollector = { dashWhite: [], centerYellow: [], centerSolid: [], edgeWhite: [] }
+  const driveCorridors: AssistDriveCorridor[] = []
 
   const runX: number[] = []
   const runZ: number[] = []
 
-  const flushRun = (width: number, roadClass: AssistRoadClass, oneWayLike: boolean) => {
+  const flushRun = (
+    lanes: number,
+    driveW: number,
+    roadClass: AssistRoadClass,
+    oneWayLike: boolean,
+    emitDriveEdges: boolean,
+  ) => {
     if (runX.length < 2) {
       runX.length = 0
       runZ.length = 0
       return
     }
-    const lanes = inferLaneCountFromWidth(width)
+    if (emitDriveEdges) {
+      const edgeOff = driveW * 0.5
+      pushOffsetRunSegments(runX, runZ, -edgeOff, false, etsCol.edgeWhite)
+      pushOffsetRunSegments(runX, runZ, edgeOff, false, etsCol.edgeWhite)
+      pushOffsetRunSegments(runX, runZ, -edgeOff, false, atsCol.edgeWhite)
+      pushOffsetRunSegments(runX, runZ, edgeOff, false, atsCol.edgeWhite)
+    }
     if (lanes >= 2) {
-      const effectiveW = Math.max(lanes * 3.4, width - 0.8)
-      const laneStep = effectiveW / lanes
+      const laneStep = Math.min(SCS_GAME_LANE_M, Math.max(3.2, driveW / lanes))
       const isOneWay = roadClass === 'motorway' || oneWayLike
 
       if (lanes === 2) {
@@ -778,7 +1124,7 @@ export function extractRoadMarkings(lines: readonly RawRoadLine[]): {
         pushOffsetRunSegments(runX, runZ, -laneStep, true, atsCol.dashWhite)
         pushOffsetRunSegments(runX, runZ, laneStep, true, atsCol.dashWhite)
       } else {
-        // 5-6 lane wide carriageways
+        // 5-8 lane wide carriageways
         const halfSpan = (lanes - 1) * laneStep * 0.5
         for (let k = 0; k < lanes - 1; k++) {
           const off = -halfSpan + k * laneStep
@@ -795,10 +1141,33 @@ export function extractRoadMarkings(lines: readonly RawRoadLine[]): {
     const li = order[oi]
     const line = lines[li]
     const lanes = laneCounts[li]
-    if (lanes < 2) continue
+    const driveW = driveWidths[li]
+    const effWidth = effectiveWidths ? effectiveWidths[li] : line.width
+    const hasExplicit = typeof line.lanes === 'number' && typeof line.driveWidth === 'number'
+    const isOneWay =
+      typeof line.oneway === 'boolean'
+        ? line.oneway
+        : line.roadClass === 'motorway' ||
+          dividedInfo.isTwin[li] === 1 ||
+          totalTurns[li] > 1.05 ||
+          (totalLens[li] > 12 && totalTurns[li] / totalLens[li] > 0.014)
+    const excessShoulder = effWidth - driveW
+    const hasShoulder = excessShoulder >= 1.0
+    const legacyDividedShoulder =
+      !hasExplicit &&
+      line.roadClass === 'motorway' &&
+      dividedInfo.isTwin[li] === 1 &&
+      dividedInfo.medianSide[li] !== 0 &&
+      excessShoulder >= 1.5
+    const emitCorridor = (hasExplicit && line.roadClass === 'motorway') || legacyDividedShoulder
+    const emitDriveEdges =
+      (hasExplicit && (line.roadClass === 'motorway' || (line.roadClass === 'trunk' && hasShoulder))) ||
+      legacyDividedShoulder
 
-    const coords = line.coords
-    const pts = coords.length >>> 1
+    if (lanes < 2 && !emitDriveEdges) continue
+
+    const rawCoords = line.coords
+    const pts = rawCoords.length >>> 1
     if (pts < 2) continue
 
     const totalLen = totalLens[li]
@@ -807,14 +1176,22 @@ export function extractRoadMarkings(lines: readonly RawRoadLine[]): {
     // Filter out short high-curvature junction-internal turning connectors (`RoadLine::junction`)
     if (totalLen < 42 && totalTurn > 0.72) {
       const midIdx = pts >>> 1
-      if (isInsideClearing(zoneGrid, coords[midIdx * 2], coords[midIdx * 2 + 1])) {
+      if (isInsideClearing(zoneGrid, rawCoords[midIdx * 2], rawCoords[midIdx * 2 + 1])) {
         continue
       }
     }
 
-    const isLoopOrSharpCurve = totalTurn > 1.05 || (totalLen > 12 && totalTurn / totalLen > 0.014)
-    const oneWayLike = isLoopOrSharpCurve || dividedTwins[li] === 1
-    const halfW = Math.max(2.5, line.width * 0.5)
+    // On legacy divided motorways (`builder <= 48`), shift the surface-centered polyline inward
+    // toward the central median so lane dividers and driving edges align with true driving lanes.
+    const coords = legacyDividedShoulder
+      ? shiftPolyline(rawCoords, Math.min(excessShoulder * 0.42, 1.75) * dividedInfo.medianSide[li])
+      : rawCoords
+
+    if (emitCorridor) {
+      appendDriveCorridors(coords, driveW, line.roadClass, line.tunnel, driveCorridors)
+    }
+
+    const halfW = Math.max(2.5, (hasExplicit ? driveW : line.width) * 0.5)
 
     runX.length = 0
     runZ.length = 0
@@ -844,7 +1221,7 @@ export function extractRoadMarkings(lines: readonly RawRoadLine[]): {
           isInsideClearing(zoneGrid, mx, mz) ||
           overlapsEmittedCarriageway(emittedGrid, li, p0x, p0z, p1x, p1z, udx, udz, halfW)
         ) {
-          flushRun(line.width, line.roadClass, oneWayLike)
+          flushRun(lanes, driveW, line.roadClass, isOneWay, emitDriveEdges)
         } else {
           if (runX.length === 0) {
             runX.push(p0x)
@@ -865,18 +1242,22 @@ export function extractRoadMarkings(lines: readonly RawRoadLine[]): {
         }
       }
     }
-    flushRun(line.width, line.roadClass, oneWayLike)
+    flushRun(lanes, driveW, line.roadClass, isOneWay, emitDriveEdges)
   }
 
   return {
+    hasDriveMeta,
     ets: [
       ...buildMarkingChunks('dashWhite', etsCol.dashWhite),
       ...buildMarkingChunks('centerSolid', etsCol.centerSolid),
+      ...buildMarkingChunks('edgeWhite', etsCol.edgeWhite),
     ],
     ats: [
       ...buildMarkingChunks('dashWhite', atsCol.dashWhite),
       ...buildMarkingChunks('centerYellow', atsCol.centerYellow),
+      ...buildMarkingChunks('edgeWhite', atsCol.edgeWhite),
     ],
+    driveCorridors,
   }
 }
 
@@ -969,6 +1350,131 @@ export function extrudeFallbackRoadPolygons(lines: readonly RawRoadLine[]): Assi
   return out
 }
 
+function pointInSurfaceRing(x: number, z: number, ring: WorldRing): boolean {
+  if (x < ring.minX || x > ring.maxX || z < ring.minZ || z > ring.maxZ) return false
+  const coords = ring.coords
+  const n = coords.length >>> 1
+  if (n < 3) return false
+  let inside = false
+  let j = n - 1
+  for (let i = 0; i < n; i++) {
+    const xi = coords[i * 2]
+    const zi = coords[i * 2 + 1]
+    const xj = coords[j * 2]
+    const zj = coords[j * 2 + 1]
+    if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) {
+      inside = !inside
+    }
+    j = i
+  }
+  return inside
+}
+
+function pointInSurfacePoly(x: number, z: number, poly: AssistSurfacePolygon): boolean {
+  if (x < poly.minX || x > poly.maxX || z < poly.minZ || z > poly.maxZ) return false
+  let inside = false
+  for (let ri = 0; ri < poly.rings.length; ri++) {
+    if (pointInSurfaceRing(x, z, poly.rings[ri])) inside = !inside
+  }
+  return inside
+}
+
+/**
+ * Suppresses internal transverse seam edges between touching `level === 0` drivable (`road`/`tunnel`)
+ * surface polygons within a tile (e.g. `raised=false <-> raised=true` bridge approaches, tunnel
+ * portals, road-class transitions, or `cut_up` splits) so no fake white bars are stroked across roads.
+ */
+export function suppressInternalSurfaceSeams(polygons: readonly AssistSurfacePolygon[]): void {
+  const drivable: AssistSurfacePolygon[] = []
+  for (let i = 0; i < polygons.length; i++) {
+    const p = polygons[i]
+    if (p.level === 0 && p.kind !== 'quiet') drivable.push(p)
+  }
+  if (drivable.length < 2) return
+
+  const PROBE_M = 0.45
+  const MARGIN_M = 0.8
+  for (let ai = 0; ai < drivable.length; ai++) {
+    const polyA = drivable[ai]
+    const neighbors: AssistSurfacePolygon[] = []
+    for (let bi = 0; bi < drivable.length; bi++) {
+      if (bi === ai) continue
+      const polyB = drivable[bi]
+      if (
+        polyB.maxX < polyA.minX - MARGIN_M ||
+        polyB.minX > polyA.maxX + MARGIN_M ||
+        polyB.maxZ < polyA.minZ - MARGIN_M ||
+        polyB.minZ > polyA.maxZ + MARGIN_M
+      ) {
+        continue
+      }
+      neighbors.push(polyB)
+    }
+    if (neighbors.length === 0) continue
+
+    for (let ri = 0; ri < polyA.rings.length; ri++) {
+      const ring = polyA.rings[ri]
+      const coords = ring.coords
+      const flags = ring.borderFlags
+      const n = coords.length >>> 1
+      for (let i = 0; i < n; i++) {
+        if (flags[i] !== 0) continue
+        const j = i + 1 < n ? i + 1 : 0
+        const ax = coords[i * 2]
+        const az = coords[i * 2 + 1]
+        const bx = coords[j * 2]
+        const bz = coords[j * 2 + 1]
+        const len = Math.hypot(bx - ax, bz - az)
+        if (len < 0.05) continue
+        const nx = -(bz - az) / len
+        const nz = (bx - ax) / len
+
+        let bothStationsInternal = true
+        for (const t of [0.25, 0.75] as const) {
+          const px = ax + (bx - ax) * t
+          const pz = az + (bz - az) * t
+          const p1x = px + nx * PROBE_M
+          const p1z = pz + nz * PROBE_M
+          const p2x = px - nx * PROBE_M
+          const p2z = pz - nz * PROBE_M
+
+          let in1 = pointInSurfacePoly(p1x, p1z, polyA)
+          let in2 = pointInSurfacePoly(p2x, p2z, polyA)
+          let hitNeighbor = false
+          for (let ni = 0; ni < neighbors.length; ni++) {
+            const nb = neighbors[ni]
+            if (!in1 && pointInSurfacePoly(p1x, p1z, nb)) {
+              in1 = true
+              hitNeighbor = true
+            }
+            if (!in2 && pointInSurfacePoly(p2x, p2z, nb)) {
+              in2 = true
+              hitNeighbor = true
+            }
+            if (in1 && in2 && hitNeighbor) break
+          }
+          if (!hitNeighbor) {
+            for (let ni = 0; ni < neighbors.length; ni++) {
+              const nb = neighbors[ni]
+              if (pointInSurfacePoly(p1x, p1z, nb) || pointInSurfacePoly(p2x, p2z, nb)) {
+                hitNeighbor = true
+                break
+              }
+            }
+          }
+          if (!(in1 && in2 && hitNeighbor)) {
+            bothStationsInternal = false
+            break
+          }
+        }
+        if (bothStationsInternal) {
+          flags[i] = 1
+        }
+      }
+    }
+  }
+}
+
 /** Decodes a `surfaces` z15 MVT buffer into world-space polygons + raised edges. */
 export async function decodeSurfaceTileBuffer(
   buffer: ArrayBuffer,
@@ -1021,6 +1527,8 @@ export async function decodeSurfaceTileBuffer(
     return ak - bk
   })
 
+  suppressInternalSurfaceSeams(polygons)
+
   const edgeLayer = layers.get('surface_edge')
   if (edgeLayer) {
     const ext = edgeLayer.extent
@@ -1061,6 +1569,15 @@ export async function decodeRoadTileBuffer(
       const widthRaw = feat.properties.width
       const fallbackWidth = roadClass === 'motorway' ? 16 : roadClass === 'trunk' ? 12 : roadClass === 'minor' ? 6 : 8.5
       const width = typeof widthRaw === 'number' && Number.isFinite(widthRaw) && widthRaw > 2 ? widthRaw : fallbackWidth
+      const lanesRaw = feat.properties.lanes
+      const lanes =
+        typeof lanesRaw === 'number' && Number.isFinite(lanesRaw) && lanesRaw >= 1 ? Math.round(lanesRaw) : undefined
+      const driveWidthRaw = feat.properties.drive_width
+      const driveWidth =
+        typeof driveWidthRaw === 'number' && Number.isFinite(driveWidthRaw) && driveWidthRaw > 1.5
+          ? driveWidthRaw
+          : undefined
+      const oneway = typeof feat.properties.oneway === 'boolean' ? feat.properties.oneway : undefined
       const tunnel = feat.properties.tunnel === true
 
       for (let ri = 0; ri < feat.rings.length; ri++) {
@@ -1071,6 +1588,9 @@ export async function decodeRoadTileBuffer(
             width,
             roadClass,
             tunnel,
+            lanes,
+            driveWidth,
+            oneway,
             minX: wl.minX,
             minZ: wl.minZ,
             maxX: wl.maxX,
@@ -1087,8 +1607,10 @@ export async function decodeRoadTileBuffer(
     tx,
     ty,
     zoom,
+    hasDriveMeta: markings.hasDriveMeta,
     markingsEts: markings.ets,
     markingsAts: markings.ats,
+    driveCorridors: markings.driveCorridors,
     fallbackPolygons: includeFallbackPolygons ? extrudeFallbackRoadPolygons(rawLines) : [],
   }
 }
@@ -1446,8 +1968,10 @@ export function buildSyntheticJunctionSnapshot(kind: AssistDemoKind, cx: number,
           tx: 0,
           ty: 0,
           zoom: 14,
+          hasDriveMeta: markings.hasDriveMeta,
           markingsEts: markings.ets,
           markingsAts: markings.ats,
+          driveCorridors: markings.driveCorridors,
           fallbackPolygons: [],
         },
       ],
@@ -1457,39 +1981,42 @@ export function buildSyntheticJunctionSnapshot(kind: AssistDemoKind, cx: number,
   if (kind === 'ramp') {
     const mainLeft = cx - 11.25
     const mainRight = cx + 2.25
-    const oppLeft = cx - 29.25
-    const oppRight = cx - 15.75
+    const mainSurfLeft = mainLeft - 2.0
+    const mainSurfRight = mainRight + 2.5
+    const oppLeft = cx - 31.25
+    const oppRight = cx - 13.75
     const zBack = cz + 40
     const zFar = cz - 190
 
-    // Mainline northbound 3-lane carriageway unioned with diverging right off-ramp + triangular gore split
+    // Mainline northbound 3-lane carriageway (with left + right shoulders) unioned with 1-lane right off-ramp
     const rampOuterStartZ = cz - 12
     const goreNoseZ = cz - 50
     const rampEndZ = cz - 165
     const rampSlope = 0.36 // ~20 deg exit angle
-    const rampWidth = 8.4 // 2-lane exit ramp
+    const rampSurfWidth = 8.5 // 1 driving lane (4.5 m) + shoulders
+    const rampDriveWidth = 4.5
     const rampOuterAt = (z: number): number => {
-      if (z >= rampOuterStartZ) return mainRight
+      if (z >= rampOuterStartZ) return mainSurfRight
       const dz = rampOuterStartZ - z
       if (dz <= 38) {
         // Smooth S-taper widening before divergence
         const u = dz / 38
-        return mainRight + rampWidth * (u * u * (3 - 2 * u))
+        return mainSurfRight + rampSurfWidth * (u * u * (3 - 2 * u))
       }
-      return mainRight + rampWidth + (dz - 38) * rampSlope
+      return mainSurfRight + rampSurfWidth + (dz - 38) * rampSlope
     }
     const rampInnerAt = (z: number): number => {
       const dz = Math.max(0, goreNoseZ - z)
-      return mainRight + 0.6 + dz * rampSlope
+      return mainSurfRight + 0.6 + dz * rampSlope
     }
 
     const nbPts: [number, number][] = []
     const nbBorder = new Set<number>()
-    nbPts.push([mainLeft, zBack])
-    nbPts.push([mainLeft, zFar])
+    nbPts.push([mainSurfLeft, zBack])
+    nbPts.push([mainSurfLeft, zFar])
     nbBorder.add(nbPts.length - 1)
-    nbPts.push([mainRight, zFar])
-    nbPts.push([mainRight, goreNoseZ])
+    nbPts.push([mainSurfRight, zFar])
+    nbPts.push([mainSurfRight, goreNoseZ])
     // Ramp inner edge diverging northeast from gore nose
     for (let i = 1; i <= 10; i++) {
       const z = goreNoseZ + (rampEndZ - goreNoseZ) * (i / 10)
@@ -1501,7 +2028,7 @@ export function buildSyntheticJunctionSnapshot(kind: AssistDemoKind, cx: number,
       const z = rampOuterStartZ + (rampEndZ - rampOuterStartZ) * (i / 10)
       nbPts.push([rampOuterAt(z), z])
     }
-    nbPts.push([mainRight, zBack])
+    nbPts.push([mainSurfRight, zBack])
     nbBorder.add(nbPts.length - 1)
 
     const nbRing = makeWorldRing(nbPts, nbBorder)
@@ -1556,7 +2083,10 @@ export function buildSyntheticJunctionSnapshot(kind: AssistDemoKind, cx: number,
           [cx - 4.5, zBack],
           [cx - 4.5, zFar],
         ]),
-        width: 13.5,
+        width: 18.0,
+        lanes: 3,
+        driveWidth: 13.5,
+        oneway: true,
         roadClass: 'motorway',
       },
       {
@@ -1564,13 +2094,19 @@ export function buildSyntheticJunctionSnapshot(kind: AssistDemoKind, cx: number,
           [cx - 22.5, zBack],
           [cx - 22.5, zFar],
         ]),
-        width: 13.5,
+        width: 18.0,
+        lanes: 3,
+        driveWidth: 13.5,
+        oneway: true,
         roadClass: 'motorway',
       },
       {
         ...makeLineCoords(rampLinePts),
-        width: rampWidth,
-        roadClass: 'trunk',
+        width: rampSurfWidth,
+        lanes: 1,
+        driveWidth: rampDriveWidth,
+        oneway: true,
+        roadClass: 'motorway',
       },
       {
         ...makeLineCoords([
@@ -1578,6 +2114,9 @@ export function buildSyntheticJunctionSnapshot(kind: AssistDemoKind, cx: number,
           [cx + brHalfX, (brZ0 + brZ1) * 0.5],
         ]),
         width: 12.0,
+        lanes: 2,
+        driveWidth: 9.0,
+        oneway: false,
         roadClass: 'trunk',
       },
     ]
@@ -1632,8 +2171,10 @@ export function buildSyntheticJunctionSnapshot(kind: AssistDemoKind, cx: number,
           tx: 0,
           ty: 0,
           zoom: 14,
+          hasDriveMeta: markings.hasDriveMeta,
           markingsEts: markings.ets,
           markingsAts: markings.ats,
+          driveCorridors: markings.driveCorridors,
           fallbackPolygons: [],
         },
       ],
@@ -1719,8 +2260,10 @@ export function buildSyntheticJunctionSnapshot(kind: AssistDemoKind, cx: number,
         tx: 0,
         ty: 0,
         zoom: 14,
+        hasDriveMeta: markings.hasDriveMeta,
         markingsEts: markings.ets,
         markingsAts: markings.ats,
+        driveCorridors: markings.driveCorridors,
         fallbackPolygons: [],
       },
     ],

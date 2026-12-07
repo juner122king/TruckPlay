@@ -12,6 +12,7 @@ import {
   reverseTrajectory,
 } from './assistLogic'
 import {
+  type AssistDriveCorridor,
   AssistMapTileCache,
   type AssistDemoKind,
   type AssistMarkingSegments,
@@ -377,6 +378,7 @@ function flushTierStrokes(
   nearW: number,
   midW: number,
   farW: number,
+  clear = true,
 ) {
   const widths = [nearW, midW, farW]
   const alphas = [1.0, 0.88, 0.62]
@@ -396,7 +398,7 @@ function flushTierStrokes(
       ctx.lineTo(b[off + 2], b[off + 3])
     }
     ctx.stroke()
-    lens[tier] = 0
+    if (clear) lens[tier] = 0
   }
   ctx.globalAlpha = 1
 }
@@ -1106,8 +1108,10 @@ function drawRealRoadNetwork(
   scene: AssistAnalysis,
   surfaceTiles: readonly SurfaceTileView[],
   roadTiles: readonly {
+    hasDriveMeta?: boolean
     markingsEts: readonly AssistMarkingSegments[]
     markingsAts: readonly AssistMarkingSegments[]
+    driveCorridors?: readonly AssistDriveCorridor[]
     fallbackPolygons: readonly AssistSurfacePolygon[]
   }[],
   fillSpineRibbon: (leftOff: number, rightOff: number, upOff: number, fill: CanvasGradient) => void,
@@ -1128,6 +1132,15 @@ function drawRealRoadNetwork(
   const maxWZ = pz + WORLD_CULL_RADIUS_M
 
   const useFallbackPolys = surfaceTiles.length === 0
+  let hasAuthoritativeDrive = false
+  let hasDriveCorridors = false
+  if (!useFallbackPolys) {
+    for (let ti = 0; ti < roadTiles.length; ti++) {
+      if (roadTiles[ti].hasDriveMeta) hasAuthoritativeDrive = true
+      const cor = roadTiles[ti].driveCorridors
+      if (cor && cor.length > 0) hasDriveCorridors = true
+    }
+  }
   let maxLevel = 0
   if (!useFallbackPolys) {
     for (let ti = 0; ti < surfaceTiles.length; ti++) {
@@ -1164,6 +1177,8 @@ function drawRealRoadNetwork(
       if (kindFilter === 'drivable' && poly.kind === 'quiet') continue
       if (poly.maxX < minWX || poly.minX > maxWX || poly.maxZ < minWZ || poly.minZ > maxWZ) continue
 
+      const isMutedShoulder =
+        hasAuthoritativeDrive && !useFallbackPolys && poly.roadClass === 'motorway' && kindFilter !== 'quiet'
       let hasAnyRing = false
       ctx.beginPath()
 
@@ -1229,7 +1244,7 @@ function drawRealRoadNetwork(
         }
         ctx.closePath()
 
-        if (collectEdges && pCount === nClip) {
+        if (collectEdges && !isMutedShoulder && pCount === nClip) {
           for (let vi = 0; vi < pCount; vi++) {
             if (projSF[vi] !== 0) continue
             const vj = vi + 1 < pCount ? vi + 1 : 0
@@ -1245,14 +1260,10 @@ function drawRealRoadNetwork(
           ctx.fillStyle = 'rgba(13, 17, 24, 0.52)'
           ctx.fill('evenodd')
         } else {
-          if (targetLevel > 0) {
-            // Dark underside shadow casing separates overpass decks crisply from lower roads
-            ctx.strokeStyle = translucentOverhead ? 'rgba(3, 5, 9, 0.78)' : 'rgba(4, 6, 10, 0.92)'
-            ctx.lineWidth = translucentOverhead ? 5.0 : 4.2
-            ctx.lineJoin = 'round'
-            ctx.stroke()
-          }
-          if (translucentOverhead) {
+          if (isMutedShoulder) {
+            // Render motorway shoulders/gores as subdued dark pavement beneath the bright driving-lane corridor
+            ctx.fillStyle = translucentOverhead ? 'rgba(18, 23, 31, 0.58)' : 'rgba(14, 18, 26, 0.76)'
+          } else if (translucentOverhead) {
             ctx.fillStyle = 'rgba(24, 30, 40, 0.76)'
           } else {
             ctx.fillStyle = poly.kind === 'tunnel' ? 'rgba(13, 18, 28, 0.94)' : gradCache.asphalt
@@ -1329,7 +1340,112 @@ function drawRealRoadNetwork(
     flushTierStrokes(ctx, markTierBuf, markTierLen, strokeGrad, nearW, midW, farW)
   }
 
+  const drawDriveCorridors = (overpassLevelFilter: number, translucentOverhead: boolean) => {
+    if (!hasDriveCorridors || useFallbackPolys) return
+    const upOffset = overpassLevelFilter > 0 ? overpassLevelFilter * 0.04 + 0.008 : 0.008
+    for (const tunnelPass of [false, true] as const) {
+      let hasAny = false
+      ctx.beginPath()
+      for (let ti = 0; ti < roadTiles.length; ti++) {
+        const corridors = roadTiles[ti].driveCorridors
+        if (!corridors) continue
+        for (let ci = 0; ci < corridors.length; ci++) {
+          const cor = corridors[ci]
+          if (cor.tunnel !== tunnelPass) continue
+          if (cor.maxX < minWX || cor.minX > maxWX || cor.maxZ < minWZ || cor.minZ > maxWZ) continue
+
+          if (overpassLevelFilter > 0) {
+            let probeX = cor.midX
+            let probeZ = cor.midZ
+            let onDeck = isPointOnSurfaceLevel(cor.midX, cor.midZ, surfaceTiles, overpassLevelFilter)
+            if (!onDeck && isPointOnSurfaceLevel(cor.startX, cor.startZ, surfaceTiles, overpassLevelFilter)) {
+              probeX = cor.startX
+              probeZ = cor.startZ
+              onDeck = true
+            } else if (!onDeck && isPointOnSurfaceLevel(cor.endX, cor.endZ, surfaceTiles, overpassLevelFilter)) {
+              probeX = cor.endX
+              probeZ = cor.endZ
+              onDeck = true
+            }
+            if (!onDeck) continue
+            if (findNearestBridgeEdgeDir(probeX, probeZ, surfaceTiles, overpassLevelFilter, 26)) {
+              const spanHalf = (cor.coords.length >>> 2) - 1
+              if (spanHalf >= 1) {
+                const sdx = cor.coords[spanHalf * 2] - cor.coords[0]
+                const sdz = cor.coords[spanHalf * 2 + 1] - cor.coords[1]
+                const slen = Math.hypot(sdx, sdz)
+                if (slen > 0.1) {
+                  const dot = Math.abs((sdx / slen) * edgeDirTmp.dx + (sdz / slen) * edgeDirTmp.dz)
+                  if (dot < 0.65) continue
+                }
+              }
+            }
+          }
+
+          const rawVerts = cor.coords.length >>> 1
+          if (rawVerts < 3 || !ensureClipCapacity(Math.min(MAX_CLIP_CAP, rawVerts * 2 + 64))) continue
+          for (let vi = 0; vi < rawVerts; vi++) {
+            const dx = cor.coords[vi * 2] - px
+            const dz = cor.coords[vi * 2 + 1] - pz
+            clipAX[vi] = dx * rx + dz * rz
+            clipAZ[vi] = dx * fx + dz * fz
+            clipAF[vi] = 1
+          }
+          const nNear = clipEgoPolygonPlane(
+            clipAX,
+            clipAZ,
+            clipAF,
+            rawVerts,
+            NEAR_FORWARD_CLIP,
+            true,
+            clipBX,
+            clipBZ,
+            clipBF,
+          )
+          if (nNear < 3) continue
+          const nClip = clipEgoPolygonPlane(
+            clipBX,
+            clipBZ,
+            clipBF,
+            nNear,
+            FAR_FORWARD_CLIP,
+            false,
+            clipAX,
+            clipAZ,
+            clipAF,
+          )
+          if (nClip < 3) continue
+
+          let pCount = 0
+          for (let vi = 0; vi < nClip; vi++) {
+            const up = sampleGroundUp(spine, clipAZ[vi]) + upOffset
+            if (!projectEgoInto(clipAX[vi], up, clipAZ[vi], w, h, pTmp0)) continue
+            projSX[pCount] = pTmp0.x
+            projSY[pCount] = pTmp0.y
+            pCount++
+          }
+          if (pCount < 3) continue
+          hasAny = true
+          ctx.moveTo(projSX[0], projSY[0])
+          for (let vi = 1; vi < pCount; vi++) ctx.lineTo(projSX[vi], projSY[vi])
+          ctx.closePath()
+        }
+      }
+      if (hasAny) {
+        ctx.fillStyle = translucentOverhead
+          ? 'rgba(24, 30, 40, 0.82)'
+          : tunnelPass
+            ? 'rgba(13, 18, 28, 0.94)'
+            : gradCache.asphalt
+        ctx.fill('nonzero')
+      }
+    }
+  }
+
   const drawAllMarkings = (overpassLevelFilter: number) => {
+    if (hasDriveCorridors) {
+      drawMarkingsOfStyle('edgeWhite', gradCache.laneEdge, 2.7, 1.8, 1.05, overpassLevelFilter)
+    }
     drawMarkingsOfStyle('dashWhite', gradCache.laneDashWhite, 2.35, 1.55, 0.9, overpassLevelFilter)
     if (isAts) {
       drawMarkingsOfStyle('centerYellow', gradCache.laneYellowPrimary, 2.2, 1.45, 0.85, overpassLevelFilter)
@@ -1343,7 +1459,9 @@ function drawRealRoadNetwork(
     edgeTierLen[1] = 0
     edgeTierLen[2] = 0
     for (let ti = 0; ti < surfaceTiles.length; ti++) {
-      drawPolygonListAtLevel(surfaceTiles[ti].polygons, lvl, 'drivable', true, translucentOverhead)
+      // Elevated deck polygons only cover the slice directly over a crossing lower road, so their
+      // front/back cut edges must NOT be stroked as white curbs; true bridge parapets come from `surface_edge`.
+      drawPolygonListAtLevel(surfaceTiles[ti].polygons, lvl, 'drivable', false, translucentOverhead)
       const edges = surfaceTiles[ti].edges
       for (let ei = 0; ei < edges.length; ei++) {
         const edge = edges[ei]
@@ -1374,7 +1492,21 @@ function drawRealRoadNetwork(
         }
       }
     }
-    flushTierStrokes(ctx, edgeTierBuf, edgeTierLen, gradCache.laneEdge, 2.9, 1.9, 1.15)
+    drawDriveCorridors(lvl, translucentOverhead)
+    // Dark underside shadow casing strictly along true `surface_edge` parapets (never across deck seams)
+    flushTierStrokes(
+      ctx,
+      edgeTierBuf,
+      edgeTierLen,
+      translucentOverhead ? 'rgba(3, 5, 9, 0.78)' : 'rgba(4, 6, 10, 0.9)',
+      5.4,
+      3.8,
+      2.4,
+      false,
+    )
+    const parapetStroke =
+      hasAuthoritativeDrive && !translucentOverhead ? 'rgba(160, 178, 206, 0.36)' : gradCache.laneEdge
+    flushTierStrokes(ctx, edgeTierBuf, edgeTierLen, parapetStroke, 2.9, 1.9, 1.15)
     // Redraw bridge-aligned lane markings cleanly on top of the overpass deck
     drawAllMarkings(lvl)
   }
@@ -1423,6 +1555,9 @@ function drawRealRoadNetwork(
     }
   }
   flushTierStrokes(ctx, edgeTierBuf, edgeTierLen, 'rgba(154, 188, 238, 0.56)', 2.5, 1.65, 0.95)
+
+  // 2.5 Authoritative drivable-lane corridors layered over muted motorway shoulders
+  drawDriveCorridors(0, false)
 
   // 3. Blind-spot red warning aura on ground road
   if (scene.leftBlindSpot) drawBlindSpotGlow(-laneW)
