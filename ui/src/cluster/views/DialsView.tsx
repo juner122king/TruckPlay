@@ -1,10 +1,14 @@
-import { ClusterManeuverGlyph, MusicNoteGlyph, SpeedCameraGlyph } from '../components/ClusterGlyphs'
+import { ClusterManeuverGlyph, MusicNoteGlyph } from '../components/ClusterGlyphs'
 import { DialGauge, SpeedLimitSign } from '../components/DialGauge'
+import { GearBadge } from '../components/GearBadge'
+import { NavGuidance } from '../components/NavGuidance'
 import {
   type ClusterState,
   computeShiftHint,
+  formatArrivalClock,
   formatDistance,
   formatDuration,
+  formatFuelConsumption,
   formatGearLabel,
   isZhLang,
   speedUnit,
@@ -15,12 +19,13 @@ import { ClusterMiniMap } from './ClusterMiniMap'
 interface Props {
   state: ClusterState
   preview?: boolean
+  sweepProgress?: number | null
 }
 
 const RPM_ECO_BAND: [number, number] = [0.4, 0.62]
-const formatRpmTick = (v: number): string => (v / 1000).toFixed(1).replace(/\.0$/, '')
+const formatRpmHundred = (v: number): string => String(Math.round(v / 100))
 
-export function DialsView({ state, preview = false }: Props) {
+export function DialsView({ state, preview = false, sweepProgress = null }: Props) {
   const { telemetry: t, settings, profile, nav, media, job, trip, mph, isAts, language } = state
   const zh = isZhLang(language)
   const spd = speedValue(t.speed, mph)
@@ -28,62 +33,36 @@ export function DialsView({ state, preview = false }: Props) {
   const rpmLimit = t.rpmLimit && t.rpmLimit > 800 ? t.rpmLimit : 2500
   const maxRpm = Math.ceil(rpmLimit / 500) * 500
   const gear = formatGearLabel(t)
+  const gearText = `${gear.mode}${gear.number}`
   const shiftHint = computeShiftHint(t)
   const cruiseSpd = t.cruiseControlSpeed > 0.5 ? speedValue(t.cruiseControlSpeed, mph) : null
+  const arrivalClock = formatArrivalClock(t.gameTime, t.multiplayerTimeOffset, t.navigationTime)
 
-  const reverseActive = t.gear < 0
-  const speedCamActive = Boolean(nav?.speedCameraDistance && nav.speedCameraDistance < 450)
+  const speedLimitSlot = settings.showSpeedLimit ? (
+    <SpeedLimitSign
+      limitMs={t.navigationSpeedLimit}
+      nextLimitMs={nav?.nextSpeedLimit}
+      mph={mph}
+      isAts={isAts}
+      currentSpeedMs={t.speed}
+    />
+  ) : null
 
   const renderCenter = () => {
-    if (reverseActive) {
-      return (
-        <div className="cl-center-focus cl-center-alert-warn">
-          <div className="cl-center-kicker">{zh ? '倒车档' : 'REVERSE'}</div>
-          <div className="cl-center-hero">R</div>
-          <div className="cl-center-sub">{zh ? '注意车尾与盲区' : 'Check mirrors & rear'}</div>
-        </div>
-      )
-    }
-
-    if (speedCamActive && nav) {
-      return (
-        <div className="cl-center-focus cl-center-alert-danger">
-          <div className="cl-center-kicker cl-kicker-icon">
-            <SpeedCameraGlyph className="cl-kicker-svg" />
-            <span>{zh ? '测速拍照' : 'SPEED CAMERA'}</span>
-          </div>
-          <div className="cl-center-hero">{formatDistance(nav.speedCameraDistance ?? 0, mph)}</div>
-          {nav.speedCameraLimit ? (
-            <div className="cl-center-sub">
-              {zh ? '限速' : 'Limit'} {speedValue(nav.speedCameraLimit, mph)} {speedUnit(mph)}
-            </div>
-          ) : null}
-        </div>
-      )
-    }
-
     switch (settings.centerContent) {
       case 'speed':
         return (
           <div className="cl-center-focus">
             <div className="cl-center-hero">{spd}</div>
             <div className="cl-center-unit">{speedUnit(mph)}</div>
-            {settings.showGear && (
-              <div className="cl-center-chip">
-                {gear.mode}
-                {gear.number}
-              </div>
-            )}
+            <GearBadge label={gearText} visible={settings.showGear} />
           </div>
         )
       case 'gear':
         return (
           <div className="cl-center-focus">
             <div className="cl-center-kicker">{zh ? '当前档位' : 'GEAR'}</div>
-            <div className="cl-center-hero">
-              {gear.mode}
-              {gear.number}
-            </div>
+            <div className="cl-center-hero">{gearText}</div>
             <div className="cl-center-sub">{Math.round(t.engineRpm)} RPM</div>
           </div>
         )
@@ -115,8 +94,9 @@ export function DialsView({ state, preview = false }: Props) {
           </div>
         )
       case 'trip': {
-        const avgCons =
+        const avgConsL100 =
           trip.distanceKm > 0.5 ? (trip.fuelUsedL / trip.distanceKm) * 100 : (t.fuelAvgConsumption ?? 0) * 100
+        const fuelFmt = formatFuelConsumption(avgConsL100, mph)
         return (
           <div className="cl-center-focus cl-center-ledger">
             <div className="cl-center-kicker">{zh ? '本次行程' : 'TRIP'}</div>
@@ -126,10 +106,14 @@ export function DialsView({ state, preview = false }: Props) {
                 {mph ? `${(trip.distanceKm * 0.621371).toFixed(1)} mi` : `${trip.distanceKm.toFixed(1)} km`}
               </strong>
             </div>
-            <div className="cl-center-kv">
-              <span>{zh ? '油耗' : 'Avg'}</span>
-              <strong>{avgCons.toFixed(1)} L/100</strong>
-            </div>
+            {!profile.electric && (
+              <div className="cl-center-kv">
+                <span>{zh ? '能耗' : 'Avg'}</span>
+                <strong>
+                  {fuelFmt.value} {fuelFmt.unit}
+                </strong>
+              </div>
+            )}
             <div className="cl-center-kv">
               <span>{zh ? '用时' : 'Time'}</span>
               <strong>{formatDuration(trip.elapsedSeconds)}</strong>
@@ -145,7 +129,19 @@ export function DialsView({ state, preview = false }: Props) {
               <>
                 <div className="cl-center-title">{job.cargo}</div>
                 <div className="cl-center-sub">{job.destinationCity}</div>
-                <div className="cl-center-chip">{formatDistance(t.navigationDistance, mph)}</div>
+                <div className="cl-nav-eta-line">
+                  {arrivalClock && (
+                    <>
+                      <strong className="cl-eta-arrival">
+                        {arrivalClock} {zh ? '到达' : 'ETA'}
+                      </strong>
+                      <span className="cl-eta-dot" aria-hidden="true">
+                        ·
+                      </span>
+                    </>
+                  )}
+                  <span>{formatDistance(t.navigationDistance, mph)}</span>
+                </div>
               </>
             ) : (
               <div className="cl-center-sub">{zh ? '自由驾驶模式' : 'Free Roam'}</div>
@@ -154,36 +150,7 @@ export function DialsView({ state, preview = false }: Props) {
         )
       case 'navigation':
       default:
-        return (
-          <div className="cl-center-focus">
-            {nav?.active || t.navigationDistance > 50 ? (
-              <>
-                <ClusterManeuverGlyph
-                  turn={nav?.turn}
-                  roundaboutExit={nav?.roundaboutExit}
-                  className="cl-center-maneuver"
-                />
-                <div className="cl-center-nav-dist">
-                  {nav?.distanceToTurn != null
-                    ? formatDistance(nav.distanceToTurn, mph)
-                    : formatDistance(t.navigationDistance, mph)}
-                </div>
-                <div className="cl-center-sub">{nav?.roadName ?? (zh ? '按导航行驶' : 'Follow Route')}</div>
-                {t.navigationTime > 0 && (
-                  <div className="cl-center-meta">
-                    {formatDistance(t.navigationDistance, mph)} · {formatDuration(t.navigationTime)}
-                  </div>
-                )}
-              </>
-            ) : (
-              <>
-                <div className="cl-center-kicker">{zh ? '巡航待命' : 'READY'}</div>
-                <div className="cl-center-hero">{spd}</div>
-                <div className="cl-center-unit">{speedUnit(mph)}</div>
-              </>
-            )}
-          </div>
-        )
+        return <NavGuidance state={state} variant="center" fallbackStandby />
     }
   }
 
@@ -198,36 +165,27 @@ export function DialsView({ state, preview = false }: Props) {
           label={speedUnit(mph)}
           accent={settings.accentColor}
           style={settings.gaugeStyle}
+          sweepProgress={sweepProgress}
           targetValue={cruiseSpd}
-          badge={cruiseSpd ? `CC ${cruiseSpd}` : null}
-          badgeColor="#30D158"
+          bottomSlot={speedLimitSlot}
           majorTicks={mph ? 9 : 7}
         />
       </div>
 
-      <div className="cl-center-col">
-        {settings.showSpeedLimit && (
-          <SpeedLimitSign
-            limitMs={t.navigationSpeedLimit}
-            nextLimitMs={nav?.nextSpeedLimit}
-            mph={mph}
-            isAts={isAts}
-            currentSpeedMs={t.speed}
-          />
-        )}
-        {renderCenter()}
-      </div>
+      <div className="cl-center-col">{renderCenter()}</div>
 
       <div className="cl-dial-col">
         {profile.electric ? (
           <DialGauge
-            value={Math.max(0, evPower)}
+            value={Math.abs(evPower)}
             max={450}
+            displayValue={String(evPower)}
             label="kW"
             sublabel={evPower < 0 ? (zh ? '能量回收' : 'REGEN') : zh ? '电驱输出' : 'POWER'}
             accent={settings.accentColor}
             style={settings.gaugeStyle}
-            badge={settings.showGear ? `${gear.mode}${gear.number}` : null}
+            sweepProgress={sweepProgress}
+            badge={settings.showGear ? gearText : null}
             majorTicks={6}
             evMode
           />
@@ -235,15 +193,16 @@ export function DialsView({ state, preview = false }: Props) {
           <DialGauge
             value={Math.round(t.engineRpm)}
             max={maxRpm}
-            label="RPM"
+            label="×100 RPM"
             accent={settings.accentColor}
             style={settings.gaugeStyle}
+            sweepProgress={sweepProgress}
             ecoBand={RPM_ECO_BAND}
             redlineStart={0.8}
-            badge={settings.showGear ? `${gear.mode}${gear.number}` : null}
+            badge={settings.showGear ? gearText : null}
             shiftHint={shiftHint}
             majorTicks={Math.max(5, Math.round(maxRpm / 500))}
-            tickFormatter={formatRpmTick}
+            tickFormatter={formatRpmHundred}
           />
         )}
       </div>

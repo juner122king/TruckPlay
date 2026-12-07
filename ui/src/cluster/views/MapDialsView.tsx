@@ -1,28 +1,32 @@
-import { ClusterManeuverGlyph } from '../components/ClusterGlyphs'
 import { DialGauge, SpeedLimitSign } from '../components/DialGauge'
-import {
-  type ClusterState,
-  formatDistance,
-  formatDuration,
-  formatGearLabel,
-  isZhLang,
-  speedUnit,
-  speedValue,
-} from '../state/clusterStore'
+import { NavGuidance } from '../components/NavGuidance'
+import { type ClusterState, computeShiftHint, formatGearLabel, speedUnit, speedValue } from '../state/clusterStore'
 import { ClusterMiniMap } from './ClusterMiniMap'
 
 interface Props {
   state: ClusterState
   preview?: boolean
+  sweepProgress?: number | null
 }
 
-export function MapDialsView({ state, preview = false }: Props) {
-  const { telemetry: t, settings, nav, mph, isAts, language } = state
-  const zh = isZhLang(language)
+export function MapDialsView({ state, preview = false, sweepProgress = null }: Props) {
+  const { telemetry: t, settings, nav, mph, isAts } = state
   const spd = speedValue(t.speed, mph)
   const maxSpd = mph ? 90 : 140
   const cruiseSpd = t.cruiseControlSpeed > 0.5 ? speedValue(t.cruiseControlSpeed, mph) : null
   const gear = formatGearLabel(t)
+  const gearText = `${gear.mode}${gear.number}`
+  const shiftHint = computeShiftHint(t)
+
+  const speedLimitSlot = settings.showSpeedLimit ? (
+    <SpeedLimitSign
+      limitMs={t.navigationSpeedLimit}
+      nextLimitMs={nav?.nextSpeedLimit}
+      mph={mph}
+      isAts={isAts}
+      currentSpeedMs={t.speed}
+    />
+  ) : null
 
   return (
     <div className="cl-mapdials-layout">
@@ -33,8 +37,11 @@ export function MapDialsView({ state, preview = false }: Props) {
           label={speedUnit(mph)}
           accent={settings.accentColor}
           style={settings.gaugeStyle}
+          sweepProgress={sweepProgress}
           targetValue={cruiseSpd}
-          badge={settings.showGear ? `${gear.mode}${gear.number}` : null}
+          badge={settings.showGear ? gearText : null}
+          shiftHint={shiftHint}
+          bottomSlot={speedLimitSlot}
           majorTicks={mph ? 9 : 7}
         />
       </div>
@@ -42,36 +49,7 @@ export function MapDialsView({ state, preview = false }: Props) {
       <div className="cl-mapdials-right">
         <ClusterMiniMap state={state} preview={preview} />
         <div className="cl-mapdials-fade" aria-hidden="true" />
-
-        <div className="cl-mapdials-overlay">
-          {nav?.active && (
-            <ClusterManeuverGlyph
-              turn={nav.turn}
-              roundaboutExit={nav.roundaboutExit}
-              className="cl-mapdials-maneuver"
-            />
-          )}
-          <div className="cl-mapdials-info">
-            <div className="cl-mapdials-road">
-              {nav?.roadName ??
-                (t.navigationDistance > 50 ? (zh ? '导航进行中' : 'Navigating') : zh ? '自由巡航' : 'Free Roam')}
-            </div>
-            <div className="cl-mapdials-eta">
-              {t.navigationDistance > 50
-                ? `${formatDistance(t.navigationDistance, mph)} · ${formatDuration(t.navigationTime)}`
-                : `${Math.round(t.engineRpm)} RPM`}
-            </div>
-          </div>
-          {settings.showSpeedLimit && (
-            <SpeedLimitSign
-              limitMs={t.navigationSpeedLimit}
-              nextLimitMs={nav?.nextSpeedLimit}
-              mph={mph}
-              isAts={isAts}
-              currentSpeedMs={t.speed}
-            />
-          )}
-        </div>
+        <NavGuidance state={state} variant="overlay" />
       </div>
     </div>
   )

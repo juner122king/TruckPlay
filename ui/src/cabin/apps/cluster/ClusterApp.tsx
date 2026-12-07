@@ -1,4 +1,4 @@
-import { type CSSProperties, useEffect, useMemo, useState } from 'react'
+import { type CSSProperties, useCallback, useEffect, useMemo, useState } from 'react'
 import {
   CLUSTER_BACKGROUNDS,
   CLUSTER_DESIGNS,
@@ -12,11 +12,21 @@ import {
   type ClusterSettings,
 } from '../../../shared/host'
 import { ClusterRenderer } from '../../../cluster/ClusterRenderer'
+import {
+  CLUSTER_DESIGN_META,
+  CLUSTER_THEME_PRESETS,
+  findMatchingThemePreset,
+  getDesignLabel,
+  normalizeEnabledDesigns,
+  reorderEnabledDesigns,
+  toggleEnabledDesign,
+} from '../../../cluster/clusterMeta'
 import { ClusterDesignGlyph } from '../../../cluster/components/ClusterGlyphs'
 import '../../../cluster/cluster.css'
 import { createDemoState, isZhLang } from '../../../cluster/state/clusterStore'
 import { useCabin, useLive } from '../../state/store'
 import { useLanguage } from '../../state/text'
+import { usePointerReorder } from '../settings/usePointerReorder'
 import { readClusterMediaSnapshot, subscribeClusterMedia } from './useClusterBridgeSync'
 import './cluster.css'
 
@@ -36,77 +46,76 @@ const ACCENT_PRESETS = [
 const CENTER_OPTIONS: readonly ClusterCenter[] = ['navigation', 'map', 'speed', 'gear', 'music', 'trip', 'job']
 const GAUGE_OPTIONS: readonly ClusterGaugeStyle[] = ['sport', 'classic', 'minimal', 'flat', 'arc', 'ring']
 
-const DESIGN_META: Record<ClusterDesign, { zh: string; en: string }> = {
-  dials: { zh: '经典双表', en: 'Dials' },
-  bars: { zh: '线性仪表', en: 'Bars' },
-  music: { zh: '媒体音乐', en: 'Media' },
-  map: { zh: '全屏地图', en: 'Map' },
-  mapDials: { zh: '地图表盘', en: 'Map+Dial' },
-  service: { zh: '车况诊断', en: 'Service' },
-  trip: { zh: '行车电脑', en: 'Trip' },
-  job: { zh: '货运任务', en: 'Job' },
-  assist: { zh: '驾驶辅助', en: 'Assist' },
-}
-
-const BG_META: Record<ClusterBackground, { zh: string; en: string; swatch: string }> = {
-  none: { zh: '纯黑', en: 'Black', swatch: '#000000' },
+const BG_META: Record<ClusterBackground, { zh: string; en: string; color: string; image?: string }> = {
+  none: { zh: '纯黑', en: 'Black', color: '#000000' },
   glow: {
     zh: '微光',
     en: 'Glow',
-    swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(56,189,248,0.42), #020305 74%)',
+    color: '#020305',
+    image: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(56,189,248,0.42), transparent 74%)',
   },
   aurora: {
     zh: '极光',
     en: 'Aurora',
-    swatch:
-      'radial-gradient(circle at 25% 95%, rgba(48,209,88,0.42), transparent 65%), radial-gradient(circle at 78% 95%, rgba(10,132,255,0.42), #020305 72%)',
+    color: '#020305',
+    image:
+      'radial-gradient(circle at 25% 95%, rgba(48,209,88,0.42), transparent 65%), radial-gradient(circle at 78% 95%, rgba(10,132,255,0.42), transparent 72%)',
   },
   sunset: {
     zh: '日落',
     en: 'Sunset',
-    swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(255,149,0,0.45), #020305 74%)',
+    color: '#020305',
+    image: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(255,149,0,0.45), transparent 74%)',
   },
   ocean: {
     zh: '深海',
     en: 'Ocean',
-    swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(10,132,255,0.48), #020305 74%)',
+    color: '#020305',
+    image: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(10,132,255,0.48), transparent 74%)',
   },
   forest: {
     zh: '森林',
     en: 'Forest',
-    swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(48,209,88,0.42), #020305 74%)',
+    color: '#020305',
+    image: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(48,209,88,0.42), transparent 74%)',
   },
   midnight: {
     zh: '午夜',
     en: 'Midnight',
-    swatch: 'radial-gradient(ellipse 85% 65% at 50% 0%, rgba(94,92,230,0.45), #020305 74%)',
+    color: '#020305',
+    image: 'radial-gradient(ellipse 85% 65% at 50% 0%, rgba(94,92,230,0.45), transparent 74%)',
   },
   ember: {
     zh: '余烬',
     en: 'Ember',
-    swatch: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(255,69,58,0.46), #020305 74%)',
+    color: '#020305',
+    image: 'radial-gradient(ellipse 80% 70% at 50% 105%, rgba(255,69,58,0.46), transparent 74%)',
   },
   carbon: {
     zh: '碳纤',
     en: 'Carbon',
-    swatch: 'repeating-linear-gradient(45deg, rgba(255,255,255,0.08) 0 2px, transparent 2px 5px), #07080b',
+    color: '#07080b',
+    image: 'repeating-linear-gradient(45deg, rgba(255,255,255,0.08) 0 2px, transparent 2px 5px)',
   },
   mesh: {
     zh: '流体',
     en: 'Mesh',
-    swatch:
-      'radial-gradient(circle at 22% 85%, rgba(56,189,248,0.42), transparent 62%), radial-gradient(circle at 78% 20%, rgba(94,92,230,0.36), #020305 72%)',
+    color: '#020305',
+    image:
+      'radial-gradient(circle at 22% 85%, rgba(56,189,248,0.42), transparent 62%), radial-gradient(circle at 78% 20%, rgba(94,92,230,0.36), transparent 72%)',
   },
   grid: {
     zh: '网格',
     en: 'Grid',
-    swatch:
-      'linear-gradient(rgba(255,255,255,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.12) 1px, transparent 1px), #030407',
+    color: '#030407',
+    image:
+      'linear-gradient(rgba(255,255,255,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.12) 1px, transparent 1px)',
   },
   horizon: {
     zh: '地平线',
     en: 'Horizon',
-    swatch: 'linear-gradient(180deg, #020305 46%, rgba(56,189,248,0.65) 50%, #020305 54%)',
+    color: '#020305',
+    image: 'linear-gradient(180deg, #020305 46%, rgba(56,189,248,0.65) 50%, #020305 54%)',
   },
 }
 
@@ -130,6 +139,28 @@ const GAUGE_META: Record<ClusterGaugeStyle, { zh: string; en: string }> = {
 }
 
 const PREVIEW_THROTTLE_MS = 200
+
+function StepChevron({ dir }: { dir: 'up' | 'down' }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className="clapp-step-svg" aria-hidden="true">
+      <path
+        d={dir === 'up' ? 'm3.5 9.75 4.5-4.5 4.5 4.5' : 'm3.5 6.25 4.5 4.5 4.5-4.5'}
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function DragLinesGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className="clapp-drag-svg" aria-hidden="true">
+      <path d="M3 5h10M3 8h10M3 11h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+  )
+}
 
 function ClusterLivePreview({ lang, settings }: { lang: string; settings: ClusterSettings }) {
   const [liveSnap, setLiveSnap] = useState(() => {
@@ -247,19 +278,51 @@ export function ClusterApp() {
 
   const [tab, setTab] = useState<'look' | 'settings'>('look')
 
-  const patch = (partial: Partial<ClusterSettings>) => {
-    setClusterSettings({ ...settings, ...partial })
+  const patch = useCallback(
+    (partial: Partial<ClusterSettings>) => {
+      setClusterSettings({ ...settings, ...partial })
+    },
+    [settings, setClusterSettings],
+  )
+
+  const orderedEnabled = useMemo(() => normalizeEnabledDesigns(settings.enabledDesigns), [settings.enabledDesigns])
+  const skippedDesigns = useMemo(() => CLUSTER_DESIGNS.filter((d) => !orderedEnabled.includes(d)), [orderedEnabled])
+
+  const handleCommitReorder = useCallback(
+    (design: ClusterDesign, targetIndex: number) => {
+      const next = reorderEnabledDesigns(orderedEnabled, design, targetIndex)
+      if (next !== orderedEnabled) {
+        patch({ enabledDesigns: next })
+      }
+    },
+    [orderedEnabled, patch],
+  )
+
+  const reorder = usePointerReorder(orderedEnabled, handleCommitReorder, '.clapp-settings')
+
+  const stepDesign = (design: ClusterDesign, delta: -1 | 1) => {
+    const idx = orderedEnabled.indexOf(design)
+    if (idx === -1) return
+    const nextIndex = idx + delta
+    if (nextIndex < 0 || nextIndex >= orderedEnabled.length) return
+    reorder.capturePositions(design)
+    const next = reorderEnabledDesigns(orderedEnabled, design, nextIndex)
+    patch({ enabledDesigns: next })
   }
 
   const toggleDesignInCycle = (design: ClusterDesign) => {
-    const exists = settings.enabledDesigns.includes(design)
-    if (exists && settings.enabledDesigns.length <= 1) return
-    const next = exists ? settings.enabledDesigns.filter((d) => d !== design) : [...settings.enabledDesigns, design]
+    const isEnabled = orderedEnabled.includes(design)
+    if (isEnabled && orderedEnabled.length <= 1) return
+    reorder.capturePositions()
+    const next = toggleEnabledDesign(orderedEnabled, design, 1)
     patch({
       enabledDesigns: next,
       activeDesign: next.includes(settings.activeDesign) ? settings.activeDesign : next[0],
     })
   }
+
+  const matchedPreset = findMatchingThemePreset(settings)
+  const activeDesignMeta = CLUSTER_DESIGN_META[settings.activeDesign]
 
   const statusText = (() => {
     if (!settings.enabled) return zh ? '已关闭' : 'Off'
@@ -334,7 +397,7 @@ export function ClusterApp() {
 
       {tab === 'look' ? (
         <div className="clapp-main">
-          {/* Left column: optical hardware bezel live preview + 9-view vector grid */}
+          {/* Left column: unobstructed live preview + caption bar + 9-view layout grid */}
           <div className="clapp-col-left">
             <button
               type="button"
@@ -343,16 +406,24 @@ export function ClusterApp() {
               title={zh ? '点击预览切换视图' : 'Tap preview to cycle views'}
             >
               <ClusterLivePreview lang={lang} settings={settings} />
-              <span className="clapp-preview-hint">
-                {zh ? '点击切换 · 游戏中按 I 键' : 'Tap to cycle · Press I in-game'}
-              </span>
             </button>
+
+            <div className="clapp-preview-caption">
+              <span className="clapp-preview-current">
+                {zh ? '当前视图：' : 'Active: '}
+                <strong>{getDesignLabel(settings.activeDesign, zh)}</strong>
+              </span>
+              <span className="clapp-preview-guide">
+                {zh ? '点击预览切换 · 游戏中按 I 键' : 'Tap preview to cycle · Press I in-game'}
+              </span>
+            </div>
 
             <div className="clapp-group-heading">{zh ? '仪表布局' : 'Layout'}</div>
             <div className="clapp-design-grid">
               {CLUSTER_DESIGNS.map((d) => {
                 const active = settings.activeDesign === d
-                const inCycle = settings.enabledDesigns.includes(d)
+                const cycleIdx = orderedEnabled.indexOf(d)
+                const inCycle = cycleIdx >= 0
                 return (
                   <button
                     key={d}
@@ -361,18 +432,74 @@ export function ClusterApp() {
                     className={`clapp-design-tile ${active ? 'clapp-design-active' : ''} ${!inCycle ? 'clapp-design-muted' : ''}`}
                     onClick={() => patch({ activeDesign: d })}
                   >
+                    <span className={`clapp-tile-badge ${inCycle ? '' : 'clapp-tile-badge-skip'}`}>
+                      {inCycle ? cycleIdx + 1 : zh ? '已跳过' : 'Skip'}
+                    </span>
                     <ClusterDesignGlyph design={d} className="clapp-design-svg" />
-                    <span className="clapp-design-name">{zh ? DESIGN_META[d].zh : DESIGN_META[d].en}</span>
+                    <span className="clapp-design-name">{getDesignLabel(d, zh)}</span>
                   </button>
                 )
               })}
             </div>
           </div>
 
-          {/* Right column: native iOS grouped cards */}
+          {/* Right column: preset themes + scoped customization cards */}
           <div className="clapp-col-right">
             <div className="clapp-card">
-              <div className="clapp-card-head">{zh ? '表盘风格' : 'Gauge Style'}</div>
+              <div className="clapp-card-head-row">
+                <span className="clapp-card-head">{zh ? '精选主题' : 'Theme Presets'}</span>
+                <span className="clapp-scope-badge">
+                  {matchedPreset ? (zh ? matchedPreset.nameZh : matchedPreset.nameEn) : zh ? '自定义' : 'Custom'}
+                </span>
+              </div>
+              <div className="clapp-presets-grid">
+                {CLUSTER_THEME_PRESETS.map((preset) => {
+                  const active = matchedPreset?.id === preset.id
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={active}
+                      className={`clapp-preset-tile ${active ? 'clapp-preset-active' : ''}`}
+                      onClick={() =>
+                        patch({
+                          gaugeStyle: preset.gaugeStyle,
+                          accentColor: preset.accentColor,
+                          background: preset.background,
+                        })
+                      }
+                    >
+                      <span
+                        className="clapp-preset-swatch"
+                        style={{
+                          backgroundColor: BG_META[preset.background].color,
+                          backgroundImage: BG_META[preset.background].image,
+                          backgroundSize: preset.background === 'grid' ? '8px 8px, 8px 8px' : undefined,
+                        }}
+                      >
+                        <span
+                          className="clapp-preset-ring"
+                          style={{ borderColor: preset.accentColor }}
+                          aria-hidden="true"
+                        />
+                      </span>
+                      <span className="clapp-preset-name">{zh ? preset.nameZh : preset.nameEn}</span>
+                      <span className="clapp-preset-sub">
+                        {zh ? GAUGE_META[preset.gaugeStyle].zh : GAUGE_META[preset.gaugeStyle].en}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className={`clapp-card ${activeDesignMeta.hasDial ? '' : 'clapp-card-dim'}`}>
+              <div className="clapp-card-head-row">
+                <span className="clapp-card-head">{zh ? '表盘风格' : 'Gauge Style'}</span>
+                <span className="clapp-scope-badge">
+                  {zh ? '适用于双表 · 地图表盘 · 驾驶辅助' : 'Dials · Map+Dial · Assist'}
+                </span>
+              </div>
               <div className="clapp-chip-row">
                 {GAUGE_OPTIONS.map((g) => (
                   <button
@@ -408,8 +535,19 @@ export function ClusterApp() {
               </div>
             </div>
 
-            <div className="clapp-card">
-              <div className="clapp-card-head">{zh ? '光学氛围背景' : 'Ambient Background'}</div>
+            <div className={`clapp-card ${activeDesignMeta.supportsBackground ? '' : 'clapp-card-dim'}`}>
+              <div className="clapp-card-head-row">
+                <span className="clapp-card-head">{zh ? '光学氛围背景' : 'Ambient Background'}</span>
+                <span className="clapp-scope-badge">
+                  {activeDesignMeta.supportsBackground
+                    ? zh
+                      ? '非全屏视图'
+                      : 'Non-fullscreen views'
+                    : zh
+                      ? '全屏画面已覆盖背景'
+                      : 'Covered by fullscreen canvas'}
+                </span>
+              </div>
               <div className="clapp-bg-grid">
                 {CLUSTER_BACKGROUNDS.map((bg) => (
                   <button
@@ -422,8 +560,9 @@ export function ClusterApp() {
                     <span
                       className="clapp-bg-swatch"
                       style={{
-                        background: BG_META[bg].swatch,
-                        backgroundSize: bg === 'grid' ? '8px 8px, 8px 8px, 100% 100%' : undefined,
+                        backgroundColor: BG_META[bg].color,
+                        backgroundImage: BG_META[bg].image,
+                        backgroundSize: bg === 'grid' ? '8px 8px, 8px 8px' : undefined,
                       }}
                     />
                     <span>{zh ? BG_META[bg].zh : BG_META[bg].en}</span>
@@ -432,8 +571,11 @@ export function ClusterApp() {
               </div>
             </div>
 
-            <div className="clapp-card">
-              <div className="clapp-card-head">{zh ? '双表盘中央信息' : 'Center Widget'}</div>
+            <div className={`clapp-card ${activeDesignMeta.hasCenterWidget ? '' : 'clapp-card-dim'}`}>
+              <div className="clapp-card-head-row">
+                <span className="clapp-card-head">{zh ? '双表盘中央信息' : 'Center Widget'}</span>
+                <span className="clapp-scope-badge">{zh ? '仅经典双表' : 'Dials only'}</span>
+              </div>
               <div className="clapp-chip-row">
                 {CENTER_OPTIONS.map((c) => (
                   <button
@@ -453,26 +595,94 @@ export function ClusterApp() {
       ) : (
         <div className="clapp-settings">
           <div className="clapp-card">
-            <div className="clapp-card-head">
-              {zh ? '参与 I 键循环切换的视图（至少保留 1 项）' : 'Views in Display Key Cycle'}
+            <div className="clapp-card-head-row">
+              <span className="clapp-card-head">{zh ? 'I 键循环视图与顺序' : 'Display Cycle Order'}</span>
+              <span className="clapp-scope-badge">
+                {zh ? `已启用 ${orderedEnabled.length} / 9（至少保留 1 项）` : `${orderedEnabled.length} / 9 enabled`}
+              </span>
             </div>
-            <div className="clapp-chip-row">
-              {CLUSTER_DESIGNS.map((d) => {
-                const on = settings.enabledDesigns.includes(d)
+
+            <div className="clapp-cycle-list">
+              {orderedEnabled.map((d, index) => {
+                const isDragging = reorder.draggingId === d
+                const displacement = isDragging ? 0 : reorder.displacementFor(d)
+                const dragStyle: CSSProperties | undefined = isDragging
+                  ? { transform: `translateY(${reorder.offsetY}px)` }
+                  : displacement !== 0
+                    ? { transform: `translateY(${displacement}px)` }
+                    : undefined
+
                 return (
-                  <button
+                  <div
                     key={d}
-                    type="button"
-                    aria-pressed={on}
-                    className={`clapp-chip ${on ? 'clapp-chip-active' : ''}`}
-                    onClick={() => toggleDesignInCycle(d)}
+                    ref={reorder.registerRow(d)}
+                    className={`clapp-cycle-row ${isDragging ? 'clapp-cycle-dragging' : ''}`}
+                    style={dragStyle}
                   >
+                    <span className="clapp-cycle-index">{index + 1}</span>
                     <ClusterDesignGlyph design={d} className="clapp-chip-svg" />
-                    <span>{zh ? DESIGN_META[d].zh : DESIGN_META[d].en}</span>
-                  </button>
+                    <span className="clapp-cycle-name">
+                      {getDesignLabel(d, zh)}
+                      {settings.activeDesign === d && <em className="clapp-cycle-current">{zh ? '当前' : 'Active'}</em>}
+                    </span>
+
+                    <div className="clapp-cycle-actions">
+                      <button
+                        type="button"
+                        className="clapp-step-btn"
+                        aria-label={zh ? `上移 ${getDesignLabel(d, zh)}` : `Move ${getDesignLabel(d, zh)} up`}
+                        disabled={index === 0}
+                        onClick={() => stepDesign(d, -1)}
+                      >
+                        <StepChevron dir="up" />
+                      </button>
+                      <button
+                        type="button"
+                        className="clapp-step-btn"
+                        aria-label={zh ? `下移 ${getDesignLabel(d, zh)}` : `Move ${getDesignLabel(d, zh)} down`}
+                        disabled={index === orderedEnabled.length - 1}
+                        onClick={() => stepDesign(d, 1)}
+                      >
+                        <StepChevron dir="down" />
+                      </button>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={true}
+                        aria-label={zh ? `从循环移除 ${getDesignLabel(d, zh)}` : `Disable ${getDesignLabel(d, zh)}`}
+                        disabled={orderedEnabled.length <= 1}
+                        className="clapp-mini-switch clapp-mini-on"
+                        onClick={() => toggleDesignInCycle(d)}
+                      >
+                        <i />
+                      </button>
+                      <button
+                        type="button"
+                        className="clapp-drag-handle"
+                        aria-label={zh ? `拖拽排序 ${getDesignLabel(d, zh)}` : `Reorder ${getDesignLabel(d, zh)}`}
+                        {...reorder.handleProps(d)}
+                      >
+                        <DragLinesGlyph />
+                      </button>
+                    </div>
+                  </div>
                 )
               })}
             </div>
+
+            {skippedDesigns.length > 0 && (
+              <div className="clapp-skipped-block">
+                <div className="clapp-skipped-label">{zh ? '未加入循环的视图（点击恢复）' : 'Skipped Views'}</div>
+                <div className="clapp-chip-row">
+                  {skippedDesigns.map((d) => (
+                    <button key={d} type="button" className="clapp-chip" onClick={() => toggleDesignInCycle(d)}>
+                      <ClusterDesignGlyph design={d} className="clapp-chip-svg" />
+                      <span>+ {getDesignLabel(d, zh)}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="clapp-settings-grid">

@@ -413,6 +413,13 @@ export function speedUnit(mph: boolean): string {
   return mph ? 'MPH' : 'KM/H'
 }
 
+export function isOverspeed(speedMs: number, limitMs: number, mph: boolean): boolean {
+  if (!limitMs || limitMs <= 0) return false
+  const limit = Math.round(limitMs * (mph ? 2.236936 : 3.6))
+  const current = Math.round(Math.abs(speedMs || 0) * (mph ? 2.236936 : 3.6))
+  return current > limit + (mph ? 3 : 5)
+}
+
 export function formatGearLabel(telemetry: Telemetry): { mode: string; number: string } {
   const g = telemetry.displayedGear ?? telemetry.gear ?? 0
   if (g === 0) return { mode: 'N', number: '' }
@@ -481,6 +488,101 @@ export function formatDuration(seconds: number): string {
   const m = totalMin % 60
   if (h <= 0) return `${m}m`
   return `${h}h ${String(m).padStart(2, '0')}m`
+}
+
+export function formatArrivalClock(
+  gameTime: number,
+  multiplayerTimeOffset: number,
+  navigationTimeSec: number,
+): string | null {
+  if (!Number.isFinite(navigationTimeSec) || navigationTimeSec <= 0) return null
+  return formatClock(gameTime + navigationTimeSec / 60, multiplayerTimeOffset)
+}
+
+export function formatPressure(psi: number, mph: boolean): { value: string; unit: string } {
+  if (mph) {
+    return { value: String(Math.round(psi)), unit: 'psi' }
+  }
+  return { value: (psi * 0.0689476).toFixed(1), unit: 'bar' }
+}
+
+export function formatTemperature(celsius: number, mph: boolean): { value: number; unit: string } {
+  if (mph) {
+    return { value: Math.round((celsius * 9) / 5 + 32), unit: '°F' }
+  }
+  return { value: Math.round(celsius), unit: '°C' }
+}
+
+export function formatFuelConsumption(litersPer100Km: number, mph: boolean): { value: string; unit: string } {
+  if (mph) {
+    const mpg = litersPer100Km > 0.1 ? 235.214583 / litersPer100Km : 0
+    return { value: mpg.toFixed(1), unit: 'MPG' }
+  }
+  return { value: litersPer100Km.toFixed(1), unit: 'L/100km' }
+}
+
+export function formatFuelVolume(liters: number, mph: boolean): { value: string; unit: string } {
+  if (mph) {
+    return { value: (liters * 0.264172052).toFixed(1), unit: 'gal' }
+  }
+  return { value: liters.toFixed(1), unit: 'L' }
+}
+
+export type GlobalClusterAlert = {
+  source: 'gameplay' | 'speedCamera' | 'reverse'
+  kind: 'info' | 'warn' | 'danger' | 'success'
+  title: string
+  subtitle?: string
+  key: string
+}
+
+/**
+ * Resolves the highest-priority global top-center alert pill:
+ * 1. Active gameplay notification (fine, toll, ferry, train, job delivery) when enabled
+ * 2. Upcoming speed camera within 450m
+ * 3. Reverse gear engaged
+ */
+export function resolveGlobalClusterAlert(
+  state: Pick<ClusterState, 'notifications' | 'nav' | 'telemetry' | 'settings' | 'mph' | 'language'>,
+): GlobalClusterAlert | null {
+  const { notifications, nav, telemetry, settings, mph, language } = state
+  const zh = isZhLang(language)
+
+  if (settings.showNotifications && notifications.length > 0) {
+    const latest = notifications[notifications.length - 1]
+    return {
+      source: 'gameplay',
+      kind: latest.kind,
+      title: latest.title,
+      subtitle: latest.subtitle,
+      key: `gameplay-${latest.id}`,
+    }
+  }
+
+  if (nav?.speedCameraDistance != null && nav.speedCameraDistance > 0 && nav.speedCameraDistance < 450) {
+    return {
+      source: 'speedCamera',
+      kind: 'danger',
+      title: `${zh ? '测速拍照' : 'Speed Camera'} · ${formatDistance(nav.speedCameraDistance, mph)}`,
+      subtitle:
+        nav.speedCameraLimit && nav.speedCameraLimit > 0
+          ? `${zh ? '限速' : 'Limit'} ${speedValue(nav.speedCameraLimit, mph)} ${speedUnit(mph)}`
+          : undefined,
+      key: 'speed-camera',
+    }
+  }
+
+  if (telemetry.gear < 0) {
+    return {
+      source: 'reverse',
+      kind: 'warn',
+      title: zh ? 'R · 倒车中' : 'R · Reverse',
+      subtitle: zh ? '注意车尾与盲区' : 'Check mirrors & rear',
+      key: 'reverse-gear',
+    }
+  }
+
+  return null
 }
 
 export function isZhLang(lang: string): boolean {

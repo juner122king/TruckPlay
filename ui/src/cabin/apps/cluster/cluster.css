@@ -1,10 +1,12 @@
 /* ==========================================================================
    In-Cabin Digital Cluster App — Native iOS 26 / CarPlay Grouped Aesthetics
    Inherits `--apple-*`, `--panel-radius`, `--motion-ease` from shell/apple.css
-   & shell/shell.css for full Dark & Light appearance parity.
+   & shell/shell.css for full Dark & Light appearance parity and responsive
+   single-column collapse below 760px.
    ========================================================================== */
 
 .clapp {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   padding: 18px 22px 16px;
@@ -22,7 +24,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  flex-wrap: wrap;
+  gap: 10px 14px;
   flex-shrink: 0;
 }
 
@@ -35,7 +38,7 @@
 
 .clapp-head-left h1 {
   margin: 0;
-  font-size: 26px;
+  font-size: 25px;
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.1;
@@ -95,7 +98,6 @@
   flex-shrink: 0;
 }
 
-/* Native iOS segmented tab bar */
 .clapp-seg {
   display: inline-flex;
   padding: 3px;
@@ -139,7 +141,6 @@
   transform: scale(0.95);
 }
 
-/* Authentic Apple Switch */
 .shell .clapp-switch {
   width: 52px;
   height: 30px;
@@ -181,7 +182,7 @@
 .clapp-col-left {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 9px;
   min-height: 0;
 }
 
@@ -190,13 +191,13 @@
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 6;
-  border-radius: 20px;
+  border-radius: 18px;
   overflow: hidden;
   background: #000000;
   flex-shrink: 0;
   box-shadow:
     inset 0 0 0 1px rgb(255 255 255 / 0.14),
-    0 10px 28px rgb(0 0 0 / 0.28);
+    0 10px 28px rgb(0 0 0 / 0.24);
   transition: transform 180ms var(--motion-ease);
 }
 
@@ -204,27 +205,32 @@
   transform: scale(0.988);
 }
 
-.clapp-preview-hint {
-  position: absolute;
-  top: 8px;
-  right: 10px;
-  z-index: 6;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 10.5px;
+.clapp-preview-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-inline: 4px;
+  font-size: 12px;
+  color: var(--apple-label-secondary);
+}
+
+.clapp-preview-current strong {
+  color: var(--apple-label);
   font-weight: 600;
-  background: rgb(22 22 26 / 0.78);
-  color: rgb(235 235 245 / 0.8);
-  border: 1px solid rgb(255 255 255 / 0.12);
-  pointer-events: none;
+}
+
+.clapp-preview-guide {
+  color: var(--apple-label-tertiary);
 }
 
 .clapp-group-heading {
   font-size: 12.5px;
-  font-weight: 650;
-  letter-spacing: 0.04em;
+  font-weight: 600;
+  letter-spacing: 0.03em;
   color: var(--apple-label-secondary);
   padding-inline-start: 4px;
+  margin-top: 2px;
 }
 
 /* 9-View Minimalist Vector Grid */
@@ -237,6 +243,7 @@
 }
 
 .shell .clapp-design-tile {
+  position: relative;
   border-radius: 16px;
   background: var(--apple-card);
   color: var(--apple-label);
@@ -250,6 +257,7 @@
   transition:
     background 180ms var(--motion-ease),
     border-color 180ms var(--motion-ease),
+    opacity 180ms var(--motion-ease),
     transform 140ms var(--motion-ease);
 }
 
@@ -264,7 +272,35 @@
 }
 
 .clapp-design-muted {
-  opacity: 0.45;
+  opacity: 0.6;
+}
+
+.clapp-tile-badge {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--apple-fill-tertiary);
+  color: var(--apple-label-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.clapp-design-active .clapp-tile-badge:not(.clapp-tile-badge-skip) {
+  background: var(--apple-blue);
+  color: #ffffff;
+}
+
+.clapp-tile-badge-skip {
+  font-size: 9.5px;
+  background: var(--apple-fill-quaternary);
+  color: var(--apple-label-tertiary);
 }
 
 .clapp-design-svg {
@@ -275,7 +311,7 @@
 
 .clapp-design-name {
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: 600;
   color: var(--apple-label);
 }
 
@@ -300,13 +336,96 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  transition: opacity 200ms var(--motion-ease);
+}
+
+.clapp-card-dim {
+  opacity: 0.56;
+}
+
+.clapp-card-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .clapp-card-head {
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: 600;
   color: var(--apple-label-secondary);
   letter-spacing: 0.02em;
+}
+
+.clapp-scope-badge {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--apple-label-tertiary);
+  white-space: nowrap;
+}
+
+/* Preset Theme Tiles */
+.clapp-presets-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.shell .clapp-preset-tile {
+  border-radius: 12px;
+  padding: 7px;
+  background: var(--apple-card-raised);
+  border: 1.5px solid transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+  transition:
+    border-color 160ms var(--motion-ease),
+    background 160ms var(--motion-ease),
+    transform 140ms var(--motion-ease);
+}
+
+.shell .clapp-preset-tile:active {
+  transform: scale(0.97);
+}
+
+.shell .clapp-preset-active {
+  border-color: var(--apple-blue);
+  background: color-mix(in oklab, var(--apple-blue) 11%, var(--apple-card-raised));
+}
+
+.clapp-preset-swatch {
+  position: relative;
+  width: 100%;
+  height: 26px;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.clapp-preset-ring {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2.5px solid;
+}
+
+.clapp-preset-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--apple-label);
+  line-height: 1.15;
+}
+
+.clapp-preset-sub {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--apple-label-secondary);
+  line-height: 1;
 }
 
 /* Accent color dots */
@@ -315,6 +434,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  flex-wrap: wrap;
 }
 
 .shell .clapp-color-dot {
@@ -323,7 +443,9 @@
   border-radius: 50%;
   background: var(--dot-color);
   box-shadow: inset 0 0 0 1px rgb(128 128 128 / 0.25);
-  transition: transform 180ms var(--motion-ease), box-shadow 180ms var(--motion-ease);
+  transition:
+    transform 180ms var(--motion-ease),
+    box-shadow 180ms var(--motion-ease);
 }
 
 .shell .clapp-color-active {
@@ -352,7 +474,9 @@
   gap: 4px;
   font-size: 11px;
   font-weight: 600;
-  transition: border-color 160ms var(--motion-ease), color 160ms var(--motion-ease);
+  transition:
+    border-color 160ms var(--motion-ease),
+    color 160ms var(--motion-ease);
 }
 
 .shell .clapp-bg-active {
@@ -400,12 +524,17 @@
 }
 
 .clapp-chip-svg {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
+  color: var(--apple-label-secondary);
 }
 
-/* ── Options Sub-tab (iOS Grouped Settings) ───────────────────────────────── */
+.clapp-chip-active .clapp-chip-svg {
+  color: currentColor;
+}
+
+/* ── Options Sub-tab (iOS Grouped Settings + Reorderable Cycle List) ───────── */
 
 .clapp-settings {
   flex: 1;
@@ -415,6 +544,125 @@
   gap: 12px;
   overflow-y: auto;
   scrollbar-width: none;
+  padding-bottom: 4px;
+}
+
+.clapp-cycle-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.clapp-cycle-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--apple-separator);
+  background: var(--apple-card);
+  border-radius: 10px;
+}
+
+.clapp-cycle-row:last-child {
+  border-bottom: 0;
+}
+
+.clapp-cycle-dragging {
+  z-index: 4;
+  background: var(--apple-card-raised);
+  box-shadow: 0 10px 26px rgb(0 0 0 / 0.28);
+  border-bottom-color: transparent;
+}
+
+.clapp-cycle-index {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--apple-fill-tertiary);
+  color: var(--apple-label-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.clapp-cycle-name {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.clapp-cycle-current {
+  font-style: normal;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--apple-blue) 16%, transparent);
+  color: var(--apple-blue);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.clapp-cycle-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.shell .clapp-step-btn,
+.shell .clapp-drag-handle {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--apple-label-secondary);
+  background: var(--apple-fill-quaternary);
+  transition:
+    background 140ms var(--motion-ease),
+    color 140ms var(--motion-ease);
+}
+
+.shell .clapp-step-btn:disabled {
+  opacity: 0.28;
+  pointer-events: none;
+}
+
+.shell .clapp-drag-handle {
+  cursor: grab;
+  touch-action: none;
+}
+
+.shell .clapp-drag-handle:active {
+  cursor: grabbing;
+}
+
+.clapp-step-svg,
+.clapp-drag-svg {
+  width: 15px;
+  height: 15px;
+}
+
+.clapp-skipped-block {
+  margin-top: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--apple-separator);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.clapp-skipped-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--apple-label-tertiary);
 }
 
 .clapp-settings-grid {
@@ -446,7 +694,7 @@
   border-bottom: 0;
 }
 
-.clapp-mini-switch {
+.shell .clapp-mini-switch {
   width: 42px;
   height: 25px;
   border-radius: 999px;
@@ -458,7 +706,12 @@
   transition: background 200ms var(--motion-ease);
 }
 
-.clapp-mini-switch i {
+.shell .clapp-mini-switch:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.shell .clapp-mini-switch i {
   width: 20px;
   height: 20px;
   border-radius: 50%;
@@ -467,10 +720,53 @@
   transition: transform 220ms var(--motion-ease);
 }
 
-.clapp-mini-on {
+.shell .clapp-mini-on {
   background: var(--apple-green);
 }
 
-.clapp-mini-on i {
+.shell .clapp-mini-on i {
   transform: translateX(17px);
+}
+
+/* ── Narrow / Compact In-Cabin Screens (< 760px) ───────────────────────────── */
+
+@container (max-width: 760px) {
+  .clapp {
+    padding: 14px 16px;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .clapp-main {
+    flex: none;
+    grid-template-columns: 1fr;
+  }
+
+  .clapp-col-right {
+    overflow-y: visible;
+  }
+
+  .clapp-settings {
+    flex: none;
+    overflow-y: visible;
+  }
+
+  .clapp-settings-grid,
+  .clapp-toggles-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .shell .clapp-toggle-row:nth-last-child(-n + 2) {
+    border-bottom: 1px solid var(--apple-separator);
+  }
+
+  .shell .clapp-toggle-row:last-child {
+    border-bottom: 0;
+  }
+}
+
+@container (max-width: 520px) {
+  .clapp-presets-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
 }

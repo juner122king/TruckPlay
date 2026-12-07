@@ -1,8 +1,10 @@
 import { CruiseGlyph } from '../components/ClusterGlyphs'
 import { SpeedLimitSign } from '../components/DialGauge'
+import { GearBadge } from '../components/GearBadge'
 import {
   type ClusterState,
   computeShiftHint,
+  formatArrivalClock,
   formatDistance,
   formatDuration,
   formatGearLabel,
@@ -15,7 +17,7 @@ interface Props {
   state: ClusterState
 }
 
-const SCALE_TICKS = Array.from({ length: 21 }, (_, i) => i)
+const SPEED_TICKS = Array.from({ length: 21 }, (_, i) => i)
 
 export function BarsView({ state }: Props) {
   const { telemetry: t, settings, profile, nav, mph, isAts, language } = state
@@ -23,26 +25,33 @@ export function BarsView({ state }: Props) {
   const spd = speedValue(t.speed, mph)
   const maxSpd = mph ? 90 : 140
   const spdPct = Math.min(100, (spd / maxSpd) * 100)
+
   const rpmLimit = t.rpmLimit && t.rpmLimit > 800 ? t.rpmLimit : 2500
-  const rpmPct = Math.min(100, (t.engineRpm / rpmLimit) * 100)
-  const evPct = Math.round((t.effectiveThrottle ?? 0) * 100)
+  const maxRpm = Math.ceil(rpmLimit / 500) * 500
+  const rpmMajors = Math.max(5, Math.round(maxRpm / 500))
+  const rpmTickCount = rpmMajors * 4 + 1
+  const rpmPct = Math.min(100, (t.engineRpm / maxRpm) * 100)
+
+  const evPower = Math.round(((t.effectiveThrottle ?? 0) - (t.effectiveBrake ?? 0) * 0.65) * 420)
+  const evPct = Math.min(100, (Math.abs(evPower) / 450) * 100)
+  const evRegen = profile.electric && evPower < 0
+
   const gear = formatGearLabel(t)
+  const gearText = `${gear.mode}${gear.number}`
   const shift = computeShiftHint(t)
   const cruise = t.cruiseControlSpeed > 0.5 ? speedValue(t.cruiseControlSpeed, mph) : null
   const cruisePct = cruise != null ? Math.min(100, (cruise / maxSpd) * 100) : null
   const rightPct = profile.electric ? evPct : rpmPct
   const isRed = !profile.electric && rpmPct >= 80
+  const arrivalClock = formatArrivalClock(t.gameTime, t.multiplayerTimeOffset, t.navigationTime)
 
   return (
     <div className="cl-bars-layout">
-      {/* Left frameless linear speed instrument */}
+      {/* Left frameless linear speed scale (target dot without duplicated speed readout) */}
       <div className="cl-bar-wing">
         <div className="cl-bar-wing-head">
-          <span className="cl-bar-kicker">{zh ? '车速' : 'SPEED'}</span>
-          <div className="cl-bar-readout">
-            <strong>{spd}</strong>
-            <span>{speedUnit(mph)}</span>
-          </div>
+          <span className="cl-bar-kicker">{zh ? '车速标尺' : 'SPEED'}</span>
+          <span className="cl-bar-kicker">{speedUnit(mph)}</span>
         </div>
 
         <div className="cl-linear-scale">
@@ -59,7 +68,7 @@ export function BarsView({ state }: Props) {
             )}
           </div>
           <div className="cl-linear-ruler" aria-hidden="true">
-            {SCALE_TICKS.map((idx) => (
+            {SPEED_TICKS.map((idx) => (
               <i key={idx} className={idx % 5 === 0 ? 'cl-ruler-major' : 'cl-ruler-minor'} />
             ))}
           </div>
@@ -73,10 +82,10 @@ export function BarsView({ state }: Props) {
         </div>
 
         <div className="cl-bar-wing-foot">
-          {cruise ? (
+          {cruise !== null ? (
             <span className="cl-bar-cruise-inline">
               <CruiseGlyph className="cl-bar-svg" />
-              CC {cruise} {speedUnit(mph)}
+              {zh ? '巡航目标已设' : 'Cruise Target Set'}
             </span>
           ) : (
             <span className="cl-bar-foot-muted">{zh ? '定速巡航待命' : 'Cruise Standby'}</span>
@@ -84,7 +93,7 @@ export function BarsView({ state }: Props) {
         </div>
       </div>
 
-      {/* Center CarPlay Ultra typographic speed focal */}
+      {/* Center typographic speed hero with SpeedLimit above and neutral GearBadge below */}
       <div className="cl-bars-center">
         {settings.showSpeedLimit && (
           <SpeedLimitSign
@@ -97,30 +106,52 @@ export function BarsView({ state }: Props) {
         )}
         <div className="cl-bars-speed-num">{spd}</div>
         <div className="cl-bars-unit">{speedUnit(mph)}</div>
-        {settings.showGear && (
-          <div className="cl-bars-gear-row">
-            <span className="cl-bars-gear">
-              {gear.mode}
-              {gear.number}
-            </span>
-            {shift && <span className={`cl-shift-hint cl-shift-${shift}`}>{shift === 'up' ? '▲' : '▼'}</span>}
-          </div>
-        )}
-        {t.navigationDistance > 50 && (
+        <GearBadge label={gearText} shiftHint={shift} visible={settings.showGear} />
+        {(t.navigationDistance > 50 || t.navigationTime > 0) && (
           <div className="cl-bars-eta">
-            {formatDistance(t.navigationDistance, mph)} · {formatDuration(t.navigationTime)}
+            <span className="cl-nav-eta-line">
+              {arrivalClock && (
+                <>
+                  <strong className="cl-eta-arrival">
+                    {arrivalClock} {zh ? '到达' : 'ETA'}
+                  </strong>
+                  <span className="cl-eta-dot" aria-hidden="true">
+                    ·
+                  </span>
+                </>
+              )}
+              {t.navigationTime > 0 && (
+                <>
+                  <span>{formatDuration(t.navigationTime)}</span>
+                  <span className="cl-eta-dot" aria-hidden="true">
+                    ·
+                  </span>
+                </>
+              )}
+              <span>{formatDistance(t.navigationDistance, mph)}</span>
+            </span>
           </div>
         )}
       </div>
 
-      {/* Right frameless linear RPM / EV Power instrument */}
+      {/* Right frameless linear RPM / EV Power scale */}
       <div className="cl-bar-wing">
         <div className="cl-bar-wing-head">
           <span className="cl-bar-kicker">
-            {profile.electric ? (zh ? '电驱输出' : 'POWER') : zh ? '发动机转速' : 'RPM'}
+            {profile.electric
+              ? evRegen
+                ? zh
+                  ? '能量回收'
+                  : 'REGEN'
+                : zh
+                  ? '电驱输出'
+                  : 'POWER'
+              : zh
+                ? '发动机转速 · ×100'
+                : 'RPM ×100'}
           </span>
           <div className="cl-bar-readout">
-            <strong>{profile.electric ? Math.round((t.effectiveThrottle ?? 0) * 420) : Math.round(t.engineRpm)}</strong>
+            <strong>{profile.electric ? evPower : Math.round(t.engineRpm)}</strong>
             <span>{profile.electric ? 'kW' : 'RPM'}</span>
           </div>
         </div>
@@ -134,36 +165,62 @@ export function BarsView({ state }: Props) {
               style={{
                 transform: `scaleX(${(rightPct / 100).toFixed(4)})`,
                 background: isRed
-                  ? 'linear-gradient(90deg, rgba(255,159,10,0.6), #FF453A)'
+                  ? 'linear-gradient(90deg, rgba(255,159,10,0.6), var(--cl-red))'
                   : profile.electric
-                    ? 'linear-gradient(90deg, rgba(48,209,88,0.35), #30D158)'
+                    ? 'linear-gradient(90deg, rgba(48,209,88,0.35), var(--cl-green))'
                     : `linear-gradient(90deg, color-mix(in oklab, ${settings.accentColor} 35%, transparent), ${settings.accentColor})`,
               }}
             />
           </div>
           <div className="cl-linear-ruler" aria-hidden="true">
-            {SCALE_TICKS.map((idx) => (
-              <i
-                key={idx}
-                className={`${idx % 5 === 0 ? 'cl-ruler-major' : 'cl-ruler-minor'} ${!profile.electric && idx >= 16 ? 'cl-ruler-red' : ''}`}
-              />
-            ))}
+            {profile.electric
+              ? SPEED_TICKS.map((idx) => (
+                  <i key={idx} className={idx % 5 === 0 ? 'cl-ruler-major' : 'cl-ruler-minor'} />
+                ))
+              : Array.from({ length: rpmTickCount }, (_, idx) => {
+                  const isRedTick = idx / (rpmTickCount - 1) >= 0.8
+                  return (
+                    <i
+                      key={idx}
+                      className={`${idx % 4 === 0 ? 'cl-ruler-major' : 'cl-ruler-minor'} ${isRedTick ? 'cl-ruler-red' : ''}`}
+                    />
+                  )
+                })}
           </div>
           <div className="cl-linear-labels">
-            <span>0</span>
-            <span>{profile.electric ? '110' : ((rpmLimit * 0.25) / 1000).toFixed(1)}</span>
-            <span>{profile.electric ? '225' : ((rpmLimit * 0.5) / 1000).toFixed(1)}</span>
-            <span>{profile.electric ? '340' : ((rpmLimit * 0.75) / 1000).toFixed(1)}</span>
-            <span className={!profile.electric ? 'cl-label-red' : undefined}>
-              {profile.electric ? '450' : `${(rpmLimit / 1000).toFixed(1)}k`}
-            </span>
+            {profile.electric ? (
+              <>
+                <span>0</span>
+                <span>110</span>
+                <span>225</span>
+                <span>340</span>
+                <span>450</span>
+              </>
+            ) : (
+              Array.from({ length: rpmMajors + 1 }, (_, i) => {
+                const isLast = i === rpmMajors
+                const label = i * 5
+                return (
+                  <span key={label} className={isLast ? 'cl-label-red' : undefined}>
+                    {label}
+                  </span>
+                )
+              })
+            )}
           </div>
         </div>
 
         <div className="cl-bar-wing-foot">
-          <span className="cl-bar-foot-muted">
-            {zh ? '油门开度' : 'Throttle'} <strong>{evPct}%</strong>
-          </span>
+          {profile.electric ? (
+            <span className="cl-bar-foot-muted">
+              {evRegen ? (zh ? '制动能量回充中' : 'Regenerative Braking') : zh ? '电驱动力输出' : 'Electric Drive'}
+            </span>
+          ) : (
+            <span className="cl-bar-foot-muted">
+              {zh ? '油门响应 ' : 'Throttle '}
+              <strong>{Math.round((t.effectiveThrottle ?? 0) * 100)}%</strong>
+            </span>
+          )}
         </div>
       </div>
     </div>

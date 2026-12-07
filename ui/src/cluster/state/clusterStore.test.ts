@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_CLUSTER_SETTINGS, GAMEPLAY_EVENT_TOLLGATE_PAID } from '../../shared/host'
 import {
+  CLUSTER_THEME_PRESETS,
+  findMatchingThemePreset,
+  normalizeEnabledDesigns,
+  reorderEnabledDesigns,
+  toggleEnabledDesign,
+} from '../clusterMeta'
+import { computeSweptRatio } from '../hooks/useClusterStartupSweep'
+import {
   EMPTY_TELEMETRY,
   applyClusterHostMessage,
   assistLiveRef,
@@ -8,10 +16,17 @@ import {
   computeMediaPosition,
   computeShiftHint,
   createDemoState,
+  formatArrivalClock,
   formatClock,
+  formatFuelConsumption,
+  formatFuelVolume,
   formatGearLabel,
+  formatPressure,
+  formatTemperature,
+  isOverspeed,
   nextEnabledDesign,
   resetClusterStore,
+  resolveGlobalClusterAlert,
   showCheckEngineWarning,
   showOilPressureWarning,
   stepDemoState,
@@ -374,5 +389,93 @@ describe('clusterStore Zustand slices and assistLiveRef isolation', () => {
     // Closing the game clears gameKind.
     applyClusterHostMessage({ type: 'game', running: false, game: null })
     expect(useClusterStore.getState().gameKind).toBeNull()
+  })
+
+  it('converts metric and imperial pressure, temperature, fuel, and arrival clock accurately', () => {
+    expect(formatPressure(128, false)).toEqual({ value: '8.8', unit: 'bar' })
+    expect(formatPressure(128, true)).toEqual({ value: '128', unit: 'psi' })
+
+    expect(formatTemperature(86, false)).toEqual({ value: 86, unit: '°C' })
+    expect(formatTemperature(86, true)).toEqual({ value: 187, unit: '°F' })
+
+    expect(formatFuelConsumption(31, false)).toEqual({ value: '31.0', unit: 'L/100km' })
+    expect(formatFuelConsumption(31, true)).toEqual({ value: '7.6', unit: 'MPG' })
+
+    expect(formatFuelVolume(57.4, false)).toEqual({ value: '57.4', unit: 'L' })
+    expect(formatFuelVolume(57.4, true)).toEqual({ value: '15.2', unit: 'gal' })
+
+    expect(formatArrivalClock(18 * 60 + 42, 0, 6180)).toBe('20:25')
+    expect(formatArrivalClock(18 * 60 + 42, 0, 0)).toBeNull()
+  })
+
+  it('resolves global top-center alert priority (gameplay > speedCamera <450m > reverse gear)', () => {
+    const base = createDemoState({ language: 'zh_cn' })
+    expect(resolveGlobalClusterAlert(base)).toBeNull()
+
+    const withReverse = { ...base, telemetry: { ...base.telemetry, gear: -1 } }
+    expect(resolveGlobalClusterAlert(withReverse)?.source).toBe('reverse')
+
+    const withCameraAndReverse = {
+      ...withReverse,
+      nav: { ...base.nav!, speedCameraDistance: 320, speedCameraLimit: 22.22 },
+    }
+    const camAlert = resolveGlobalClusterAlert(withCameraAndReverse)
+    expect(camAlert?.source).toBe('speedCamera')
+    expect(camAlert?.kind).toBe('danger')
+
+    const withGameplayAndCamera = {
+      ...withCameraAndReverse,
+      notifications: [{ id: 9, kind: 'info' as const, title: 'Toll', expiresAt: Date.now() + 5000 }],
+    }
+    expect(resolveGlobalClusterAlert(withGameplayAndCamera)?.source).toBe('gameplay')
+    expect(
+      resolveGlobalClusterAlert({ ...withGameplayAndCamera, settings: { ...base.settings, showNotifications: false } })
+        ?.source,
+    ).toBe('speedCamera')
+  })
+
+  it('computes startup gauge sweep easing from 0 -> peak 1 -> live target ratio', () => {
+    expect(computeSweptRatio(0, 0.4)).toBeCloseTo(0, 4)
+    expect(computeSweptRatio(0.45, 0.4)).toBeCloseTo(1, 4)
+    expect(computeSweptRatio(1, 0.4)).toBeCloseTo(0.4, 4)
+    expect(computeSweptRatio(0.7, 0.25)).toBeGreaterThan(0.25)
+    expect(computeSweptRatio(0.7, 0.25)).toBeLessThan(1)
+  })
+
+  it('matches theme presets and manages enabledDesigns cycle order with min-1 guard', () => {
+    const glacier = CLUSTER_THEME_PRESETS[1]
+    expect(
+      findMatchingThemePreset({
+        gaugeStyle: glacier.gaugeStyle,
+        accentColor: glacier.accentColor.toLowerCase(),
+        background: glacier.background,
+      })?.id,
+    ).toBe('glacier')
+    expect(
+      findMatchingThemePreset({
+        gaugeStyle: glacier.gaugeStyle,
+        accentColor: '#FF375F',
+        background: glacier.background,
+      }),
+    ).toBeNull()
+
+    expect(normalizeEnabledDesigns(['map', 'dials', 'map'])).toEqual(['map', 'dials'])
+    expect(normalizeEnabledDesigns([])).toHaveLength(9)
+
+    expect(reorderEnabledDesigns(['dials', 'map', 'assist'], 'assist', 0)).toEqual(['assist', 'dials', 'map'])
+    expect(toggleEnabledDesign(['dials', 'map'], 'map', 1)).toEqual(['dials'])
+    expect(toggleEnabledDesign(['dials'], 'dials', 1)).toEqual(['dials'])
+    expect(toggleEnabledDesign(['dials'], 'assist', 1)).toEqual(['dials', 'assist'])
+  })
+
+  it('detects overspeed using metric (+5 km/h) and imperial (+3 mph) thresholds', () => {
+    // 60 km/h limit (16.67 m/s): 65 km/h is tolerated, 66 km/h triggers overspeed
+    expect(isOverspeed(65 / 3.6, 16.67, false)).toBe(false)
+    expect(isOverspeed(66 / 3.6, 16.67, false)).toBe(true)
+    expect(isOverspeed(85 / 3.6, 0, false)).toBe(false)
+
+    // 50 mph limit (22.35 m/s): 53 mph is tolerated, 54 mph triggers overspeed
+    expect(isOverspeed(53 / 2.236936, 50 / 2.236936, true)).toBe(false)
+    expect(isOverspeed(54 / 2.236936, 50 / 2.236936, true)).toBe(true)
   })
 })

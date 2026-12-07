@@ -68,6 +68,7 @@ const AUTO_SCROLL_MAX_STEP = 10
 export function usePointerReorder<T extends string>(
   items: readonly T[],
   onCommit: (id: T, targetIndex: number) => void,
+  scrollSelector = '.settings-scroll',
 ): PointerReorderState<T> {
   const rowElements = useRef(new Map<T, HTMLElement>())
   const drag = useRef<ActiveDrag<T> | null>(null)
@@ -285,7 +286,7 @@ export function usePointerReorder<T extends string>(
           tops.push(r?.top ?? 0)
           midpoints.push(r ? r.top + r.height / 2 : 0)
         }
-        const scroller = rowEl.closest('.settings-scroll') as HTMLElement | null
+        const scroller = (scrollSelector ? rowEl.closest(scrollSelector) : null) as HTMLElement | null
 
         event.stopPropagation()
         event.currentTarget.setPointerCapture(event.pointerId)
@@ -337,7 +338,7 @@ export function usePointerReorder<T extends string>(
         finishDrag(true)
       },
     }),
-    [cancelFlipStyles, finishDrag, items, startAutoScrollLoop, syncDragPosition],
+    [cancelFlipStyles, finishDrag, items, scrollSelector, startAutoScrollLoop, syncDragPosition],
   )
 
   return { draggingId, targetIndex, offsetY, displacementFor, capturePositions, registerRow, handleProps }

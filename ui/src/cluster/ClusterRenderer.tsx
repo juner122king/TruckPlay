@@ -1,11 +1,13 @@
 import { type CSSProperties, Suspense, lazy } from 'react'
 import type { ClusterSettings } from '../shared/host'
+import { CLUSTER_DESIGN_META } from './clusterMeta'
 import { BackgroundLayer } from './components/BackgroundLayer'
 import { BottomBar } from './components/BottomBar'
 import { ClusterNotification } from './components/ClusterNotification'
 import { StartupOverlay } from './components/StartupOverlay'
 import { WarningStrip } from './components/WarningStrip'
-import type { ClusterState } from './state/clusterStore'
+import { useClusterStartupSweep } from './hooks/useClusterStartupSweep'
+import { type ClusterState, isOverspeed, resolveGlobalClusterAlert } from './state/clusterStore'
 import { BarsView } from './views/BarsView'
 import { DialsView } from './views/DialsView'
 import { JobView } from './views/JobView'
@@ -51,8 +53,24 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
       ? effectiveState.startupFading
       : electricsTurnedOnAt > 0 && nowMs - electricsTurnedOnAt > 2200
 
-  const isAssist = settings.activeDesign === 'assist'
-  const isFullBleed = settings.activeDesign === 'map' || isAssist
+  const sweepProgress = useClusterStartupSweep({
+    electricsTurnedOnAt,
+    electricEnabled: telemetry.electricEnabled,
+    showStartup: settings.showStartup,
+    preview,
+    lite: Boolean(effectiveState.lite),
+  })
+
+  const designMeta = CLUSTER_DESIGN_META[settings.activeDesign]
+  const isFullBleed = designMeta.isFullBleed
+  const nightActive = Boolean(settings.nightDimming && telemetry.lowBeam)
+  const overspeedActive = Boolean(
+    settings.showSpeedLimit &&
+    telemetry.electricEnabled &&
+    isOverspeed(telemetry.speed, telemetry.navigationSpeedLimit, effectiveState.mph),
+  )
+  const globalAlert = preview ? null : resolveGlobalClusterAlert(effectiveState)
+  const topSlotOccupied = Boolean(globalAlert)
 
   const renderDesign = () => {
     switch (settings.activeDesign) {
@@ -61,9 +79,9 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
       case 'music':
         return <MusicView state={effectiveState} />
       case 'map':
-        return <MapView state={effectiveState} preview={preview} />
+        return <MapView state={effectiveState} preview={preview} topSlotOccupied={topSlotOccupied} />
       case 'mapDials':
-        return <MapDialsView state={effectiveState} preview={preview} />
+        return <MapDialsView state={effectiveState} preview={preview} sweepProgress={sweepProgress} />
       case 'service':
         return <ServiceView state={effectiveState} />
       case 'trip':
@@ -71,37 +89,50 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
       case 'job':
         return <JobView state={effectiveState} />
       case 'assist':
-        return <AssistView state={effectiveState} preview={preview} />
+        return (
+          <AssistView
+            state={effectiveState}
+            preview={preview}
+            sweepProgress={sweepProgress}
+            topSlotOccupied={topSlotOccupied}
+          />
+        )
       case 'dials':
       default:
-        return <DialsView state={effectiveState} preview={preview} />
+        return <DialsView state={effectiveState} preview={preview} sweepProgress={sweepProgress} />
     }
   }
 
   return (
     <div
-      className={`cl-root ${preview ? 'cl-preview' : ''} ${telemetry.lowBeam ? 'cl-night' : ''}`}
+      className={`cl-root ${preview ? 'cl-preview' : ''} ${nightActive ? 'cl-night' : ''} ${overspeedActive ? 'cl-overspeed' : ''}`}
       data-lite={effectiveState.lite ? '' : undefined}
       style={styleVars}
     >
-      <BackgroundLayer
-        background={settings.background}
-        accent={settings.accentColor}
-        artwork={effectiveState.media?.artwork}
-        ambientFromArtwork={settings.activeDesign === 'music'}
-      />
+      {designMeta.supportsBackground && (
+        <BackgroundLayer
+          background={settings.background}
+          accent={settings.accentColor}
+          artwork={effectiveState.media?.artwork}
+          ambientFromArtwork={settings.activeDesign === 'music'}
+        />
+      )}
 
-      <div className={`cl-shell ${isAssist ? 'cl-shell-assist' : ''}`}>
+      <div className={`cl-shell ${isFullBleed ? 'cl-shell-bleed' : ''}`}>
         <WarningStrip state={effectiveState} />
         <div className={`cl-stage ${isFullBleed ? 'cl-stage-bleed' : ''}`}>
-          <Suspense fallback={null}>{renderDesign()}</Suspense>
+          <Suspense fallback={null}>
+            <div key={settings.activeDesign} className="cl-stage-view">
+              {renderDesign()}
+            </div>
+          </Suspense>
         </div>
-        {!isFullBleed && <BottomBar state={effectiveState} />}
+        <BottomBar state={effectiveState} />
       </div>
 
       {!preview && (
         <>
-          <ClusterNotification items={effectiveState.notifications} enabled={settings.showNotifications} />
+          <ClusterNotification alert={globalAlert} lite={Boolean(effectiveState.lite)} />
           <StartupOverlay
             truck={effectiveState.truck}
             accent={settings.accentColor}
