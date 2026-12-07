@@ -21,6 +21,7 @@ use crate::lane_guidance::{self, LaneHint};
 use crate::lanes::{self, Carriageways};
 use crate::prefab::Prefab;
 use crate::sector::ItemData;
+use crate::speed_limits::{SpeedLimitCatalog, SpeedLimitChange, VehicleClass};
 use crate::surface::{
     self,
     roads::{self, Looks, Section},
@@ -104,6 +105,8 @@ pub struct Ways {
     /// The way of each node's roads, either way along them: what a route planned here has no word of, and the game's
     /// route has.
     pub forward: Vec<Point>,
+    /// Upcoming speed limit transitions along the route (empty when unavailable).
+    pub speed_limits: Vec<SpeedLimitChange>,
 }
 
 /// The game's files (with the map mods the player plays), the map they're read for, and the definitions the
@@ -113,6 +116,7 @@ pub struct Junctions {
     map: String,
     definitions: Definitions,
     looks: Looks,
+    speed_catalog: SpeedLimitCatalog,
 }
 
 impl Junctions {
@@ -126,12 +130,19 @@ impl Junctions {
     pub fn new(files: GameFiles, map: &str) -> Result<Self, FileError> {
         let definitions = world::load_definitions(&files)?;
         let looks = surface::road_looks(&files);
-        Ok(Self { files, map: map.to_owned(), definitions, looks })
+        let speed_catalog = SpeedLimitCatalog::load(&files);
+        Ok(Self { files, map: map.to_owned(), definitions, looks, speed_catalog })
     }
 
     /// The way through each prefab the route `nodes` crosses (each pair of consecutive nodes that are ends
-    /// of one prefab), and its turn there; and where the route runs across its roads.
+    /// of one prefab), and its turn there; and where the route runs across its roads (defaulting to truck
+    /// speed limits).
     pub fn junctions(&self, nodes: &[RouteNode]) -> Result<Ways, MapError> {
+        self.junctions_for(nodes, VehicleClass::Truck)
+    }
+
+    /// Same as [`Self::junctions`], computing speed limit transitions for `vehicle`.
+    pub fn junctions_for(&self, nodes: &[RouteNode], vehicle: VehicleClass) -> Result<Ways, MapError> {
         // Every sector a node is in, and those around it (a prefab and its nodes may lie in different ones).
         let sectors: BTreeSet<(i32, i32)> = nodes
             .iter()
@@ -274,9 +285,13 @@ impl Junctions {
                 shifted.filter(|&(_, shift, _)| shift != 0.0).map(|(_, shift, _)| (node, shift))
             })
             .collect();
+        let junctions_by_span: HashMap<usize, &[Point]> =
+            junctions.iter().map(|j| (j.span, j.path.as_slice())).collect();
+        let speed_limits =
+            self.speed_catalog.along_route(nodes, &map, &junctions_by_span, &mut prefabs, &prefabs_at, vehicle);
         let forward =
             nodes.iter().map(|node| map.nodes.get(&node.uid).map_or([1.0, 0.0], geometry::node_forward)).collect();
-        Ok(Ways { junctions, shifts, forward, lane_hints })
+        Ok(Ways { junctions, shifts, forward, lane_hints, speed_limits })
     }
 }
 
@@ -776,6 +791,7 @@ mod tests {
                     next: next.clone(),
                     trucks: true,
                     semaphore: None,
+                    traffic_rule: None,
                 }
             })
             .collect();

@@ -6,8 +6,11 @@ import { LaneRibbon } from './LaneRibbon'
 import { useLaneHint } from './useLaneHint'
 import { ManeuverGlyph } from './ManeuverGlyph'
 import { SpeedCameraPillView } from './SpeedCameraPill'
+import { SpeedLimitPillView } from './SpeedLimitPill'
 import { TrafficLightPillView } from './TrafficLightPill'
+import type { SpeedLimitSnapshot } from './upcomingSpeedLimit'
 import { useUpcomingSpeedCamera } from './useSpeedCamera'
+import { useUpcomingSpeedLimit } from './useUpcomingSpeedLimit'
 import { useUpcomingTrafficLight } from './useTrafficLight'
 
 /** `value`, or while it's `null` the last value it had (to show a row while it closes). */
@@ -91,26 +94,44 @@ function GuidanceFooter({
 }) {
   const signal = useUpcomingTrafficLight()
   const camera = useUpcomingSpeedCamera()
-  return <GuidanceFooterView thenStep={thenStep} signal={signal} camera={camera} closing={closing} variant={variant} />
+  const { snapshot: speedLimit, american } = useUpcomingSpeedLimit()
+  return (
+    <GuidanceFooterView
+      thenStep={thenStep}
+      signal={signal}
+      camera={camera}
+      speedLimit={speedLimit}
+      american={american}
+      closing={closing}
+      variant={variant}
+    />
+  )
 }
 
 export function GuidanceFooterView({
   thenStep,
   signal,
   camera,
+  speedLimit = null,
+  american = false,
   closing,
   variant,
 }: {
   thenStep: Step | null
   signal: ReturnType<typeof useUpcomingTrafficLight>
   camera: ReturnType<typeof useUpcomingSpeedCamera>
+  speedLimit?: SpeedLimitSnapshot | null
+  american?: boolean
   closing: boolean
   variant: 'widget' | 'banner'
 }) {
   const text = useText()
   const snapshot = useMemo(
-    () => (thenStep !== null || signal !== null || camera !== null ? { thenStep, signal, camera } : null),
-    [thenStep, signal, camera],
+    () =>
+      thenStep !== null || signal !== null || camera !== null || speedLimit !== null
+        ? { thenStep, signal, camera, speedLimit }
+        : null,
+    [thenStep, signal, camera, speedLimit],
   )
   const kept = useKept(snapshot)
   const active = snapshot ?? kept
@@ -126,9 +147,17 @@ export function GuidanceFooterView({
               <ManeuverGlyph step={active.thenStep} size={variant === 'widget' ? 22 : 24} />
             </div>
           )}
-          {(active?.signal || active?.camera) && (
+          {(active?.signal || active?.camera || active?.speedLimit) && (
             <div className="guidance-alerts">
               {active?.signal && <TrafficLightPillView signal={active.signal} compact={variant === 'widget'} />}
+              {active?.speedLimit && (
+                <SpeedLimitPillView
+                  limit={active.speedLimit}
+                  label={text.speedLimitAhead}
+                  american={american}
+                  compact={variant === 'widget'}
+                />
+              )}
               {active?.camera && (
                 <SpeedCameraPillView camera={active.camera} label={text.speedCamera} compact={variant === 'widget'} />
               )}

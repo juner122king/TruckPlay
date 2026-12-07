@@ -23,6 +23,7 @@ import {
   postToHost,
   type RouteTargetInfo,
   type SemaphoreInfo,
+  type SpeedLimitChange,
   subscribeHostMessages,
   type Telemetry,
   toEqualizer,
@@ -31,6 +32,7 @@ import {
 import type { Maneuver, TurnKind } from '../maps/guidance'
 import { isMapUiSize, isMapZoomIntensity, type MapUiSize, type MapZoomIntensity } from '../maps/camera'
 import { validLaneHints } from '../maps/laneGuidance'
+import { validSpeedLimits } from '../maps/upcomingSpeedLimit'
 import {
   receiveAnswer as receiveAppleMusicAnswer,
   receivePlayback as receiveAppleMusicPlayback,
@@ -517,6 +519,7 @@ export interface LiveState {
     heights: number[]
     paths: ReadonlyMap<number, Point[]>
     laneHints?: LaneHint[]
+    speedLimits?: SpeedLimitChange[]
     maneuvers: Maneuver[]
     shifts: ReadonlyMap<number, number>
   } | null
@@ -843,6 +846,7 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
                   paths: new Map(),
                   maneuvers: [],
                   laneHints: [],
+                  speedLimits: [],
                   shifts: new Map(),
                 },
           routeNext: 0,
@@ -872,6 +876,7 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
             maneuvers,
             shifts,
             laneHints: validLaneHints(message.laneHints, route.nodes.length),
+            speedLimits: validSpeedLimits(message.speedLimits, route.nodes.length),
           },
         })
         break

@@ -19,8 +19,11 @@ import { nameOf, usePlaces } from './places'
 import { addNearestStop } from './quickStop'
 import { changeRoute } from './routeChange'
 import { SpeedCameraPillView } from './SpeedCameraPill'
+import { SpeedLimitPillView } from './SpeedLimitPill'
+import type { SpeedLimitSnapshot } from './upcomingSpeedLimit'
 import { useLaneHint } from './useLaneHint'
 import { type SpeedCameraSnapshot, useUpcomingSpeedCamera } from './useSpeedCamera'
+import { useUpcomingSpeedLimit } from './useUpcomingSpeedLimit'
 
 const FALLBACK_STEP: Step = { kind: 'turn', maneuver: { node: -1, turn: 'straight', angle: 0, exit: null } }
 /** Maximum game-scaled distance (m) before a stop disappears to treat it as naturally passed rather than deleted. */
@@ -35,6 +38,8 @@ export interface NavGuidancePanelViewProps {
   activeLanes: LaneHint | null
   activeTurn: TurnKind | null
   camera: SpeedCameraSnapshot | null
+  speedLimit?: SpeedLimitSnapshot | null
+  american?: boolean
   endingRoute: boolean
   busyFuel: boolean
   text: Strings
@@ -60,6 +65,8 @@ export function NavGuidancePanelView({
   activeLanes,
   activeTurn,
   camera,
+  speedLimit = null,
+  american = false,
   endingRoute,
   busyFuel,
   text,
@@ -198,11 +205,18 @@ export function NavGuidancePanelView({
         </div>
       )}
 
-      {!closing && camera && (
+      {!closing && (camera || speedLimit) && (
         <div className="nav-alerts-row">
-          <div className="nav-alert-pill glass">
-            <SpeedCameraPillView camera={camera} label={text.speedCamera} standalone />
-          </div>
+          {speedLimit && (
+            <div className="nav-alert-pill glass">
+              <SpeedLimitPillView limit={speedLimit} label={text.speedLimitAhead} american={american} standalone />
+            </div>
+          )}
+          {camera && (
+            <div className="nav-alert-pill glass">
+              <SpeedCameraPillView camera={camera} label={text.speedCamera} standalone />
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -347,6 +361,7 @@ export function NavGuidancePanel({ onNotify }: { onNotify?: (message: string) =>
   const trip = useQuantizedTrip()
   const waypoints = useNavWaypoints()
   const camera = useUpcomingSpeedCamera()
+  const { snapshot: speedLimit, american } = useUpcomingSpeedLimit()
   const places = usePlaces()
   const scale = useMapScale()
   const [endingRoute, setEndingRoute] = useState(false)
@@ -466,6 +481,8 @@ export function NavGuidancePanel({ onNotify }: { onNotify?: (message: string) =>
       activeLanes={activeLanes}
       activeTurn={activeTurn}
       camera={camera}
+      speedLimit={speedLimit}
+      american={american}
       endingRoute={endingRoute}
       busyFuel={busyFuel}
       text={text}

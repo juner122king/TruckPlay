@@ -2266,6 +2266,7 @@ mod tests {
             next: Vec::new(),
             trucks: true,
             semaphore: None,
+            traffic_rule: None,
         };
         // Fork: 2-lane mainline (0 -> 1) + 1-lane off-ramp (0 -> 2)
         let fork = Prefab {

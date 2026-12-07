@@ -67,6 +67,7 @@ import {
   type SpeedCameraPool,
 } from './speedCameras'
 import { createTrafficLightPool, syncTrafficLights, type TrafficLightPool } from './trafficLights'
+import { createSpeedLimitMarkerPool, type SpeedLimitMarkerPool, syncSpeedLimitMarkers } from './speedLimitMarkers'
 import { corridorMatchesFor } from './navigationSnapshot'
 import { cameraBounds, type MapData } from './mapData'
 import { loadView, type SavedView, saveView } from './mapView'
@@ -294,6 +295,8 @@ interface LiveMap {
   trafficLights: TrafficLightPool
   /** Fixed speed camera markers ahead in the driving corridor. */
   speedCameras: SpeedCameraPool
+  /** Upcoming route speed-limit change markers. */
+  speedLimitMarkers: SpeedLimitMarkerPool
   /** The appearance the page wants, and the one the map is painted in (they differ until it's restyled). */
   wanted: Appearance
   painted: Appearance
@@ -678,6 +681,7 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     placeIcons,
     trafficLights: createTrafficLightPool(),
     speedCameras: createSpeedCameraPool(),
+    speedLimitMarkers: createSpeedLimitMarkerPool(),
     wanted: appearance,
     painted: appearance,
     garagesShown: null,
@@ -1302,6 +1306,7 @@ function syncLoopState() {
       matches?.camera ?? null,
       current.containerSize,
     )
+    syncSpeedLimitMarkers(current.map, current.speedLimitMarkers, overviewActive, current.containerSize)
     current.raised?.update(now)
     current.meshes?.update(now)
     updateCamera(current, now, dt)

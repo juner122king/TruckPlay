@@ -625,6 +625,8 @@ export type HostMessage =
       maneuvers: [number, string, number, number | null][]
       shifts: [number, number][]
       laneHints?: LaneHint[]
+      /** Upcoming legal speed limit transitions along the route: `[span, t, x, z, limitMps, nativeValue, nativeMph]`. */
+      speedLimits?: [number, number, number, number, number, number, boolean][]
     }
   /** The truck's progress along the route: the index of the map node ahead of it. */
   | { type: 'routeNext'; next: number }
@@ -2110,4 +2112,15 @@ export interface LaneHint {
   start: number
   end: number
   lanes: { directions: LaneDirection[]; recommended: boolean }[]
+}
+
+/** An upcoming speed-limit transition along the active navigation route. */
+export interface SpeedLimitChange {
+  span: number
+  t: number
+  x: number
+  z: number
+  limitMps: number
+  nativeValue: number
+  nativeMph: boolean
 }

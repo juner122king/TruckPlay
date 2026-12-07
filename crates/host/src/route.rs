@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use crate::maps::PlayedMap;
 
 use westplay_mapdata::junctions::{self, Junctions, Maneuver};
+use westplay_mapdata::speed_limits::{SpeedLimitChange, VehicleClass};
 use westplay_setup::map;
 use westplay_shared::BridgeMapping;
 use westplay_shared::navigator::{
@@ -129,6 +130,7 @@ pub enum RouteUpdate {
         maneuvers: Vec<(usize, Maneuver)>,
         lane_hints: Vec<westplay_mapdata::lane_guidance::LaneHint>,
         shifts: Vec<(usize, f32)>,
+        speed_limits: Vec<SpeedLimitChange>,
     },
     /// The ways of route `index` offered for the page's request `id` (planner.rs), each as it's read: a route across the
     /// map takes seconds.
@@ -151,7 +153,7 @@ pub struct OfferedWays {
 /// What's to be read from the game's files.
 enum Job {
     /// A route whose junctions are to be resolved, from the game installed in the folder.
-    Route(u32, Vec<RouteNode>, PathBuf),
+    Route(u32, Vec<RouteNode>, PathBuf, VehicleClass),
     /// The routes offered for a request, each as its map nodes.
     Offered(u32, Vec<Vec<junctions::RouteNode>>),
 }
@@ -208,7 +210,13 @@ impl RouteWatch {
                     if let RouteUpdate::Route { id, nodes, .. } = &update
                         && let Some(install) = game.as_ref().and_then(|game| game.install.clone())
                     {
-                        let route = Job::Route(*id, nodes.clone(), install);
+                        let layout = bridge.bridge().plugin.screen_layout.load(Ordering::Acquire) as usize;
+                        let vehicle = if layout.checked_sub(1).is_some_and(westplay_shared::bus_layout) {
+                            VehicleClass::Bus
+                        } else {
+                            VehicleClass::Truck
+                        };
+                        let route = Job::Route(*id, nodes.clone(), install, vehicle);
                         if sender.send(update).is_err() {
                             return;
                         }
@@ -595,7 +603,7 @@ fn resolve_junctions(pending: Receiver<Job>, sender: Sender<RouteUpdate>, played
             if matches!(job, Job::Route(..)) { route = Some(job) } else { offered = Some(job) }
         }
         for job in route.into_iter().chain(offered) {
-            if let Job::Route(_, _, folder) = &job {
+            if let Job::Route(_, _, folder, _) = &job {
                 install = Some(folder.clone());
             }
             let files = {
@@ -609,12 +617,12 @@ fn resolve_junctions(pending: Receiver<Job>, sender: Sender<RouteUpdate>, played
             }
             let Some((_, junctions)) = &opened else { continue };
             match job {
-                Job::Route(id, nodes, _) => {
+                Job::Route(id, nodes, _, vehicle) => {
                     let route: Vec<junctions::RouteNode> = nodes
                         .iter()
                         .map(|node| junctions::RouteNode { uid: node.uid, position: node.position })
                         .collect();
-                    match junctions.junctions(&route) {
+                    match junctions.junctions_for(&route, vehicle) {
                         Ok(found) => {
                             let maneuvers = found
                                 .junctions
@@ -630,6 +638,7 @@ fn resolve_junctions(pending: Receiver<Job>, sender: Sender<RouteUpdate>, played
                                     maneuvers,
                                     shifts: found.shifts,
                                     lane_hints: found.lane_hints,
+                                    speed_limits: found.speed_limits,
                                 })
                                 .is_err()
                             {

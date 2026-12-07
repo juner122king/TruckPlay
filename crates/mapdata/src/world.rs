@@ -555,9 +555,10 @@ fn used_nodes(items: &[Item]) -> HashSet<u64> {
                 used.insert(*start_node);
                 used.insert(*end_node);
             }
-            ItemData::Prefab { nodes, .. } | ItemData::MapArea { nodes, .. } | ItemData::RestTrigger { nodes } => {
-                used.extend(nodes.iter().copied())
-            }
+            ItemData::Prefab { nodes, .. }
+            | ItemData::MapArea { nodes, .. }
+            | ItemData::RestTrigger { nodes }
+            | ItemData::TrafficRule { nodes, .. } => used.extend(nodes.iter().copied()),
             ItemData::City { node, .. }
             | ItemData::Company { node, .. }
             | ItemData::Ferry { node, .. }
@@ -646,6 +647,7 @@ fn read_map(
                     Keep::Drop
                 }
             }
+            (Some(_), ItemData::TrafficRule { .. }) => Keep::Drop,
             (Some(drawn), ItemData::Model { model, .. }) if drawn.water_models.contains_key(model) => Keep::Item,
             (Some(drawn), ItemData::Model { model, .. })
                 if drawn.buildings.contains_key(model) || drawn.landmark_candidates.contains_key(model) =>
@@ -807,9 +809,10 @@ fn rename_nodes(data: &mut ItemData, renamed: &HashMap<u64, u64>) {
             rename(start_node);
             rename(end_node);
         }
-        ItemData::Prefab { nodes, .. } | ItemData::MapArea { nodes, .. } | ItemData::RestTrigger { nodes } => {
-            nodes.iter_mut().for_each(rename)
-        }
+        ItemData::Prefab { nodes, .. }
+        | ItemData::MapArea { nodes, .. }
+        | ItemData::RestTrigger { nodes }
+        | ItemData::TrafficRule { nodes, .. } => nodes.iter_mut().for_each(rename),
         ItemData::City { node, .. }
         | ItemData::Company { node, .. }
         | ItemData::Ferry { node, .. }

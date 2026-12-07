@@ -4378,7 +4378,7 @@ fn route_message_for(update: &RouteUpdate) -> String {
                 .collect();
             serde_json::json!({ "type": "route", "id": id, "nodes": nodes }).to_string()
         }
-        RouteUpdate::Paths { id, paths, maneuvers, shifts, lane_hints } => {
+        RouteUpdate::Paths { id, paths, maneuvers, shifts, lane_hints, speed_limits } => {
             let maneuvers: Vec<serde_json::Value> = maneuvers
                 .iter()
                 .map(|(span, maneuver)| {
@@ -4405,8 +4405,30 @@ fn route_message_for(update: &RouteUpdate) -> String {
                     serde_json::json!({ "node": hint.node, "start": hint.start, "end": hint.end, "lanes": lanes })
                 })
                 .collect();
-            serde_json::json!({ "type": "routePaths", "id": id, "paths": paths, "maneuvers": maneuvers, "shifts": shifts, "laneHints": lane_hints })
-                .to_string()
+            let speed_limits: Vec<_> = speed_limits
+                .iter()
+                .map(|c| {
+                    serde_json::json!([
+                        c.span,
+                        (c.t * 10000.0).round() / 10000.0,
+                        (c.x * 100.0).round() / 100.0,
+                        (c.z * 100.0).round() / 100.0,
+                        (c.limit_mps * 1000.0).round() / 1000.0,
+                        c.native_value,
+                        c.native_mph,
+                    ])
+                })
+                .collect();
+            serde_json::json!({
+                "type": "routePaths",
+                "id": id,
+                "paths": paths,
+                "maneuvers": maneuvers,
+                "shifts": shifts,
+                "laneHints": lane_hints,
+                "speedLimits": speed_limits,
+            })
+            .to_string()
         }
         RouteUpdate::Offered { id, index, route } => {
             let nodes: Vec<[f32; 4]> =
@@ -5064,8 +5086,9 @@ mod tests {
                     (7, Maneuver { turn: Turn::ExitRight, angle: 17.2 }),
                 ],
                 shifts: vec![(3, 6.5)],
+                speed_limits: vec![],
             }),
-            r#"{"id":5,"laneHints":[],"maneuvers":[[2,"roundabout",-90.0,3],[7,"exit-right",17.0,null]],"paths":[[2,[[1.0,2.0],[3.0,4.0]]]],"shifts":[[3,6.5]],"type":"routePaths"}"#
+            r#"{"id":5,"laneHints":[],"maneuvers":[[2,"roundabout",-90.0,3],[7,"exit-right",17.0,null]],"paths":[[2,[[1.0,2.0],[3.0,4.0]]]],"shifts":[[3,6.5]],"speedLimits":[],"type":"routePaths"}"#
         );
         assert_eq!(super::route_message_for(&RouteUpdate::None), r#"{"id":null,"nodes":null,"type":"route"}"#);
     }
@@ -5073,6 +5096,7 @@ mod tests {
     #[test]
     fn lane_advice_is_serialized_with_its_route_and_verified_approach() {
         use westplay_mapdata::lane_guidance::{Lane, LaneHint};
+        use westplay_mapdata::speed_limits::SpeedLimitChange;
         let message = super::route_message_for(&crate::route::RouteUpdate::Paths {
             id: 17,
             paths: vec![],
@@ -5087,6 +5111,15 @@ mod tests {
                     Lane { directions: vec!["left"], recommended: false },
                 ],
             }],
+            speed_limits: vec![SpeedLimitChange {
+                span: 2,
+                t: 0.5,
+                x: 123.25,
+                z: -67.75,
+                limit_mps: 22.5,
+                native_value: 80,
+                native_mph: false,
+            }],
         });
         let value: serde_json::Value = serde_json::from_str(&message).unwrap();
         assert_eq!(value["id"], 17);
@@ -5099,6 +5132,7 @@ mod tests {
                 ],
             })
         );
+        assert_eq!(value["speedLimits"][0], serde_json::json!([2, 0.5, 123.25, -67.75, 22.5, 80, false]));
     }
 
     #[test]
@@ -5111,6 +5145,7 @@ mod tests {
             junctions: vec![junction],
             shifts: vec![(1, 6.504)],
             forward: vec![[0.0, -1.0], [1.0, 0.0]],
+            speed_limits: vec![],
         };
         let route = OfferedWays { nodes: vec![[1.0, 2.0], [3.0, 4.0]], ways };
         assert_eq!(

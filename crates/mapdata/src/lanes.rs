@@ -411,6 +411,7 @@ mod tests {
             next,
             trucks: true,
             semaphore: None,
+            traffic_rule: None,
         }
     }
 

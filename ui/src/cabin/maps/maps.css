@@ -1889,6 +1889,240 @@
   --pill-text: #b26200;
 }
 
+/* Upcoming speed-limit transition HUD pill (SpeedLimitPill.tsx) and map route markers (speedLimitMarkers.ts). */
+.speed-limit-pill {
+  --pill-accent: #ff9f0a;
+  --pill-text: #ffd426;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 8px;
+  border-radius: 999px;
+  overflow: clip;
+  background: rgb(8 18 22 / 0.62);
+  border: 1px solid color-mix(in srgb, var(--pill-accent) 42%, rgb(255 255 255 / 0.18));
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  flex: none;
+}
+
+.speed-limit-pill.dir-up {
+  --pill-accent: #38bdf8;
+  --pill-text: #7dd3fc;
+}
+
+.speed-limit-pill.overspeed {
+  --pill-accent: #ff3b30;
+  --pill-text: #ff6961;
+}
+
+.speed-limit-pill.compact {
+  padding: 3px 8px 3px 6px;
+  gap: 5px;
+}
+
+.speed-limit-pill.urgent::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1.5px solid color-mix(in srgb, var(--pill-accent) 82%, #ffffff);
+  background: color-mix(in srgb, var(--pill-accent) 20%, transparent);
+  pointer-events: none;
+  animation: gpu-urgent-pulse 900ms ease-in-out infinite;
+}
+
+.speed-limit-pill-dir {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  color: var(--pill-accent);
+  flex: none;
+}
+
+.speed-limit-pill.compact .speed-limit-pill-dir {
+  width: 12px;
+  height: 12px;
+}
+
+.speed-limit-pill-dir svg {
+  width: 100%;
+  height: 100%;
+}
+
+.speed-limit-pill-sign {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 3px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2.5px solid #e11d48;
+  color: #111317;
+  font-size: 11.5px;
+  font-weight: 850;
+  letter-spacing: -0.04em;
+  box-sizing: border-box;
+  flex: none;
+}
+
+.speed-limit-pill-sign.three-digits {
+  font-size: 10px;
+}
+
+.speed-limit-pill-sign.american {
+  border-radius: 5px;
+  border: 1.5px solid #1f242c;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 4px;
+}
+
+.speed-limit-pill.dir-up .speed-limit-pill-sign:not(.american) {
+  border-color: #0284c7;
+}
+
+.speed-limit-pill.compact .speed-limit-pill-sign {
+  min-width: 21px;
+  height: 21px;
+  border-width: 2px;
+  font-size: 10.5px;
+}
+
+.speed-limit-pill.compact .speed-limit-pill-sign.three-digits {
+  font-size: 9px;
+}
+
+.speed-limit-pill-label {
+  font-size: clamp(12.5px, calc(14px * var(--text-scale, 1)), 18px);
+  font-weight: 700;
+  color: rgb(255 255 255 / 0.94);
+  white-space: nowrap;
+}
+
+.speed-limit-pill-distance {
+  font-size: clamp(12px, calc(13.5px * var(--text-scale, 1)), 18px);
+  font-weight: 600;
+  color: rgb(255 255 255 / 0.78);
+  white-space: nowrap;
+}
+
+.speed-limit-badge {
+  --limit-accent: #ff9f0a;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.speed-limit-badge.dir-up {
+  --limit-accent: #38bdf8;
+}
+
+.speed-limit-badge.overspeed {
+  --limit-accent: #ff3b30;
+}
+
+.speed-limit-pin {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 3px 6px 3px 5px;
+  border-radius: 11px;
+  background: rgb(16 20 26 / 0.93);
+  border: 1.5px solid color-mix(in srgb, var(--limit-accent) 68%, rgb(255 255 255 / 0.22));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.14),
+    0 4px 12px rgb(0 0 0 / 0.45);
+  box-sizing: border-box;
+}
+
+.appearance-light .speed-limit-pin {
+  background: rgb(20 24 30 / 0.94);
+  box-shadow:
+    0 0 0 2px rgb(255 255 255 / 0.94),
+    0 4px 12px rgb(0 0 0 / 0.26);
+}
+
+.speed-limit-pin::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  width: 8px;
+  height: 8px;
+  background: rgb(16 20 26 / 0.94);
+  border-right: 1.5px solid color-mix(in srgb, var(--limit-accent) 68%, rgb(255 255 255 / 0.22));
+  border-bottom: 1.5px solid color-mix(in srgb, var(--limit-accent) 68%, rgb(255 255 255 / 0.22));
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.appearance-light .speed-limit-pin::after {
+  background: rgb(20 24 30 / 0.94);
+}
+
+.speed-limit-badge.overspeed .speed-limit-pin::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 12px;
+  border: 1.5px solid var(--limit-accent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--limit-accent) 55%, transparent);
+  pointer-events: none;
+  animation: gpu-urgent-pulse 900ms ease-in-out infinite;
+}
+
+.speed-limit-pin-dir {
+  display: grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  color: var(--limit-accent);
+  flex: none;
+}
+
+.speed-limit-pin-dir svg {
+  width: 100%;
+  height: 100%;
+}
+
+.speed-limit-pin-sign {
+  display: inline-grid;
+  place-items: center;
+  min-width: 23px;
+  height: 23px;
+  padding: 0 2px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2.5px solid #e11d48;
+  color: #111317;
+  font-size: 11px;
+  font-weight: 850;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  box-sizing: border-box;
+}
+
+.speed-limit-badge.three-digits .speed-limit-pin-sign {
+  font-size: 9.5px;
+}
+
+.speed-limit-badge.dir-up .speed-limit-pin-sign {
+  border-color: #0284c7;
+}
+
+.speed-limit-badge.american .speed-limit-pin-sign {
+  border-radius: 4px;
+  border: 1.5px solid #1f242c;
+  height: 21px;
+  min-width: 22px;
+  padding: 0 3px;
+}
+
 .appearance-light .free-drive-signal .traffic-pill.traffic-red {
   --pill-text: #d12c22;
 }
@@ -2318,6 +2552,8 @@
   .traffic-pill-fill,
   .speed-camera-badge.overspeed .speed-camera-pin::before,
   .speed-camera-pill.urgent::before,
+  .speed-limit-badge.overspeed .speed-limit-pin::before,
+  .speed-limit-pill.urgent::before,
   .free-drive-signal,
   .map-recentre-btn,
   .map-recentre-core {
@@ -3792,10 +4028,31 @@
   animation: guidance-open 280ms var(--motion-ease) both;
 }
 
-.nav-alert-pill .speed-camera-pill {
+.nav-alert-pill .speed-camera-pill,
+.nav-alert-pill .speed-limit-pill {
   background: transparent;
   border-color: transparent;
   padding: 3px 9px 4px 7px;
+}
+
+.appearance-light .nav-alert-pill .speed-limit-pill {
+  --pill-accent: #c46a00;
+}
+
+.appearance-light .nav-alert-pill .speed-limit-pill.dir-up {
+  --pill-accent: #0284c7;
+}
+
+.appearance-light .nav-alert-pill .speed-limit-pill.overspeed {
+  --pill-accent: #d12c22;
+}
+
+.appearance-light .nav-alert-pill .speed-limit-pill-label {
+  color: var(--nav-ink);
+}
+
+.appearance-light .nav-alert-pill .speed-limit-pill-distance {
+  color: var(--nav-ink-dim);
 }
 
 .appearance-light .nav-alert-pill .speed-camera-pill {

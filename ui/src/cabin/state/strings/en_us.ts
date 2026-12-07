@@ -36,6 +36,7 @@ export const strings: Strings = {
   recommendedLane: 'Recommended lane',
   unavailableLane: 'Not on route',
   speedCamera: 'Speed camera',
+  speedLimitAhead: 'Ahead',
   northUp: 'North up',
   zoomIn: 'Zoom in',
   zoomOut: 'Zoom out',

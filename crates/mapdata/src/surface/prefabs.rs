@@ -784,7 +784,7 @@ mod tests {
         let length = (end[0] - start[0]).hypot(end[1] - start[1]);
         let direction = [(end[0] - start[0]) / length, (end[1] - start[1]) / length];
         let rotations = [[1.0, 0.0, 0.0, 0.0]; 2];
-        NavCurve { start, end, heights: [0.0, 0.0], start_direction: direction, end_direction: direction, rotations, length, next, trucks: true, semaphore: None }
+        NavCurve { start, end, heights: [0.0, 0.0], start_direction: direction, end_direction: direction, rotations, length, next, trucks: true, semaphore: None, traffic_rule: None }
     }
 
     fn point(neighbours: Vec<usize>) -> MapPoint {

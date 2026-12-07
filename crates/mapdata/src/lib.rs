@@ -44,6 +44,7 @@ pub mod sector;
 pub mod signs;
 pub mod sii;
 pub mod speed_cameras;
+pub mod speed_limits;
 pub mod surface;
 pub mod terrain;
 pub mod texture;

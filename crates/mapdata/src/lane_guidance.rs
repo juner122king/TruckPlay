@@ -147,6 +147,7 @@ mod tests {
             next: Vec::new(),
             trucks: true,
             semaphore: None,
+            traffic_rule: None,
         }
     }
     fn fork() -> Prefab {

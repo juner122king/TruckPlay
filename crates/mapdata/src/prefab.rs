@@ -30,8 +30,9 @@ const NAV_CURVE_SIZE: usize = 0x84;
 const CURVE_SMALL_VEHICLES: u32 = 0x20;
 const CURVE_LARGE_VEHICLES: u32 = 0x40;
 const NAV_CURVE_LINK_SLOTS: usize = 4;
-/// Where a navigation curve keeps the id of the semaphore on it (-1: none).
+/// Where a navigation curve keeps the id of the semaphore on it (-1: none), and its optional traffic rule token.
 const NAV_CURVE_SEMAPHORE: usize = 0x74;
+const NAV_CURVE_TRAFFIC_RULE: usize = 0x78;
 /// A semaphore: its position and rotation, its kind, its id (at 0x20, as lanes name it), its intervals and cycle,
 /// and its profile (a token, at 0x38).
 const SEMAPHORE_SIZE: usize = 0x54;
@@ -129,6 +130,9 @@ pub struct NavCurve {
     /// The profile (a token, `tr_sem_prof.*` without its prefix) of the semaphore on it, if one is: a toll booth's or
     /// a border gate's barrier, a crossing's traffic light ([`Prefab::passes_barrier`]).
     pub semaphore: Option<u64>,
+    /// The traffic rule (`traffic_rule.*`, a token without its prefix) attached to this curve, if any (e.g.
+    /// `cross_end`, `limit_30`).
+    pub traffic_rule: Option<u64>,
 }
 
 /// A corner of an area where the game does something as the player drives in (`hud_parking`: offers
@@ -450,6 +454,8 @@ fn parse_unguarded(data: &[u8]) -> Result<Prefab, PrefabError> {
             .collect();
         let semaphore = Reader::at(data, curve_offset + i * NAV_CURVE_SIZE + NAV_CURVE_SEMAPHORE).i32()?;
         let semaphore = u32::try_from(semaphore).ok().and_then(|id| semaphores.get(&id).copied());
+        let traffic_rule_raw = Reader::at(data, curve_offset + i * NAV_CURVE_SIZE + NAV_CURVE_TRAFFIC_RULE).u64()?;
+        let traffic_rule = (traffic_rule_raw != 0).then_some(traffic_rule_raw);
         curves.push(NavCurve {
             start,
             end,
@@ -461,6 +467,7 @@ fn parse_unguarded(data: &[u8]) -> Result<Prefab, PrefabError> {
             next,
             trucks,
             semaphore,
+            traffic_rule,
         });
     }
     Ok(Prefab { nodes, map_points, spawn_points, triggers, curves })
@@ -818,6 +825,7 @@ mod tests {
             next,
             trucks: true,
             semaphore: None,
+            traffic_rule: None,
         }
     }
 
@@ -878,6 +886,35 @@ mod tests {
         let mut only = plaza(vec![scale]);
         only.nodes = vec![node(vec![1], vec![]), node(vec![], vec![3])];
         assert_eq!(only.lanes(0, 1).map(|(chain, _)| chain), Some(vec![1, 2, 3]));
+    }
+
+    #[test]
+    fn reads_nav_curve_traffic_rule_from_binary_ppd() {
+        let mut data = vec![0u8; 0x800];
+        data[0..4].copy_from_slice(&SUPPORTED_VERSION.to_le_bytes());
+        data[4..8].copy_from_slice(&0u32.to_le_bytes()); // node_count
+        data[8..12].copy_from_slice(&1u32.to_le_bytes()); // curve_count
+        let curve_offset = 0x100usize;
+        let end_offset = curve_offset + NAV_CURVE_SIZE;
+        data[0x34..0x38].copy_from_slice(&(curve_offset as u32).to_le_bytes()); // curve_offset
+        for off in [0x38usize, 0x3c, 0x40, 0x44, 0x48, 0x4c, 0x50, 0x54, 0x58] {
+            data[off..off + 4].copy_from_slice(&(end_offset as u32).to_le_bytes());
+        }
+        data[curve_offset + 0x28..curve_offset + 0x2c].copy_from_slice(&1.0f32.to_le_bytes()); // start rot w
+        data[curve_offset + 0x38..curve_offset + 0x3c].copy_from_slice(&1.0f32.to_le_bytes()); // end rot w
+        data[curve_offset + 0x48..curve_offset + 0x4c].copy_from_slice(&10.0f32.to_le_bytes()); // length
+        for slot in 0..NAV_CURVE_LINK_SLOTS {
+            let s1 = curve_offset + 0x4c + slot * 4;
+            let s2 = curve_offset + 0x5c + slot * 4;
+            data[s1..s1 + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            data[s2..s2 + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        }
+        data[curve_offset + NAV_CURVE_SEMAPHORE..curve_offset + NAV_CURVE_SEMAPHORE + 4]
+            .copy_from_slice(&u32::MAX.to_le_bytes());
+        data[curve_offset + NAV_CURVE_TRAFFIC_RULE..curve_offset + NAV_CURVE_TRAFFIC_RULE + 8]
+            .copy_from_slice(&0x1234_5678_9abc_def0u64.to_le_bytes());
+        let parsed = parse(&data).unwrap();
+        assert_eq!(parsed.curves[0].traffic_rule, Some(0x1234_5678_9abc_def0));
     }
 
     #[test]

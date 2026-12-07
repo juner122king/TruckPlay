@@ -323,8 +323,12 @@ pub enum ItemData {
         /// Every sub-curve used (research, 2026-10-30).
         subcurves: Vec<SubCurve>,
     },
-    /// A roadside sign (`sign.*` in `def/world/sign*.sii`), placed at `node`.
-    RoadSide { dlc_guard: u8, sign_model: u64, node: u64 },
+    /// A roadside sign (`sign.*` in `def/world/sign*.sii`), placed at `node`, with an optional template
+    /// unit name (`sign_templ.*`).
+    RoadSide { dlc_guard: u8, sign_model: u64, node: u64, template: Option<String> },
+    /// A traffic rule area or boundary (`TRAFFIC_RULE`, item type 38): `city_area`, `zone_30`, `limit_*`,
+    /// `no_pl_limit`, etc.
+    TrafficRule { nodes: Vec<u64>, rule: u64, range: f32 },
     /// Everything else: stepped over.
     Other,
 }
@@ -782,6 +786,7 @@ fn parse_item(
             ItemData::Model { model, node, scale }
         }
         ROAD_SIDE => read_road_side(r, version, flags[1])?,
+        TRAFFIC_RULE => read_traffic_rule(r)?,
         _ => {
             skip_item(r, item_type, version)?;
             ItemData::Other
@@ -837,13 +842,6 @@ fn skip_item(r: &mut Reader, item_type: u32, version: u32) -> Result<(), ItemErr
         GARAGE => skip_counted(r, 0x1c, 8, 0)?,
         CUT_PLANE => skip_counted(r, 0, 8, 0)?,
         BUS_STOP => r.skip(0x18)?, // city, prefab, node
-        TRAFFIC_RULE => {
-            let tags = r.count()?;
-            r.skip_records(tags, 8)?;
-            let nodes = r.count()?;
-            r.skip_records(nodes, 8)?;
-            r.skip(0x0c)?; // rule and range
-        }
         TRAJECTORY => {
             let nodes = r.count()?;
             r.skip_records(nodes, 8)?;
@@ -941,7 +939,18 @@ pub(crate) fn skip_string(r: &mut Reader) -> Result<(), OutOfBounds> {
     r.skip(usize::try_from(len).unwrap_or(usize::MAX))
 }
 
-/// Road signs: sign model and node, then boards and optional per-sign overrides.
+/// Traffic rule areas or boundaries (`TRAFFIC_RULE`): polygon/node list, rule token, range.
+fn read_traffic_rule(r: &mut Reader) -> Result<ItemData, OutOfBounds> {
+    let tags = r.count()?;
+    r.skip_records(tags, 8)?;
+    let count = r.count()?;
+    let nodes = r.u64s(count)?;
+    let rule = r.u64()?;
+    let range = r.f32()?;
+    Ok(ItemData::TrafficRule { nodes, rule, range })
+}
+
+/// Road signs: sign model and node, then boards, template name, and optional per-sign overrides.
 fn read_road_side(r: &mut Reader, version: u32, dlc_guard: u8) -> Result<ItemData, OutOfBounds> {
     let sign_model = r.u64()?;
     let node = r.u64()?;
@@ -950,9 +959,10 @@ fn read_road_side(r: &mut Reader, version: u32, dlc_guard: u8) -> Result<ItemDat
     r.skip_records(boards.into(), 0x18)?;
     let template_len = r.u64()?;
     if template_len == 0 {
-        return Ok(ItemData::RoadSide { dlc_guard, sign_model, node });
+        return Ok(ItemData::RoadSide { dlc_guard, sign_model, node, template: None });
     }
-    r.skip(usize::try_from(template_len).unwrap_or(usize::MAX))?;
+    let template_bytes = r.bytes(usize::try_from(template_len).unwrap_or(usize::MAX))?;
+    let template = Some(String::from_utf8_lossy(template_bytes).into_owned());
     let board_overrides = if version >= BOARD_OVERRIDES { r.count()? } else { 0 };
     for _ in 0..board_overrides {
         r.skip(8)?; // area name
@@ -979,7 +989,7 @@ fn read_road_side(r: &mut Reader, version: u32, dlc_guard: u8) -> Result<ItemDat
             }
         }
     }
-    Ok(ItemData::RoadSide { dlc_guard, sign_model, node })
+    Ok(ItemData::RoadSide { dlc_guard, sign_model, node, template })
 }
 
 fn parse_node(r: &mut Reader) -> Result<Node, OutOfBounds> {
@@ -1284,5 +1294,37 @@ mod tests {
         let mut data = sector(SUPPORTED_VERSION, &[map_area(&[1, 2], 0, 0)], &[]);
         data.truncate(data.len() - 12);
         assert!(matches!(parse(&data), Err(SectorError::OutOfBounds(_))));
+    }
+
+    #[test]
+    fn reads_road_side_template_and_traffic_rule_items() {
+        let mut road_side = Vec::new();
+        road_side.extend(0xA1u64.to_le_bytes()); // sign_model
+        road_side.extend(0xB2u64.to_le_bytes()); // node
+        road_side.extend([0u8; 0x10]); // look, variant
+        road_side.push(0); // boards
+        let tpl = b"sign_templ.speed_60";
+        road_side.extend((tpl.len() as u64).to_le_bytes());
+        road_side.extend(tpl);
+        road_side.extend(0u32.to_le_bytes()); // board_overrides (v907 >= BOARD_OVERRIDES)
+        road_side.extend(0u32.to_le_bytes()); // sign_overrides
+
+        let mut traffic_rule = Vec::new();
+        traffic_rule.extend(0u32.to_le_bytes()); // tags
+        traffic_rule.extend(2u32.to_le_bytes()); // nodes count
+        traffic_rule.extend(0x11u64.to_le_bytes());
+        traffic_rule.extend(0x22u64.to_le_bytes());
+        traffic_rule.extend(0x33u64.to_le_bytes()); // rule token
+        traffic_rule.extend(15.5f32.to_le_bytes()); // range
+
+        let items = [
+            item(item_type::ROAD_SIDE, 1, [0, 3, 0, 0], &road_side),
+            item(item_type::TRAFFIC_RULE, 2, [0; 4], &traffic_rule),
+        ];
+        let parsed = parse(&sector(SUPPORTED_VERSION, &items, &[])).unwrap();
+        let ItemData::RoadSide { dlc_guard, sign_model, node, template } = &parsed.items[0].data else { panic!() };
+        assert_eq!((*dlc_guard, *sign_model, *node, template.as_deref()), (3, 0xA1, 0xB2, Some("sign_templ.speed_60")));
+        let ItemData::TrafficRule { nodes, rule, range } = &parsed.items[1].data else { panic!() };
+        assert_eq!((nodes.as_slice(), *rule, *range), (&[0x11, 0x22][..], 0x33, 15.5));
     }
 }
