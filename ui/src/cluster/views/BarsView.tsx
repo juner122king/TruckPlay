@@ -3,6 +3,7 @@ import { SpeedLimitSign } from '../components/DialGauge'
 import { GearBadge } from '../components/GearBadge'
 import {
   type ClusterState,
+  computeRpmScale,
   computeShiftHint,
   formatArrivalClock,
   formatDistance,
@@ -20,17 +21,17 @@ interface Props {
 const SPEED_TICKS = Array.from({ length: 21 }, (_, i) => i)
 
 export function BarsView({ state }: Props) {
-  const { telemetry: t, settings, profile, nav, mph, isAts, language } = state
+  const { telemetry: t, settings, profile, truck, engine, nav, mph, isAts, language } = state
   const zh = isZhLang(language)
   const spd = speedValue(t.speed, mph)
   const maxSpd = mph ? 90 : 140
   const spdPct = Math.min(100, (spd / maxSpd) * 100)
 
-  const rpmLimit = t.rpmLimit && t.rpmLimit > 800 ? t.rpmLimit : 2500
-  const maxRpm = Math.ceil(rpmLimit / 500) * 500
-  const rpmMajors = Math.max(5, Math.round(maxRpm / 500))
+  const rpm = computeRpmScale(t, engine, truck?.id)
+  const rpmMajors = rpm.majorTicks
   const rpmTickCount = rpmMajors * 4 + 1
-  const rpmPct = Math.min(100, (t.engineRpm / maxRpm) * 100)
+  const rpmRatio = Math.min(1, Math.max(0, t.engineRpm / rpm.maxRpm))
+  const rpmPct = rpmRatio * 100
 
   const evPower = Math.round(((t.effectiveThrottle ?? 0) - (t.effectiveBrake ?? 0) * 0.65) * 420)
   const evPct = Math.min(100, (Math.abs(evPower) / 450) * 100)
@@ -38,11 +39,11 @@ export function BarsView({ state }: Props) {
 
   const gear = formatGearLabel(t)
   const gearText = `${gear.mode}${gear.number}`
-  const shift = computeShiftHint(t)
+  const shift = computeShiftHint(t, engine, truck?.id)
   const cruise = t.cruiseControlSpeed > 0.5 ? speedValue(t.cruiseControlSpeed, mph) : null
   const cruisePct = cruise != null ? Math.min(100, (cruise / maxSpd) * 100) : null
   const rightPct = profile.electric ? evPct : rpmPct
-  const isRed = !profile.electric && rpmPct >= 80
+  const isRed = !profile.electric && rpmRatio >= rpm.redlineStart
   const arrivalClock = formatArrivalClock(t.gameTime, t.multiplayerTimeOffset, t.navigationTime)
 
   return (
@@ -158,8 +159,23 @@ export function BarsView({ state }: Props) {
 
         <div className="cl-linear-scale">
           <div className="cl-linear-track">
-            {!profile.electric && <span className="cl-linear-eco" aria-hidden="true" />}
-            {!profile.electric && <span className="cl-linear-redzone" aria-hidden="true" />}
+            {!profile.electric && (
+              <span
+                className="cl-linear-eco"
+                style={{
+                  left: `${(rpm.ecoBand[0] * 100).toFixed(2)}%`,
+                  width: `${((rpm.ecoBand[1] - rpm.ecoBand[0]) * 100).toFixed(2)}%`,
+                }}
+                aria-hidden="true"
+              />
+            )}
+            {!profile.electric && (
+              <span
+                className="cl-linear-redzone"
+                style={{ left: `${(rpm.redlineStart * 100).toFixed(2)}%` }}
+                aria-hidden="true"
+              />
+            )}
             <div
               className="cl-linear-fill"
               style={{
@@ -178,7 +194,7 @@ export function BarsView({ state }: Props) {
                   <i key={idx} className={idx % 5 === 0 ? 'cl-ruler-major' : 'cl-ruler-minor'} />
                 ))
               : Array.from({ length: rpmTickCount }, (_, idx) => {
-                  const isRedTick = idx / (rpmTickCount - 1) >= 0.8
+                  const isRedTick = idx / (rpmTickCount - 1) >= rpm.redlineStart
                   return (
                     <i
                       key={idx}
@@ -198,10 +214,11 @@ export function BarsView({ state }: Props) {
               </>
             ) : (
               Array.from({ length: rpmMajors + 1 }, (_, i) => {
-                const isLast = i === rpmMajors
-                const label = i * 5
+                const frac = i / rpmMajors
+                const isRedLabel = frac >= rpm.redlineStart
+                const label = Math.round((i * rpm.tickStep) / 100)
                 return (
-                  <span key={label} className={isLast ? 'cl-label-red' : undefined}>
+                  <span key={label} className={isRedLabel ? 'cl-label-red' : undefined}>
                     {label}
                   </span>
                 )

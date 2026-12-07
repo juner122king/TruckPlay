@@ -20,12 +20,12 @@ interface Props {
 }
 
 export const DriveRail = memo(function DriveRail({ state, variant = 'inline', showEta = false }: Props) {
-  const { telemetry: t, settings, nav, mph, isAts, language } = state
+  const { telemetry: t, settings, truck, engine, nav, mph, isAts, language } = state
   const zh = isZhLang(language)
   const spd = speedValue(t.speed, mph)
   const gear = formatGearLabel(t)
   const gearText = `${gear.mode}${gear.number}`
-  const shiftHint = computeShiftHint(t)
+  const shiftHint = computeShiftHint(t, engine, truck?.id)
   const arrivalClock = formatArrivalClock(t.gameTime, t.multiplayerTimeOffset, t.navigationTime)
   const hasRoute = t.navigationDistance > 50 || t.navigationTime > 0
 

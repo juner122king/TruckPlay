@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_CLUSTER_SETTINGS, GAMEPLAY_EVENT_TOLLGATE_PAID } from '../../shared/host'
+import { DEFAULT_CLUSTER_SETTINGS, type EngineProfile, GAMEPLAY_EVENT_TOLLGATE_PAID } from '../../shared/host'
 import {
   CLUSTER_THEME_PRESETS,
   findMatchingThemePreset,
@@ -14,6 +14,7 @@ import {
   assistLiveRef,
   buildDevIdleState,
   computeMediaPosition,
+  computeRpmScale,
   computeShiftHint,
   createDemoState,
   formatArrivalClock,
@@ -477,5 +478,106 @@ describe('clusterStore Zustand slices and assistLiveRef isolation', () => {
     // 50 mph limit (22.35 m/s): 53 mph is tolerated, 54 mph triggers overspeed
     expect(isOverspeed(53 / 2.236936, 50 / 2.236936, true)).toBe(false)
     expect(isOverspeed(54 / 2.236936, 50 / 2.236936, true)).toBe(true)
+  })
+
+  it('derives dynamic RPM eco-band and redline from EngineProfile with staleness guard and fallback', () => {
+    const dafEngine: EngineProfile = {
+      vehicleId: 'vehicle.daf.2021',
+      dataPath: '/def/vehicle/truck/daf.2021/engine/mx13_390.sii',
+      torque: 2550,
+      rpmIdle: 550,
+      rpmLimit: 2100,
+      ecoRpm: [875, 1300],
+      redlineRpm: 1800,
+      rpmRangeLowGear: [700, 1400],
+      rpmRangeHighGear: [900, 1300],
+      rpmRangePower: [1400, 1800],
+      source: 'torqueCurve',
+    }
+    const dafScale = computeRpmScale({ ...EMPTY_TELEMETRY, rpmLimit: 2100 }, dafEngine, 'vehicle.daf.2021')
+    expect(dafScale.fromEngineConfig).toBe(true)
+    expect(dafScale.maxRpm).toBe(2500)
+    expect(dafScale.majorTicks).toBe(5)
+    expect(dafScale.ecoBand[0]).toBeCloseTo(875 / 2500, 4)
+    expect(dafScale.ecoBand[1]).toBeCloseTo(1300 / 2500, 4)
+    expect(dafScale.redlineStart).toBeCloseTo(1800 / 2500, 4)
+
+    // Staleness guard: mismatched vehicleId or mismatched telemetry.rpmLimit falls back cleanly
+    const wrongTruck = computeRpmScale({ ...EMPTY_TELEMETRY, rpmLimit: 2100 }, dafEngine, 'vehicle.scania.s_2016')
+    expect(wrongTruck.fromEngineConfig).toBe(false)
+
+    const swappedEngine = computeRpmScale({ ...EMPTY_TELEMETRY, rpmLimit: 2500 }, dafEngine, 'vehicle.daf.2021')
+    expect(swappedEngine.fromEngineConfig).toBe(false)
+    expect(swappedEngine.ecoRpm).toEqual([1050, 1550])
+    expect(swappedEngine.redlineRpm).toBe(2125)
+
+    // High-revving car mod uses 1000 RPM tick step so ticks stay uncluttered
+    const carEngine: EngineProfile = {
+      vehicleId: 'vehicle.car.mod',
+      dataPath: '/def/vehicle/truck/car.mod/engine/v8.sii',
+      torque: 650,
+      rpmIdle: 750,
+      rpmLimit: 6500,
+      ecoRpm: [2800, 4825],
+      redlineRpm: 5525,
+      source: 'torqueCurve',
+    }
+    const carScale = computeRpmScale({ ...EMPTY_TELEMETRY, rpmLimit: 6500 }, carEngine, 'vehicle.car.mod')
+    expect(carScale.fromEngineConfig).toBe(true)
+    expect(carScale.tickStep).toBe(1000)
+    expect(carScale.maxRpm).toBe(7000)
+    expect(carScale.majorTicks).toBe(7)
+    expect(carScale.ecoBand[0]).toBeCloseTo(2800 / 7000, 4)
+    expect(carScale.ecoBand[1]).toBeCloseTo(4825 / 7000, 4)
+  })
+
+  it('aligns shift hints with fitted EngineProfile shift ranges and resets engine on truck switch', () => {
+    const dafEngine: EngineProfile = {
+      vehicleId: 'vehicle.daf.2021',
+      dataPath: '/def/vehicle/truck/daf.2021/engine/mx13_390.sii',
+      rpmIdle: 550,
+      rpmLimit: 2100,
+      ecoRpm: [875, 1300],
+      redlineRpm: 1800,
+      rpmRangeLowGear: [700, 1400],
+      rpmRangeHighGear: [900, 1300],
+      rpmRangePower: [1400, 1800],
+      source: 'torqueCurve',
+    }
+    // Upshift near DAF's 1800 RPM redline (1710 RPM)
+    expect(
+      computeShiftHint(
+        { ...EMPTY_TELEMETRY, engineEnabled: true, gear: 10, forwardGears: 12, rpmLimit: 2100, engineRpm: 1750 },
+        dafEngine,
+        'vehicle.daf.2021',
+      ),
+    ).toBe('up')
+    // Downshift below high-gear range lower bound (~810 RPM)
+    expect(
+      computeShiftHint(
+        {
+          ...EMPTY_TELEMETRY,
+          engineEnabled: true,
+          gear: 10,
+          forwardGears: 12,
+          rpmLimit: 2100,
+          engineRpm: 780,
+          speed: 12,
+        },
+        dafEngine,
+        'vehicle.daf.2021',
+      ),
+    ).toBe('down')
+
+    resetClusterStore()
+    applyClusterHostMessage({ type: 'truckEngine', data: dafEngine })
+    expect(useClusterStore.getState().engine).toEqual(dafEngine)
+
+    // Switching to another truck clears the prior truck's engine profile
+    applyClusterHostMessage({
+      type: 'truck',
+      data: { brandId: 'scania', brand: 'Scania', id: 'vehicle.scania.s_2016', name: 'S 770' },
+    })
+    expect(useClusterStore.getState().engine).toBeNull()
   })
 })

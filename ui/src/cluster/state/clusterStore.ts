@@ -12,6 +12,7 @@ import {
   type ClusterNavSnapshot,
   type ClusterProfile,
   type ClusterSettings,
+  type EngineProfile,
   type GameplayEvent,
   type GameWeather,
   type HostMessage,
@@ -79,6 +80,7 @@ export interface ClusterState {
   language: string
   telemetry: Telemetry
   truck: TruckInfo | null
+  engine: EngineProfile | null
   job: JobInfo | null
   weather: GameWeather | null
   semaphores: SemaphoreInfo[]
@@ -270,6 +272,19 @@ export function createDemoState(overrides?: Partial<ClusterState>): ClusterState
       id: 'vehicle.scania.s_2016',
       name: 'S 770 V8',
     },
+    engine: {
+      vehicleId: 'vehicle.scania.s_2016',
+      dataPath: '/def/vehicle/truck/scania.s_2016/engine/dc16_770.sii',
+      torque: 3700,
+      rpmIdle: 550,
+      rpmLimit: 2500,
+      ecoRpm: [950, 1500],
+      redlineRpm: 2050,
+      rpmRangeLowGear: [700, 1500],
+      rpmRangeHighGear: [1000, 1500],
+      rpmRangePower: [1550, 1950],
+      source: 'torqueCurve',
+    },
     job: {
       active: true,
       cargoLoaded: true,
@@ -428,15 +443,100 @@ export function formatGearLabel(telemetry: Telemetry): { mode: string; number: s
   return { mode: isManual ? 'M' : 'D', number: String(g) }
 }
 
+export interface RpmScale {
+  rpmLimit: number
+  maxRpm: number
+  majorTicks: number
+  tickStep: number
+  ecoRpm: [number, number]
+  /** Normalized `[start, end]` (0..1) relative to `maxRpm`. */
+  ecoBand: [number, number]
+  redlineRpm: number
+  /** Normalized redline start (0..1) relative to `maxRpm`. */
+  redlineStart: number
+  fromEngineConfig: boolean
+}
+
+function isEngineFreshFor(
+  engine: EngineProfile | null | undefined,
+  telemetry: Telemetry,
+  truckId?: string | null,
+): engine is EngineProfile {
+  if (!engine) return false
+  if (truckId && engine.vehicleId && engine.vehicleId !== truckId) return false
+  if (telemetry.rpmLimit && telemetry.rpmLimit > 800 && Math.abs(engine.rpmLimit - telemetry.rpmLimit) > 50) {
+    return false
+  }
+  return engine.rpmLimit > 800 && engine.ecoRpm[1] > engine.ecoRpm[0]
+}
+
+/**
+ * Computes tachometer ceiling, tick divisions, optimal RPM eco-band, and redline threshold from the fitted
+ * `EngineProfile` (parsed from the truck's `.sii` definition), falling back cleanly to `telemetry.rpmLimit`
+ * when the truck isn't in `game.sii` yet or `rpmLimit` has changed prior to autosave.
+ */
+export function computeRpmScale(
+  telemetry: Telemetry,
+  engine?: EngineProfile | null,
+  truckId?: string | null,
+): RpmScale {
+  const validEngine = isEngineFreshFor(engine, telemetry, truckId) ? engine : null
+  const rpmLimit =
+    telemetry.rpmLimit && telemetry.rpmLimit > 800 ? telemetry.rpmLimit : validEngine ? validEngine.rpmLimit : 2500
+  const tickStep = rpmLimit > 3500 ? 1000 : 500
+  const maxRpm = Math.max(tickStep * 5, Math.ceil(rpmLimit / tickStep) * tickStep)
+  const majorTicks = Math.max(5, Math.round(maxRpm / tickStep))
+
+  const ecoRpm: [number, number] = validEngine
+    ? [validEngine.ecoRpm[0], validEngine.ecoRpm[1]]
+    : [Math.round((rpmLimit * 0.42) / 25) * 25, Math.round((rpmLimit * 0.62) / 25) * 25]
+  const rawRedline = validEngine ? validEngine.redlineRpm : Math.round((rpmLimit * 0.85) / 25) * 25
+  const redlineRpm = Math.max(ecoRpm[1] + 100, Math.min(rpmLimit * 0.95, rawRedline))
+
+  const ecoStart = Math.max(0.05, Math.min(0.85, ecoRpm[0] / maxRpm))
+  const ecoEnd = Math.max(ecoStart + 0.04, Math.min(0.92, ecoRpm[1] / maxRpm))
+  const redlineStart = Math.max(ecoEnd + 0.04, Math.min(0.96, redlineRpm / maxRpm))
+
+  return {
+    rpmLimit,
+    maxRpm,
+    majorTicks,
+    tickStep,
+    ecoRpm,
+    ecoBand: [ecoStart, ecoEnd],
+    redlineRpm,
+    redlineStart,
+    fromEngineConfig: validEngine !== null,
+  }
+}
+
 /** Suggests upshift/downshift for manual/sequential gearboxes (or high-load automatic climbing). */
-export function computeShiftHint(telemetry: Telemetry): 'up' | 'down' | null {
+export function computeShiftHint(
+  telemetry: Telemetry,
+  engine?: EngineProfile | null,
+  truckId?: string | null,
+): 'up' | 'down' | null {
   if (!telemetry.engineEnabled || telemetry.gear <= 0) return null
-  const limit = telemetry.rpmLimit && telemetry.rpmLimit > 800 ? telemetry.rpmLimit : 2500
+  const validEngine = isEngineFreshFor(engine, telemetry, truckId) ? engine : null
+  const limit = telemetry.rpmLimit && telemetry.rpmLimit > 800 ? telemetry.rpmLimit : (validEngine?.rpmLimit ?? 2500)
   const maxGear = telemetry.forwardGears && telemetry.forwardGears > 0 ? telemetry.forwardGears : 12
-  if (telemetry.engineRpm >= limit * 0.8 && telemetry.gear < maxGear) return 'up'
+
+  let upRpm = limit * 0.8
+  let downRpm = limit * 0.36
+  if (validEngine) {
+    const isHighGear = telemetry.gear > Math.ceil(maxGear * 0.4)
+    const configuredRange = isHighGear
+      ? (validEngine.rpmRangeHighGear ?? validEngine.rpmRangeLowGear)
+      : (validEngine.rpmRangeLowGear ?? validEngine.rpmRangeHighGear)
+    upRpm = Math.min(limit * 0.92, Math.max(validEngine.ecoRpm[1] + 150, validEngine.redlineRpm * 0.95))
+    const rawDown = configuredRange ? configuredRange[0] * 0.9 : Math.min(validEngine.ecoRpm[0] * 0.85, limit * 0.36)
+    downRpm = Math.max(validEngine.rpmIdle + 120, Math.min(rawDown, validEngine.ecoRpm[0] - 50))
+  }
+
+  if (telemetry.engineRpm >= upRpm && telemetry.gear < maxGear) return 'up'
   if (
     telemetry.engineRpm > 300 &&
-    telemetry.engineRpm <= limit * 0.36 &&
+    telemetry.engineRpm <= downRpm &&
     telemetry.gear > 1 &&
     Math.abs(telemetry.speed) > 3
   ) {
@@ -1126,6 +1226,7 @@ function createInitialState(inHost: boolean): ClusterState {
       language: 'zh_cn',
       telemetry: { ...EMPTY_TELEMETRY },
       truck: null,
+      engine: null,
       job: null,
       weather: null,
       semaphores: [],
@@ -1580,10 +1681,17 @@ export function applyClusterHostMessage(msg: HostMessage, now = Date.now()): voi
       return
     }
     case 'truck': {
+      const nextId = msg.data.id
+      const keepEngine = prev.engine && prev.engine.vehicleId === nextId ? prev.engine : null
       useClusterStore.setState({
         truck: msg.data,
+        engine: keepEngine,
         ...(prev.gameKind ? {} : { isAts: isAtsBrandOrVehicle(msg.data, prev.mph) }),
       })
+      return
+    }
+    case 'truckEngine': {
+      useClusterStore.setState({ engine: msg.data })
       return
     }
     case 'job': {

@@ -20,6 +20,7 @@ pub mod data;
 pub mod dependencies;
 pub mod dlc;
 pub mod economy;
+pub mod engine;
 pub mod export;
 pub mod files;
 pub mod gdeflate;

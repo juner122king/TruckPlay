@@ -446,6 +446,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     // moment the player gets in (`speakers::coach`: its model and axles; never the save).
     let mut coach_sets: Option<(Vec<speakers::Speaker>, Vec<speakers::Speaker>)> = None;
     let mut player_messages: Vec<String> = Vec::new();
+    // Latest fitted engine configuration (`truckEngine`), kept to replay on cluster/cabin page reload.
+    let mut engine_message: Option<String> = None;
     // Latest Freight Market snapshot, kept separately so it is sent only to the cabin WebView (never the cluster).
     let mut job_market_message: Option<String> = None;
     // The game's GPS route, and the truck's progress along it, kept to send again when the page reloads.
@@ -666,6 +668,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
             if let Some(truck) = &last_truck {
                 cluster_host.post_json(&typed_data_message("truck", truck));
+            }
+            if let Some(msg) = &engine_message {
+                cluster_host.post_json(msg);
             }
             if let Some(job) = &last_job {
                 cluster_host.post_json(&typed_data_message("job", job));
@@ -1374,6 +1379,12 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         while let Ok(found) = player_watch.speakers.try_recv() {
             part_speakers = Some(found);
         }
+        while let Ok(found) = player_watch.engines.try_recv() {
+            let msg = typed_data_message("truckEngine", &found.engine);
+            let _ = webview.post_raw(&msg);
+            cluster_host.post_json(&msg);
+            engine_message = Some(msg);
+        }
         while let Ok(market) = player_watch.job_markets.try_recv() {
             let msg = typed_data_message("jobMarket", &market);
             let _ = webview.post_raw(&msg);
@@ -1498,8 +1509,12 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     if let Some(message) = &customize_message {
                         let _ = webview.post_raw(message);
                     }
-                    for message in
-                        player_messages.iter().chain(&job_market_message).chain(route).chain(&weather_message)
+                    for message in player_messages
+                        .iter()
+                        .chain(&engine_message)
+                        .chain(&job_market_message)
+                        .chain(route)
+                        .chain(&weather_message)
                     {
                         let _ = webview.post_raw(message);
                     }
@@ -2930,7 +2945,15 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 && let Some(telemetry) = plugin.telemetry.read()
                 && last_telemetry != Some(telemetry)
             {
+                let rpm_limit_changed = last_telemetry.is_some_and(|prev| {
+                    prev.rpm_limit > 800.0
+                        && telemetry.rpm_limit > 800.0
+                        && (prev.rpm_limit - telemetry.rpm_limit).abs() > 1.0
+                });
                 last_telemetry = Some(telemetry);
+                if rpm_limit_changed {
+                    player_watch.request_refresh(Duration::from_secs(5));
+                }
                 let msg = typed_data_message("telemetry", &telemetry);
                 let _ = webview.post_raw(&msg);
                 cluster_host.post_json(&msg);
@@ -2969,6 +2992,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     log!("speakers: {id} ({plate}): no coach body on {} axles", truck.axles);
                 }
                 player_watch.truck(truck);
+                if truck != TruckInfo::default() {
+                    player_watch.request_refresh(Duration::from_secs(5));
+                }
                 let msg = typed_data_message("truck", &truck);
                 let _ = webview.post_raw(&msg);
                 cluster_host.post_json(&msg);

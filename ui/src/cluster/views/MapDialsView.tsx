@@ -10,13 +10,13 @@ interface Props {
 }
 
 export function MapDialsView({ state, preview = false, sweepProgress = null }: Props) {
-  const { telemetry: t, settings, nav, mph, isAts } = state
+  const { telemetry: t, settings, truck, engine, nav, mph, isAts } = state
   const spd = speedValue(t.speed, mph)
   const maxSpd = mph ? 90 : 140
   const cruiseSpd = t.cruiseControlSpeed > 0.5 ? speedValue(t.cruiseControlSpeed, mph) : null
   const gear = formatGearLabel(t)
   const gearText = `${gear.mode}${gear.number}`
-  const shiftHint = computeShiftHint(t)
+  const shiftHint = computeShiftHint(t, engine, truck?.id)
 
   const speedLimitSlot = settings.showSpeedLimit ? (
     <SpeedLimitSign

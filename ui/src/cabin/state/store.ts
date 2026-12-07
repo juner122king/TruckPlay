@@ -7,6 +7,7 @@ import {
   type ClusterStatus,
   type CompanySnapshot,
   DEFAULT_CLUSTER_SETTINGS,
+  type EngineProfile,
   type Equalizer,
   FLAT,
   type HostMessage,
@@ -477,6 +478,7 @@ export interface LiveState {
   mapPreparation: { state: string; cached: boolean } | null
   telemetry: Telemetry | null
   truck: TruckInfo | null
+  truckEngine: EngineProfile | null
   /** The player's job (`null`: none). */
   job: JobInfo | null
   /** The kind of screen the game draws WestPlay on; `null` until it has drawn one. */
@@ -569,6 +571,7 @@ export interface Nearby {
 export const useLive = create<LiveState>()(() => ({
   telemetry: null,
   truck: previewTruck(),
+  truckEngine: null,
   job: null,
   screenLayout: previewLayout(),
   ownedGarages: [],
@@ -743,8 +746,15 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
         }
         break
       }
-      case 'truck':
-        useLive.setState({ truck: hasTruck(message.data) ? message.data : null })
+      case 'truck': {
+        const nextTruck = hasTruck(message.data) ? message.data : null
+        const prevEngine = useLive.getState().truckEngine
+        const keepEngine = nextTruck && prevEngine && prevEngine.vehicleId === nextTruck.id ? prevEngine : null
+        useLive.setState({ truck: nextTruck, truckEngine: keepEngine })
+        break
+      }
+      case 'truckEngine':
+        useLive.setState({ truckEngine: message.data })
         break
       case 'job': {
         useLive.setState({ job: message.data.active ? message.data : null })

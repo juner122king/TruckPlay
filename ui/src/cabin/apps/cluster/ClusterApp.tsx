@@ -168,6 +168,7 @@ function ClusterLivePreview({ lang, settings }: { lang: string; settings: Cluste
     return {
       telemetry: s.telemetry,
       truck: s.truck,
+      truckEngine: s.truckEngine,
       job: s.job,
       weather: s.weather,
       mph: s.mph,
@@ -189,6 +190,7 @@ function ClusterLivePreview({ lang, settings }: { lang: string; settings: Cluste
       setLiveSnap({
         telemetry: s.telemetry,
         truck: s.truck,
+        truckEngine: s.truckEngine,
         job: s.job,
         weather: s.weather,
         mph: s.mph,
@@ -200,6 +202,7 @@ function ClusterLivePreview({ lang, settings }: { lang: string; settings: Cluste
       if (
         s.telemetry === p.telemetry &&
         s.truck === p.truck &&
+        s.truckEngine === p.truckEngine &&
         s.job === p.job &&
         s.weather === p.weather &&
         s.mph === p.mph &&
@@ -246,6 +249,7 @@ function ClusterLivePreview({ lang, settings }: { lang: string; settings: Cluste
         ...demo,
         telemetry: liveSnap.telemetry,
         truck: liveSnap.truck ?? demo.truck,
+        engine: liveSnap.truckEngine,
         job: liveSnap.job ?? demo.job,
         weather: liveSnap.weather ?? demo.weather,
         routeId: liveSnap.route?.id ?? null,

@@ -214,6 +214,24 @@ export interface ClusterStatus {
   vehicle: string | null
 }
 
+/** Which `accessory_engine_data` attribute produced `EngineProfile.ecoRpm`. */
+export type EngineBandSource = 'torqueCurve' | 'highGearRange' | 'lowGearRange' | 'rpmLimitFallback'
+
+/** Fitted engine RPM & torque parameters parsed from the truck's `accessory_engine_data` `.sii` definition. */
+export interface EngineProfile {
+  vehicleId: string
+  dataPath: string
+  torque?: number | null
+  rpmIdle: number
+  rpmLimit: number
+  ecoRpm: [number, number]
+  redlineRpm: number
+  rpmRangeLowGear?: [number, number] | null
+  rpmRangeHighGear?: [number, number] | null
+  rpmRangePower?: [number, number] | null
+  source: EngineBandSource
+}
+
 /** Single-player AI vehicle published from Prism3D memory (`westplay_shared::cluster::TrafficVehicle`). */
 export interface TrafficVehicle {
   id: number
@@ -512,6 +530,7 @@ export type HostMessage =
   | { type: 'mediaResource'; app: MediaApp; generation: number; resident: boolean }
   | { type: 'telemetry'; data: Telemetry }
   | { type: 'truck'; data: TruckInfo }
+  | { type: 'truckEngine'; data: EngineProfile | null }
   | { type: 'job'; data: JobInfo }
   | { type: 'gameplayEvent'; data: GameplayEvent }
   /** `null` until the game has drawn a WestPlay screen. Checked against the known ids on arrival. */

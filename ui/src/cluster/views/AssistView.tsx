@@ -3,6 +3,7 @@ import { DialGauge, SpeedLimitSign } from '../components/DialGauge'
 import { NavGuidance } from '../components/NavGuidance'
 import {
   type ClusterState,
+  computeRpmScale,
   computeShiftHint,
   formatGearLabel,
   isZhLang,
@@ -17,19 +18,17 @@ interface Props {
   topSlotOccupied?: boolean
 }
 
-const RPM_ECO_BAND: [number, number] = [0.4, 0.62]
 const formatRpmHundred = (v: number): string => String(Math.round(v / 100))
 
 export function AssistView({ state, preview = false, sweepProgress = null, topSlotOccupied = false }: Props) {
-  const { telemetry: t, settings, profile, nav, mph, isAts, language } = state
+  const { telemetry: t, settings, profile, truck, engine, nav, mph, isAts, language } = state
   const zh = isZhLang(language)
   const spd = speedValue(t.speed, mph)
   const maxSpd = mph ? 90 : 140
-  const rpmLimit = t.rpmLimit && t.rpmLimit > 800 ? t.rpmLimit : 2500
-  const maxRpm = Math.ceil(rpmLimit / 500) * 500
+  const rpm = computeRpmScale(t, engine, truck?.id)
   const gear = formatGearLabel(t)
   const gearText = `${gear.mode}${gear.number}`
-  const shiftHint = computeShiftHint(t)
+  const shiftHint = computeShiftHint(t, engine, truck?.id)
   const cruiseSpd = t.cruiseControlSpeed > 0.5 ? speedValue(t.cruiseControlSpeed, mph) : null
   const evPower = Math.round(((t.effectiveThrottle ?? 0) - (t.effectiveBrake ?? 0) * 0.65) * 420)
 
@@ -81,16 +80,16 @@ export function AssistView({ state, preview = false, sweepProgress = null, topSl
         ) : (
           <DialGauge
             value={Math.round(t.engineRpm)}
-            max={maxRpm}
+            max={rpm.maxRpm}
             label="×100 RPM"
             accent={settings.accentColor}
             style={settings.gaugeStyle}
             sweepProgress={sweepProgress}
-            ecoBand={RPM_ECO_BAND}
-            redlineStart={0.8}
+            ecoBand={rpm.ecoBand}
+            redlineStart={rpm.redlineStart}
             badge={settings.showGear ? gearText : null}
             shiftHint={shiftHint}
-            majorTicks={Math.max(5, Math.round(maxRpm / 500))}
+            majorTicks={rpm.majorTicks}
             tickFormatter={formatRpmHundred}
           />
         )}

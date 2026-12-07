@@ -14,6 +14,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use westplay_mapdata::economy::{self, EconomyCatalog, JobMarketSnapshot, SnapshotMeta};
+use westplay_mapdata::engine::EngineProfile;
 use westplay_mapdata::locale;
 use westplay_mapdata::save::{self, CompanySnapshot, Garages, RawJobMarket};
 use westplay_setup::game::Kind;
@@ -61,6 +62,13 @@ pub struct PartSpeakers {
     pub speakers: Option<Vec<Speaker>>,
 }
 
+/// Fitted engine configuration for the current truck (`None` when not found in `game.sii` or unreadable).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TruckEngine {
+    pub truck: TruckInfo,
+    pub engine: Option<EngineProfile>,
+}
+
 enum WatchCommand {
     Truck(Box<TruckInfo>),
     Refresh(Duration),
@@ -78,6 +86,7 @@ struct CatalogKey {
 pub struct PlayerWatch {
     pub updates: Receiver<Player>,
     pub speakers: Receiver<PartSpeakers>,
+    pub engines: Receiver<TruckEngine>,
     pub job_markets: Receiver<JobMarketSnapshot>,
     commands: Sender<WatchCommand>,
 }
@@ -103,6 +112,7 @@ impl PlayerWatch {
     pub fn start(bridge: Arc<BridgeMapping>, initial_ui_language: Option<String>) -> Self {
         let (sender, updates) = mpsc::channel();
         let (speakers_sender, speakers) = mpsc::channel();
+        let (engine_sender, engines) = mpsc::channel();
         let (market_sender, job_markets) = mpsc::channel();
         let (commands, cmd_rx) = mpsc::channel::<WatchCommand>();
         let _ = std::thread::Builder::new().name("westplay-player".into()).spawn(move || {
@@ -124,6 +134,7 @@ impl PlayerWatch {
             let mut saved: Vec<SavedTruck> = Vec::new();
             let mut mod_files: Vec<PathBuf> = Vec::new();
             let mut found_from: Option<(TruckInfo, Option<SavedTruck>, Vec<PathBuf>)> = None;
+            let mut found_engine_from: Option<(String, Option<String>, Vec<PathBuf>)> = None;
             loop {
                 let game_connected = bridge.bridge().plugin.pid.load(Ordering::Relaxed) != 0;
                 if let Some(played) = Kind::of_bridge(bridge.bridge().plugin.game.load(Ordering::Acquire))
@@ -133,7 +144,8 @@ impl PlayerWatch {
                     documents = places::game_documents(kind);
                     game = game::find(kind).into_iter().next();
                     // Its saves, its trucks, its mods, and its economy catalog, from the start.
-                    (last, saved, mod_files, found_from) = (None, Vec::new(), Vec::new(), None);
+                    (last, saved, mod_files, found_from, found_engine_from) =
+                        (None, Vec::new(), Vec::new(), None, None);
                     (catalog_key, last_market) = (None, None);
                     catalog = EconomyCatalog::fallback(kind == Kind::Ats);
                     log!("player: {} ({:?})", kind.name(), documents.as_deref().map(Path::display));
@@ -253,16 +265,26 @@ impl PlayerWatch {
                         }
                     }
                 }
-                // The speakers of the truck's parts, found again when the truck, its parts or the mods change.
-                if let (Some(truck), Some(game)) = (truck, game.as_ref())
-                    && speakers::by_parts(truck.id.as_str())
-                {
+                // The speakers and engine configuration of the truck's parts, found again when the truck, its parts,
+                // or the active mods change.
+                if let (Some(truck), Some(game)) = (truck, game.as_ref()) {
                     let saved_truck = fitted::find(&saved, &truck).cloned();
-                    let from = (truck, saved_truck, mod_files.clone());
-                    if found_from.as_ref() != Some(&from) {
-                        let speakers = part_speakers(&truck, from.1.as_ref(), &game.dir, &mod_files);
-                        found_from = Some(from);
-                        if speakers_sender.send(PartSpeakers { truck, speakers }).is_err() {
+                    if speakers::by_parts(truck.id.as_str()) {
+                        let from = (truck, saved_truck.clone(), mod_files.clone());
+                        if found_from.as_ref() != Some(&from) {
+                            let speakers = part_speakers(&truck, from.1.as_ref(), &game.dir, &mod_files);
+                            found_from = Some(from);
+                            if speakers_sender.send(PartSpeakers { truck, speakers }).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    let engine_path = saved_truck.as_ref().and_then(fitted::engine_part).map(str::to_owned);
+                    let engine_key = (truck.id.as_str().to_owned(), engine_path, mod_files.clone());
+                    if found_engine_from.as_ref() != Some(&engine_key) {
+                        let engine = part_engine(&truck, saved_truck.as_ref(), &game.dir, &mod_files);
+                        found_engine_from = Some(engine_key);
+                        if engine_sender.send(TruckEngine { truck, engine }).is_err() {
                             return;
                         }
                     }
@@ -325,7 +347,7 @@ impl PlayerWatch {
                 }
             }
         });
-        Self { updates, speakers, job_markets, commands }
+        Self { updates, speakers, engines, job_markets, commands }
     }
 }
 
@@ -392,6 +414,49 @@ fn part_speakers(
         }
         Err(error) => {
             log!("speakers: {name}: its parts couldn't be read: {error}");
+            None
+        }
+    }
+}
+
+/// Reads the fitted engine's [`EngineProfile`] for `truck` from game/mod archives; `None` if unsaved or unreadable.
+fn part_engine(
+    truck: &TruckInfo,
+    saved: Option<&SavedTruck>,
+    game_dir: &Path,
+    mod_files: &[PathBuf],
+) -> Option<EngineProfile> {
+    let vehicle_id = truck.id.as_str();
+    if vehicle_id.is_empty() {
+        return None;
+    }
+    let saved = saved?;
+    let engine_path = fitted::engine_part(saved)?;
+    let started = Instant::now();
+    let found = fitted::mount_for_engine(game_dir, mod_files, &saved.model, engine_path)
+        .and_then(|files| fitted::engine_profile(&files, saved, vehicle_id));
+    let took_ms = started.elapsed().as_secs_f32() * 1000.0;
+    match found {
+        Ok(Some(profile)) => {
+            log!(
+                "engine: {} ({}) eco={:.0}-{:.0} red={:.0} limit={:.0} ({:?}) in {:.0} ms",
+                vehicle_id,
+                profile.data_path,
+                profile.eco_rpm[0],
+                profile.eco_rpm[1],
+                profile.redline_rpm,
+                profile.rpm_limit,
+                profile.source,
+                took_ms
+            );
+            Some(profile)
+        }
+        Ok(None) => {
+            log!("engine: {vehicle_id}: {engine_path} had no engine unit ({took_ms:.0} ms)");
+            None
+        }
+        Err(error) => {
+            log!("engine: {vehicle_id}: couldn't read {engine_path}: {error}");
             None
         }
     }

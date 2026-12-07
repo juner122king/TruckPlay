@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use westplay_mapdata::archive::Archive;
 use westplay_mapdata::buildings::{self, Locator};
+use westplay_mapdata::engine::{self, EngineProfile};
 use westplay_mapdata::files::{GameFiles, Mount};
 use westplay_mapdata::sii::{self, Unit};
 use westplay_shared::TruckInfo;
@@ -113,23 +114,70 @@ fn same_plate(a: &str, b: &str) -> bool {
 /// The game with the mods among `mods` (their files, in the profile's load order: each over those before) that
 /// have definitions for the truck `model`, where its parts are found.
 pub fn mount(game_dir: &Path, mods: &[PathBuf], model: &str) -> Result<GameFiles, String> {
+    mount_matching(game_dir, mods, model, None)
+}
+
+/// Like [`mount`], and also mounts any mod containing `engine_path` (supporting standalone engine-pack mods and
+/// hidden-folder archives that don't carry `data.sii`).
+pub fn mount_for_engine(
+    game_dir: &Path,
+    mods: &[PathBuf],
+    model: &str,
+    engine_path: &str,
+) -> Result<GameFiles, String> {
+    mount_matching(game_dir, mods, model, Some(engine_path))
+}
+
+fn mount_matching(
+    game_dir: &Path,
+    mods: &[PathBuf],
+    model: &str,
+    extra_file: Option<&str>,
+) -> Result<GameFiles, String> {
     let mut files = GameFiles::install(game_dir).map_err(|e| e.to_string())?;
     let defs = format!("def/vehicle/truck/{model}");
+    let extra_rel = extra_file.map(|p| p.trim_start_matches('/'));
     for path in mods {
         if path.is_dir() {
-            if path.join(&defs).is_dir() {
+            if path.join(&defs).is_dir() || extra_rel.is_some_and(|rel| path.join(rel).is_file()) {
                 files.mount(Mount::Folder(path.clone()));
             }
             continue;
         }
         let Ok(archive) = Archive::open(path) else { continue };
-        // Its folder listed, or (an archive whose folders are hidden) the truck's own definition in it.
+        // Its folder listed, or (an archive whose folders are hidden) the truck's own definition or target part in it.
         let listed = archive.list(&defs).ok().flatten().is_some();
-        if listed || archive.contains(&format!("{defs}/data.sii")) {
+        let has_extra = extra_rel.is_some_and(|rel| archive.contains(rel));
+        if listed || has_extra || archive.contains(&format!("{defs}/data.sii")) {
             files.mount(Mount::Archive(archive));
         }
     }
     Ok(files)
+}
+
+/// Fitted engine definition path among `truck`'s saved parts (prefers the truck's own `/engine/` folder, falling
+/// back to any cross-truck engine pack `/engine/*.sii`).
+pub fn engine_part(truck: &SavedTruck) -> Option<&str> {
+    let own_prefix = format!("/def/vehicle/truck/{}/engine/", truck.model);
+    truck
+        .parts
+        .iter()
+        .find(|p| p.starts_with(&own_prefix) && p.ends_with(".sii"))
+        .or_else(|| truck.parts.iter().find(|p| p.contains("/engine/") && p.ends_with(".sii")))
+        .map(String::as_str)
+}
+
+/// Reads and derives the fitted engine's [`EngineProfile`] from `files` for `truck`.
+pub fn engine_profile(
+    files: &GameFiles,
+    truck: &SavedTruck,
+    vehicle_id: &str,
+) -> Result<Option<EngineProfile>, String> {
+    let Some(path) = engine_part(truck) else {
+        return Ok(None);
+    };
+    let units = sii::read_units(files, path).map_err(|e| e.to_string())?;
+    Ok(engine::from_units(&units, vehicle_id, path))
 }
 
 /// What a saved truck's parts carry: its speakers in the cab, and for the log, each part with speakers (its
@@ -310,5 +358,29 @@ mod tests {
         let turned = Locator { rotation: [s, 0.0, s, 0.0], position: [0.0; 3], ..straight };
         let at = place(&turned, [1.0, 0.0, 0.0]);
         assert!(at.iter().zip([0.0, 0.0, -1.0]).all(|(a, b)| (a - b).abs() < 1e-5), "{at:?}");
+    }
+
+    #[test]
+    fn locates_fitted_engine_part_preferring_models_own_engine_folder() {
+        let own = SavedTruck {
+            model: "scania.s_2016".into(),
+            plate: "AB 123".into(),
+            country: "sweden".into(),
+            assigned: true,
+            parts: vec![
+                "/def/vehicle/truck/scania.s_2016/data.sii".into(),
+                "/def/vehicle/truck/scania.s_2016/engine/dc16_730.sii".into(),
+            ],
+        };
+        assert_eq!(engine_part(&own), Some("/def/vehicle/truck/scania.s_2016/engine/dc16_730.sii"));
+
+        let cross_pack = SavedTruck {
+            parts: vec![
+                "/def/vehicle/truck/scania.s_2016/data.sii".into(),
+                "/def/vehicle/truck/common_pack/engine/v8_800.sii".into(),
+            ],
+            ..own
+        };
+        assert_eq!(engine_part(&cross_pack), Some("/def/vehicle/truck/common_pack/engine/v8_800.sii"));
     }
 }
