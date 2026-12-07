@@ -1,6 +1,7 @@
-import { type PointerEvent as ReactPointerEvent, useLayoutEffect, useRef, useState } from 'react'
+import { type PointerEvent as ReactPointerEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAppIcon } from '../state/hooks'
-import { type AppId, APPS, RELEASED_APP_IDS } from '../state/apps'
+import { type AppId, APPS } from '../state/apps'
+import { visibleHomeApps } from '../state/homeLayout'
 import { useLaunchStyle } from '../state/launch'
 import { useMissedCallsCount } from '../state/phone'
 import { useMessagesUnreadCount } from '../state/simulation'
@@ -8,7 +9,17 @@ import { go, useCabin } from '../state/store'
 import { useText } from '../state/text'
 import { textScale } from '../state/textSize'
 import { DRAG_FROM, releaseSpeed } from '../shell/dragScroll'
-import { CELL, COMPACT_CELL, EDGE_GIVE, LABEL_LINES, pagesOf, pageSize, rowLayout, settlePage } from './pages'
+import {
+  CELL,
+  COMPACT_CELL,
+  DENSE_CELL,
+  EDGE_GIVE,
+  homePageSize,
+  LABEL_LINES,
+  pagesOf,
+  rowLayout,
+  settlePage,
+} from './pages'
 import './home.css'
 
 /**
@@ -20,7 +31,7 @@ import './home.css'
  */
 export function Home() {
   const pagesElement = useRef<HTMLDivElement>(null)
-  const [size, setSize] = useState({ columns: 4, rows: 2, compact: false, height: 0 })
+  const [size, setSize] = useState({ columns: 4, rows: 2, compact: false, dense: false, height: 0 })
   const [page, setPage] = useState(0)
   const track = useRef<HTMLDivElement>(null)
   // A press on the pages, and once it's moved sideways, the drag: where it began, its moves (time, x), and the screen
@@ -35,6 +46,8 @@ export function Home() {
   } | null>(null)
   // The labels grow with the player's Text Size, and the cells with them.
   const scale = textScale(useCabin((state) => state.textSize))
+  const homeLayout = useCabin((state) => state.homeLayout)
+  const visibleApps = useMemo(() => visibleHomeApps(homeLayout), [homeLayout])
   const names = useText().apps
   // Each app's label's lines as drawn (a long name takes two): the rows are as tall as their names need.
   const [lines, setLines] = useState<Partial<Record<AppId, number>>>({})
@@ -43,11 +56,18 @@ export function Home() {
     const element = pagesElement.current
     if (!element) return
     const measure = () => {
-      const next = { ...pageSize(element.clientWidth, element.clientHeight, scale), height: element.clientHeight }
+      const next = {
+        ...homePageSize(element.clientWidth, element.clientHeight, scale, {
+          density: homeLayout.density,
+          showLabels: homeLayout.showLabels,
+        }),
+        height: element.clientHeight,
+      }
       setSize((current) =>
         current.columns === next.columns &&
         current.rows === next.rows &&
         current.compact === next.compact &&
+        current.dense === next.dense &&
         current.height === next.height
           ? current
           : next,
@@ -57,11 +77,12 @@ export function Home() {
     const resized = new ResizeObserver(measure)
     resized.observe(element)
     return () => resized.disconnect()
-  }, [scale])
+  }, [scale, homeLayout.density, homeLayout.showLabels])
 
   // The names' lines, at the columns' width: again as the columns, the text or its size change, and once the web
   // font is in (a fallback font's names wrap elsewhere).
   useLayoutEffect(() => {
+    if (!homeLayout.showLabels) return
     const element = pagesElement.current
     if (!element) return
     const count = () => {
@@ -74,7 +95,7 @@ export function Home() {
         const text = label.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
         found[app] = line > 0 ? Math.min(LABEL_LINES, Math.max(1, Math.round(text / line))) : 1
       }
-      setLines((current) => (RELEASED_APP_IDS.every((app) => current[app] === found[app]) ? current : found))
+      setLines((current) => (visibleApps.every((app) => current[app] === found[app]) ? current : found))
     }
     count()
     let active = true
@@ -82,18 +103,19 @@ export function Home() {
     return () => {
       active = false
     }
-  }, [size.columns, size.compact, scale, names])
+  }, [size.columns, size.compact, size.dense, scale, names, visibleApps, homeLayout.showLabels])
 
-  const cell = size.compact ? COMPACT_CELL : CELL
+  const cell = size.compact ? COMPACT_CELL : size.dense ? DENSE_CELL : CELL
   const rows = rowLayout(
     cell,
     scale,
     size.height,
     size.columns,
     size.rows,
-    RELEASED_APP_IDS.map((app) => lines[app] ?? 1),
+    visibleApps.map((app) => lines[app] ?? 1),
+    homeLayout.showLabels,
   )
-  const pages = pagesOf(RELEASED_APP_IDS, size.columns * rows.rows)
+  const pages = pagesOf(visibleApps, size.columns * rows.rows)
   const last = pages.length - 1
   const shown = Math.min(page, last)
 
@@ -175,11 +197,16 @@ export function Home() {
     place(target, 0, true)
   }
 
+  const pageClasses = ['home-pages']
+  if (size.compact) pageClasses.push('compact')
+  else if (size.dense) pageClasses.push('dense')
+  if (!homeLayout.showLabels) pageClasses.push('no-labels')
+
   return (
     <section className="screen home" aria-label="Home">
       <div
         ref={pagesElement}
-        className={size.compact ? 'home-pages compact' : 'home-pages'}
+        className={pageClasses.join(' ')}
         // Its own drag (the page's drag to scroll leaves it: shell/dragScroll.ts).
         data-own-drag
         onPointerDown={down}
@@ -204,7 +231,7 @@ export function Home() {
               }}
             >
               {apps.map((id) => (
-                <HomeApp key={id} app={id} />
+                <HomeApp key={id} app={id} showLabel={homeLayout.showLabels} />
               ))}
             </div>
           ))}
@@ -251,18 +278,24 @@ function PhoneHomeBadge() {
 }
 
 /** An app on Home. Its icon is what the app grows out of when it opens, and shrinks back into. */
-function HomeApp({ app }: { app: AppId }) {
+function HomeApp({ app, showLabel }: { app: AppId; showLabel: boolean }) {
   const launch = useLaunchStyle(app, { kind: 'icon', origin: 'home' })
   const text = useText()
   const icon = useAppIcon(APPS[app].icon)
   return (
-    <button type="button" className="app" data-app={app} onClick={() => go({ type: 'openApp', app }, 'home')}>
+    <button
+      type="button"
+      className="app"
+      data-app={app}
+      aria-label={showLabel ? undefined : text.apps[app]}
+      onClick={() => go({ type: 'openApp', app }, 'home')}
+    >
       <span className="app-icon-wrap">
         <img src={icon} alt="" style={launch} />
         {app === 'messages' && <MessagesHomeBadge />}
         {app === 'phone' && <PhoneHomeBadge />}
       </span>
-      <span className="label">{text.apps[app]}</span>
+      {showLabel && <span className="label">{text.apps[app]}</span>}
     </button>
   )
 }

@@ -2,7 +2,7 @@ import { formatGameTime } from '../../shared/format'
 import { useAppIcon, useClockStyle, useScreenProfile } from '../state/hooks'
 import { type AppId, APPS } from '../state/apps'
 import { LAUNCH_STYLE, useCarriesLaunch } from '../state/launch'
-import { homeButtonTarget, sidebarApps } from '../state/navigation'
+import { DEFAULT_SIDEBAR_SLOTS, homeButtonTarget, sidebarApps } from '../state/navigation'
 import { go, useCabin, useLive } from '../state/store'
 import { useText } from '../state/text'
 import { cabClock } from '../../shared/host'
@@ -16,10 +16,11 @@ import { useMessagesUnreadCount } from '../state/simulation'
  */
 export function Sidebar() {
   const recents = useCabin((state) => state.navigation.recents)
+  const pinned = useCabin((state) => state.sidebarPinnedApps)
   const route = useCabin((state) => state.navigation.route)
   const homeTarget = useCabin((state) => homeButtonTarget(state.navigation))
   const gameTime = useLive((state) => (state.telemetry ? cabClock(state.telemetry, state.clockShift) : null))
-  const apps = sidebarApps(recents, useScreenProfile().recents ?? 3)
+  const apps = sidebarApps(recents, useScreenProfile().recents ?? DEFAULT_SIDEBAR_SLOTS, pinned)
   const clock = useClockStyle(false)
   const tablet = useLive((state) => state.screenLayout === 'tablet')
 

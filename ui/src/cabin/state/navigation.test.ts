@@ -6,6 +6,7 @@ import {
   type NavigationState,
   RECENTS_LIMIT,
   routeKey,
+  sanitizePinnedSidebarApps,
   sidebarApps,
 } from './navigation'
 import { APP_IDS } from './apps'
@@ -110,6 +111,24 @@ describe('sidebarApps', () => {
     // Re-opening an older app moves it right below maps.
     state = navigate(state, { type: 'openApp', app: 'netease' })
     expect(sidebarApps(state.recents, 3)).toEqual(['maps', 'netease', 'youtube'])
+  })
+
+  it('supports custom pinned lists, empty pinned (pure MRU), and truncates to screen room', () => {
+    const recents = ['weather', 'bilibili', 'youtube', 'music', 'maps'] as const
+    expect(sidebarApps(recents, 3, ['netease', 'freight'])).toEqual(['netease', 'freight', 'weather'])
+    expect(sidebarApps(recents, 3, [])).toEqual(['weather', 'bilibili', 'youtube'])
+    expect(sidebarApps(recents, 2, ['netease', 'freight', 'maps'])).toEqual(['netease', 'freight'])
+    expect(sidebarApps(['netease', 'maps'], 3, ['netease', 'podcasts', 'netease'])).toEqual(['netease', 'maps'])
+  })
+
+  it('sanitizes persisted pinned sidebar lists', () => {
+    expect(sanitizePinnedSidebarApps('bad')).toBeUndefined()
+    expect(sanitizePinnedSidebarApps(['maps', 'hongguo', 'netease', 'maps', 'freight', 'youtube', 'music'])).toEqual([
+      'maps',
+      'netease',
+      'freight',
+      'youtube',
+    ])
   })
 })
 

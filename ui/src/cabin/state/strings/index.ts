@@ -3,6 +3,7 @@ import type { ReturnKind } from '../../keyboard/layouts'
 import type { MapCameraMode, MapUiSize, MapZoomIntensity } from '../../maps/camera'
 import type { TurnKind } from '../../maps/guidance'
 import type { DestinationKind } from '../../maps/places'
+import type { HomeDensity } from '../homeLayout'
 
 /**
  * The cabin's own words, in the game's languages (by the game's codes, `tr_tr`, as the companion's words):
@@ -580,6 +581,61 @@ export interface Strings {
     notifications: string
     doNotDisturb: string
     doNotDisturbFooter: string
+    sections: {
+      layoutLook: string
+      drivingMedia: string
+      system: string
+      apps: string
+    }
+    homeLayout: {
+      title: string
+      shortTitle: string
+      countSummary: (visible: number, total: number) => string
+      previewHeader: string
+      previewStats: (page: number, pages: number, cols: number, rows: number, visible: number, total: number) => string
+      gridHeader: string
+      density: Record<HomeDensity, string>
+      densityFooter: string
+      showLabels: string
+      visibleAppsHeader: string
+      visibleAppsFooter: string
+      hiddenAppsHeader: string
+      hiddenAppsFooter: string
+      pageBreak: (page: number) => string
+      dragHandle: (name: string) => string
+      moveUp: (name: string) => string
+      moveDown: (name: string) => string
+      hideApp: (name: string) => string
+      showApp: (name: string) => string
+      requiredBadge: string
+      reset: string
+      confirmReset: string
+      cancel: string
+      resetFooter: string
+    }
+    sidebar: {
+      title: string
+      shortTitle: string
+      pinnedCount: (count: number) => string
+      autoSummary: string
+      previewHeader: string
+      previewFooter: (room: number, max: number) => string
+      pinnedSlot: string
+      recentSlot: string
+      standbyNote: (count: number) => string
+      pinnedOrderHeader: string
+      pinnedOrderFooter: string
+      emptyPinned: string
+      pickerHeader: string
+      pickerFooter: (max: number) => string
+      unpinApp: (name: string) => string
+      pinApp: (name: string) => string
+      dragHandle: (name: string) => string
+      moveUp: (name: string) => string
+      moveDown: (name: string) => string
+      reset: string
+      resetFooter: string
+    }
   }
   /** Messages app: dispatcher, traffic/tolls, fleet assist, convoy, quick replies, and 14 SCS offences. */
   messages: {

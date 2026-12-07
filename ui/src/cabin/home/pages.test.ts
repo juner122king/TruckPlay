@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CELL, cellHeight, pagesOf, pageSize, rowLayout, settlePage } from './pages'
+import { CELL, cellHeight, DENSE_CELL, homePageSize, pagesOf, pageSize, rowLayout, settlePage } from './pages'
 
 describe('pageSize', () => {
   it('fits 4 x 2 on the DAF and 5 x 2 on the Scania Smart Dash', () => {
@@ -35,6 +35,35 @@ describe('pageSize', () => {
 
   it('never has fewer than one column or row', () => {
     expect(pageSize(100, 100)).toEqual({ columns: 1, rows: 1, compact: true })
+  })
+})
+
+describe('homePageSize', () => {
+  it('supports dense 5 x 3 grid on standard displays while keeping 7" screens compact', () => {
+    expect(homePageSize(1078, 656, 1.24, { density: 'standard', showLabels: true })).toEqual({
+      columns: 4,
+      rows: 2,
+      compact: false,
+      dense: false,
+    })
+    expect(homePageSize(1078, 656, 1.24, { density: 'compact', showLabels: true })).toEqual({
+      columns: 5,
+      rows: 3,
+      compact: false,
+      dense: true,
+    })
+    // 7" Scania remains compact rather than dense so icons stay legible.
+    expect(homePageSize(551, 402, 1, { density: 'compact', showLabels: true })).toEqual({
+      columns: 4,
+      rows: 2,
+      compact: true,
+      dense: false,
+    })
+  })
+
+  it('reduces cell height to icon height when labels are hidden', () => {
+    expect(cellHeight(DENSE_CELL, 1.5, 2, false)).toBe(DENSE_CELL.icon)
+    expect(rowLayout(CELL, 1.24, 656, 4, 2, [2, 2, 2, 2, 2, 2], false).heights).toEqual([CELL.icon, CELL.icon])
   })
 })
 

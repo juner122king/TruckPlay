@@ -90,17 +90,29 @@ import {
 } from '../maps/routeChange'
 import { type Point, restLine, type RouteNode, routeSpans } from '../maps/route'
 import { DEFAULT_WALLPAPER_ID } from '../wallpapers'
-import { isReleasedApp } from './apps'
+import { type AppId, isReleasedApp } from './apps'
 import type { AppearanceMode } from './appearance'
+import {
+  DEFAULT_HOME_LAYOUT,
+  type HomeDensity,
+  type HomeLayout,
+  moveVisibleHomeApp,
+  normalizeHomeLayout,
+  stepVisibleHomeApp,
+  toggleHomeAppHidden,
+} from './homeLayout'
 import { afterRunningTransition, animateNavigation, launchFor, type LaunchOrigin } from './launch'
 import {
+  DEFAULT_PINNED_SIDEBAR_APPS,
   INITIAL_NAVIGATION,
+  MAX_PINNED_SIDEBAR_APPS,
   navigate,
   type NavigationAction,
   type NavigationState,
   RECENTS_LIMIT,
   type Route,
   routeKey,
+  sanitizePinnedSidebarApps,
   uniqueReleasedApps,
 } from './navigation'
 import { isIconStyle, setIcons, useLooks } from './looks'
@@ -123,6 +135,8 @@ export const DASHBOARD_WIDGETS: readonly DashboardWidget[] = ['nowPlaying', 'des
  */
 interface CabinState {
   navigation: NavigationState
+  homeLayout: HomeLayout
+  sidebarPinnedApps: AppId[]
   appearanceMode: AppearanceMode
   wallpaperId: string
   /** The Dashboard's widgets shown (Settings, Dashboard). */
@@ -171,6 +185,16 @@ interface CabinState {
    */
   truckScreen: boolean
   navigate(action: NavigationAction): void
+  moveHomeApp(app: AppId, toVisibleIndex: number): void
+  stepHomeApp(app: AppId, delta: -1 | 1): void
+  toggleHomeAppHidden(app: AppId): void
+  setHomeDensity(density: HomeDensity): void
+  setHomeShowLabels(showLabels: boolean): void
+  resetHomeLayout(): void
+  toggleSidebarPin(app: AppId): void
+  moveSidebarPin(app: AppId, toIndex: number): void
+  stepSidebarPin(app: AppId, delta: -1 | 1): void
+  resetSidebarPinnedApps(): void
   setAppearanceMode(mode: AppearanceMode): void
   setWallpaper(id: string): void
   setDashboardWidget(widget: DashboardWidget, shown: boolean): void
@@ -205,6 +229,8 @@ interface CabinState {
 type Persisted = Pick<
   CabinState,
   | 'navigation'
+  | 'homeLayout'
+  | 'sidebarPinnedApps'
   | 'appearanceMode'
   | 'wallpaperId'
   | 'dashboardWidgets'
@@ -225,6 +251,8 @@ export const useCabin = create<CabinState>()(
   persist(
     (set) => ({
       navigation: INITIAL_NAVIGATION,
+      homeLayout: DEFAULT_HOME_LAYOUT,
+      sidebarPinnedApps: [...DEFAULT_PINNED_SIDEBAR_APPS],
       appearanceMode: 'auto',
       wallpaperId: DEFAULT_WALLPAPER_ID,
       dashboardWidgets: ALL_WIDGETS,
@@ -247,6 +275,46 @@ export const useCabin = create<CabinState>()(
       brightness: 1,
       power: INITIAL_POWER,
       navigate: (action) => set((state) => ({ navigation: navigate(state.navigation, action) })),
+      moveHomeApp: (app, toVisibleIndex) =>
+        set((state) => ({ homeLayout: moveVisibleHomeApp(state.homeLayout, app, toVisibleIndex) })),
+      stepHomeApp: (app, delta) => set((state) => ({ homeLayout: stepVisibleHomeApp(state.homeLayout, app, delta) })),
+      toggleHomeAppHidden: (app) => set((state) => ({ homeLayout: toggleHomeAppHidden(state.homeLayout, app) })),
+      setHomeDensity: (density) => set((state) => ({ homeLayout: { ...state.homeLayout, density } })),
+      setHomeShowLabels: (showLabels) => set((state) => ({ homeLayout: { ...state.homeLayout, showLabels } })),
+      resetHomeLayout: () => set({ homeLayout: DEFAULT_HOME_LAYOUT }),
+      toggleSidebarPin: (app) =>
+        set((state) => {
+          if (!isReleasedApp(app)) return state
+          const exists = state.sidebarPinnedApps.includes(app)
+          if (exists) {
+            return { sidebarPinnedApps: state.sidebarPinnedApps.filter((item) => item !== app) }
+          }
+          if (state.sidebarPinnedApps.length >= MAX_PINNED_SIDEBAR_APPS) return state
+          return { sidebarPinnedApps: [...state.sidebarPinnedApps, app] }
+        }),
+      moveSidebarPin: (app, toIndex) =>
+        set((state) => {
+          const fromIndex = state.sidebarPinnedApps.indexOf(app)
+          if (fromIndex === -1) return state
+          const clamped = Math.max(0, Math.min(state.sidebarPinnedApps.length - 1, Math.round(toIndex)))
+          if (fromIndex === clamped) return state
+          const next = [...state.sidebarPinnedApps]
+          next.splice(fromIndex, 1)
+          next.splice(clamped, 0, app)
+          return { sidebarPinnedApps: next }
+        }),
+      stepSidebarPin: (app, delta) =>
+        set((state) => {
+          const fromIndex = state.sidebarPinnedApps.indexOf(app)
+          if (fromIndex === -1) return state
+          const toIndex = Math.max(0, Math.min(state.sidebarPinnedApps.length - 1, fromIndex + delta))
+          if (fromIndex === toIndex) return state
+          const next = [...state.sidebarPinnedApps]
+          next.splice(fromIndex, 1)
+          next.splice(toIndex, 0, app)
+          return { sidebarPinnedApps: next }
+        }),
+      resetSidebarPinnedApps: () => set({ sidebarPinnedApps: [...DEFAULT_PINNED_SIDEBAR_APPS] }),
       setAppearanceMode: (appearanceMode) => set({ appearanceMode }),
       setWallpaper: (id) => {
         set({ wallpaperId: id })
@@ -330,6 +398,8 @@ export const useCabin = create<CabinState>()(
       storage: createJSONStorage(() => localStorage),
       partialize: (state): Persisted => ({
         navigation: state.navigation,
+        homeLayout: state.homeLayout,
+        sidebarPinnedApps: state.sidebarPinnedApps,
         appearanceMode: state.appearanceMode,
         wallpaperId: state.wallpaperId,
         dashboardWidgets: state.dashboardWidgets,
@@ -361,6 +431,13 @@ function sanitize(stored: Partial<Persisted> | undefined): Partial<Persisted> {
       // Saved before WestPlay remembered it: the screen shown, or the Dashboard (where it starts).
       base: base === 'home' || base === 'dashboard' ? base : route.kind === 'home' ? 'home' : 'dashboard',
     }
+  }
+  if (stored.homeLayout !== undefined) {
+    result.homeLayout = normalizeHomeLayout(stored.homeLayout)
+  }
+  const pinnedSidebar = sanitizePinnedSidebarApps(stored.sidebarPinnedApps)
+  if (pinnedSidebar !== undefined) {
+    result.sidebarPinnedApps = pinnedSidebar
   }
   if (stored.appearanceMode === 'auto' || stored.appearanceMode === 'dark' || stored.appearanceMode === 'light') {
     result.appearanceMode = stored.appearanceMode

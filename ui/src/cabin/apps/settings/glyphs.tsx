@@ -163,3 +163,121 @@ export function NotificationsGlyph() {
     </TileGlyph>
   )
 }
+
+/** Home Screen & App Layout: 2x2 rounded app icon grid. */
+export function HomeLayoutGlyph() {
+  return (
+    <TileGlyph>
+      <rect x="4" y="4" width="6.8" height="6.8" rx="1.9" />
+      <rect x="13.2" y="4" width="6.8" height="6.8" rx="1.9" />
+      <rect x="4" y="13.2" width="6.8" height="6.8" rx="1.9" />
+      <rect x="13.2" y="13.2" width="6.8" height="6.8" rx="1.9" />
+    </TileGlyph>
+  )
+}
+
+/** Sidebar Dock: CarPlay frame with left vertical dock bar. */
+export function SidebarGlyph() {
+  return (
+    <TileGlyph>
+      <rect x="3.5" y="4.5" width="4.4" height="15" rx="2.2" />
+      <rect x="9.6" y="4.5" width="10.9" height="15" rx="2.6" opacity="0.45" />
+    </TileGlyph>
+  )
+}
+
+/** Reorder drag handle: three horizontal bars. */
+export function DragHandleGlyph() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="22"
+      height="22"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      aria-hidden
+    >
+      <path d="M5 7h14M5 12h14M5 17h14" />
+    </svg>
+  )
+}
+
+/** Step move arrow (up or down). */
+export function StepArrowGlyph({ direction }: { direction: 'up' | 'down' }) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={direction === 'down' ? { transform: 'scaleY(-1)' } : undefined}
+      aria-hidden
+    >
+      <path d="m5 12.5 5-5 5 5" />
+    </svg>
+  )
+}
+
+/** Eye-off glyph for hiding an app from Home. */
+export function HideGlyph() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="20"
+      height="20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M3 3l18 18" />
+      <path d="M10.58 10.58a2 2 0 0 0 2.84 2.84" />
+      <path d="M9.88 4.24A10.94 10.94 0 0 1 12 4c5.05 0 9.27 3.11 10.5 7.5a11.7 11.7 0 0 1-4.16 5.95" />
+      <path d="M6.61 6.61A11.75 11.75 0 0 0 1.5 11.5C2.73 15.89 6.95 19 12 19a10.9 10.9 0 0 0 4.39-.9" />
+    </svg>
+  )
+}
+
+/** Plus glyph for restoring a hidden app. */
+export function PlusGlyph() {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      aria-hidden
+    >
+      <path d="M10 4v12M4 10h12" />
+    </svg>
+  )
+}
+
+/** Remove / unpin cross glyph. */
+export function CloseGlyph() {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      aria-hidden
+    >
+      <path d="m5.5 5.5 9 9M14.5 5.5l-9 9" />
+    </svg>
+  )
+}

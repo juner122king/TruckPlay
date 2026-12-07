@@ -94,6 +94,31 @@ describe('the saved Settings choices', () => {
     expect(reloaded.getState().mapJunctionZoom).toBe(true)
     expect(reloaded.getState().mapUiSize).toBe('standard')
   })
+
+  it('restores and sanitizes custom homeLayout and sidebarPinnedApps', async () => {
+    vi.stubGlobal(
+      'localStorage',
+      savedStorage(
+        {
+          homeLayout: {
+            order: ['settings', 'netease', 'hongguo'],
+            hidden: ['settings', 'youtube'],
+            density: 'compact',
+            showLabels: false,
+          },
+          sidebarPinnedApps: ['netease', 'podcasts', 'freight', 'netease'],
+        },
+        3,
+      ),
+    )
+    const { useCabin } = await import('./store')
+    const { homeLayout, sidebarPinnedApps } = useCabin.getState()
+    expect(homeLayout.order.slice(0, 2)).toEqual(['settings', 'netease'])
+    expect(homeLayout.hidden).toEqual(['youtube'])
+    expect(homeLayout.density).toBe('compact')
+    expect(homeLayout.showLabels).toBe(false)
+    expect(sidebarPinnedApps).toEqual(['netease', 'freight'])
+  })
 })
 
 describe('the saved Text Size', () => {

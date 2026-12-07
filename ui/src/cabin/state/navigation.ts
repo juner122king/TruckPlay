@@ -41,16 +41,35 @@ export function uniqueReleasedApps(apps: readonly AppId[], limit: number): AppId
   return result
 }
 
-/** The sidebar's apps: Maps pinned first, followed by the most recently used released apps (`recents`, newest first),
- * at most `room`. */
-export function sidebarApps(recents: readonly AppId[], room: number): AppId[] {
+/** Default apps pinned at the top of the sidebar. */
+export const DEFAULT_PINNED_SIDEBAR_APPS: readonly AppId[] = ['maps']
+
+/** Default number of app slots shown in the sidebar dock when a screen profile does not override it. */
+export const DEFAULT_SIDEBAR_SLOTS = 4
+
+/** Maximum number of pinned sidebar apps stored across screen profiles. */
+export const MAX_PINNED_SIDEBAR_APPS = 4
+
+export function sanitizePinnedSidebarApps(value: unknown): AppId[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return uniqueReleasedApps(value as AppId[], MAX_PINNED_SIDEBAR_APPS)
+}
+
+/** The sidebar's apps: `pinned` apps first (up to `room`), followed by the most recently used released apps
+ * (`recents`, newest first) that aren't already pinned, at most `room` in total. */
+export function sidebarApps(
+  recents: readonly AppId[],
+  room: number,
+  pinned: readonly AppId[] = DEFAULT_PINNED_SIDEBAR_APPS,
+): AppId[] {
   if (room <= 0) return []
-  const pinned: AppId = 'maps'
+  const cleanPinned = uniqueReleasedApps(pinned, room)
+  const pinnedSet = new Set(cleanPinned)
   return [
-    pinned,
+    ...cleanPinned,
     ...uniqueReleasedApps(
-      recents.filter((app) => app !== pinned),
-      room - 1,
+      recents.filter((app) => !pinnedSet.has(app)),
+      room - cleanPinned.length,
     ),
   ]
 }

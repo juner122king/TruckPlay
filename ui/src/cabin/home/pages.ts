@@ -1,12 +1,16 @@
+import type { HomeDensity } from '../state/homeLayout'
+
 /** An app on Home takes this much room at least, page pixels: its column's width, and its row's parts (the icon, the
  * gap under it, the label's padding and its lines: home.css), and the gap between rows, narrowed to `minRowGap` at the
- * most to keep a row; and the same, compact (a short screen's: `.home-pages.compact`). The label's lines grow with the
- * text size, and the column with it at half that rate; a long name goes onto a second line (owner 2026-10-24: "App
- * labels can be 2 lines"). The icons stay as they are at any text size: they're seen, not read. */
+ * most to keep a row; and the same, compact (a short screen's: `.home-pages.compact`) or dense (user-selected compact
+ * grid on standard/large screens: `.home-pages.dense`). The label's lines grow with the text size, and the column with
+ * it at half that rate; a long name goes onto a second line (owner 2026-10-24: "App labels can be 2 lines"). The icons
+ * stay as they are at any text size: they're seen, not read. */
 export const CELL = { width: 220, icon: 138, gap: 14, labelPadding: 12, labelLine: 34, rowGap: 54, minRowGap: 20 }
+export const DENSE_CELL = { width: 176, icon: 108, gap: 10, labelPadding: 10, labelLine: 28, rowGap: 26, minRowGap: 14 }
 export const COMPACT_CELL = { width: 136, icon: 84, gap: 8, labelPadding: 8, labelLine: 24, rowGap: 22, minRowGap: 12 }
 
-type Cell = typeof CELL
+export type Cell = typeof CELL
 
 /** The lines a label may take. */
 export const LABEL_LINES = 2
@@ -15,8 +19,12 @@ export const LABEL_LINES = 2
  * 2026-11-11: the Smart Dash's taller area took three, "too crowded"). */
 export const MOST_ROWS = 2
 
-/** A cell's height at `textScale`, its label `lines` long. */
-export function cellHeight(cell: Cell, textScale: number, lines = 1): number {
+/** The most rows a page has in user-selected dense grid mode on standard/large displays. */
+export const DENSE_MOST_ROWS = 3
+
+/** A cell's height at `textScale`, its label `lines` long (or icon-only when `showLabels` is false). */
+export function cellHeight(cell: Cell, textScale: number, lines = 1, showLabels = true): number {
+  if (!showLabels) return cell.icon
   return Math.ceil(cell.icon + cell.gap + cell.labelPadding + cell.labelLine * lines * textScale)
 }
 
@@ -46,8 +54,31 @@ export function pageSize(
   }
 }
 
-function rowsOf(cell: Cell, height: number, textScale: number): number {
-  return Math.floor((height + cell.rowGap) / (cellHeight(cell, textScale) + cell.rowGap))
+/**
+ * Home grid dimensions taking user layout preferences (`density` and `showLabels`) into account.
+ * Short displays (`compact === true`) always keep `COMPACT_CELL` so icons stay legible at small physical sizes.
+ */
+export function homePageSize(
+  width: number,
+  height: number,
+  textScale = 1,
+  options: { density?: HomeDensity; showLabels?: boolean } = {},
+): { columns: number; rows: number; compact: boolean; dense: boolean } {
+  const compact = rowsOf(CELL, height, 1) < 2
+  const dense = !compact && options.density === 'compact'
+  const showLabels = options.showLabels ?? true
+  const cell = compact ? COMPACT_CELL : dense ? DENSE_CELL : CELL
+  const maxRows = dense ? DENSE_MOST_ROWS : MOST_ROWS
+  return {
+    columns: Math.max(1, Math.floor(width / cellWidth(cell, textScale))),
+    rows: Math.max(1, Math.min(maxRows, rowsOf(cell, height, textScale, showLabels))),
+    compact,
+    dense,
+  }
+}
+
+function rowsOf(cell: Cell, height: number, textScale: number, showLabels = true): number {
+  return Math.floor((height + cell.rowGap) / (cellHeight(cell, textScale, 1, showLabels) + cell.rowGap))
 }
 
 /**
@@ -63,6 +94,7 @@ export function rowLayout(
   columns: number,
   rows: number,
   lines: readonly number[],
+  showLabels = true,
 ): { rows: number; heights: number[]; gap: number } {
   for (let count = Math.max(1, Math.min(rows, Math.ceil(lines.length / columns))); ; count--) {
     const heights = Array.from({ length: count }, (_, row) => {
@@ -70,7 +102,7 @@ export function rowLayout(
       for (let start = row * columns; start < lines.length; start += count * columns) {
         for (const name of lines.slice(start, start + columns)) most = Math.max(most, name)
       }
-      return cellHeight(cell, textScale, Math.min(LABEL_LINES, most))
+      return cellHeight(cell, textScale, Math.min(LABEL_LINES, most), showLabels)
     })
     const room = count > 1 ? (height - heights.reduce((sum, row) => sum + row, 0)) / (count - 1) : cell.rowGap
     if (count === 1 || room >= cell.minRowGap) {

@@ -1,10 +1,12 @@
-import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { NoteGlyph, PauseGlyph, PlayGlyph } from '../music/glyphs'
 import { useNowPlayingTrack } from '../../dashboard/useNowPlaying'
 import { smoothThrough } from './curve'
 import { useWallpapers } from '../../state/looks'
 import { pickVariant, prepareWallpaper } from '../../wallpapers'
 import { type Appearance, resolveAppearance } from '../../state/appearance'
+import { RELEASED_APP_IDS } from '../../state/apps'
+import { visibleHomeApps } from '../../state/homeLayout'
 import { useAppIcon, useLook, useScreenProfile } from '../../state/hooks'
 import { engineName, SEARCH_ENGINES } from '../safari/address'
 import {
@@ -23,19 +25,30 @@ import { useSimulation } from '../../state/simulation'
 import { MAP_UI_SIZES, MAP_ZOOM_INTENSITIES } from '../../maps/camera'
 import { useText } from '../../state/text'
 import { TEXT_SIZES } from '../../state/textSize'
+import { CheckRow, Group, NavRow, Page, SwitchRow } from './components'
+import { HomeLayoutPage } from './HomeLayoutPage'
+import { SidebarSettingsPage } from './SidebarSettingsPage'
 import {
   AppearanceGlyph,
   CheckGlyph,
-  ChevronGlyph,
   ClockGlyph,
   DashboardGlyph,
+  HomeLayoutGlyph,
   NotificationsGlyph,
   NowPlayingGlyph,
+  SidebarGlyph,
   SoundGlyph,
   SunGlyph,
   WallpaperGlyph,
 } from './glyphs'
-import { type SettingsPage, useSettings } from './settings'
+import {
+  PARENT,
+  rootSectionOf,
+  SettingsLayoutContext,
+  type SettingsPage,
+  type TopSettingsPage,
+  useSettings,
+} from './settings'
 import './settings.css'
 import {
   cabClock,
@@ -47,26 +60,69 @@ import {
   postToHost,
 } from '../../../shared/host'
 
+/** Minimum container width (page px) for wide master-detail split view; narrower displays (e.g. 7" Scania) fall
+ * back to the single-column drill-down list. */
+const SPLIT_MIN_WIDTH = 760
+
 /**
- * The Settings app, in iOS 26's Settings look: a large title, inset grouped cards, coloured tiles, chevrons
- * and pill switches, in Apple's colours (shell/apple.css). Only the player's own CarPlay choices live here;
- * WestPlay's management (the cab's sound, the companion's options) belongs to the companion window.
- *
- * Appearance (with Text Size), Wallpaper, the Dashboard's widgets, Now Playing's album art, the Equalizer, and the
- * clock's 24-hour time.
+ * The Settings app, in iOS 26 / iPadOS Settings look: responsive master-detail split view on standard and wide
+ * screens, single-column drill-down on compact screens, with inset grouped cards, coloured tiles, and pill switches.
  */
 export function SettingsApp() {
   const text = useText()
+  const rootRef = useRef<HTMLElement>(null)
+  const [split, setSplit] = useState(true)
   const page = useSettings((state) => state.page)
+  const lastSection = useSettings((state) => state.lastSection)
   const went = useSettings((state) => state.went)
+
+  useLayoutEffect(() => {
+    const element = rootRef.current
+    if (!element) return
+    const check = () => {
+      if (element.clientWidth > 0) setSplit(element.clientWidth >= SPLIT_MIN_WIDTH)
+    }
+    check()
+    const observer = new ResizeObserver(check)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
   // Opened again, the page it was left on comes with the window, without a slide of its own.
   useEffect(() => () => useSettings.setState({ went: 'none' }), [])
+
+  const detailPage: SettingsPage = split && page === 'list' ? lastSection : page
+  const activeSection = rootSectionOf(detailPage, lastSection)
+  const showBack = !split || PARENT[detailPage] !== undefined
+
   return (
-    <section className="app-panel settings-app" aria-label={text.apps.settings}>
-      <div key={page} className={`settings-page went-${went}`}>
-        <PageContent page={page} />
-      </div>
-    </section>
+    <SettingsLayoutContext.Provider value={{ split, showBack }}>
+      <section
+        ref={rootRef}
+        className={split ? 'app-panel settings-app split' : 'app-panel settings-app'}
+        aria-label={text.apps.settings}
+      >
+        {split ? (
+          <>
+            <aside className="settings-master" aria-label={text.apps.settings}>
+              <div className="settings-master-scroll">
+                <h1 className="settings-large-title">{text.apps.settings}</h1>
+                <SettingsCategoryGroups mode="master" activeSection={activeSection} />
+              </div>
+            </aside>
+            <div className="settings-detail">
+              <div key={detailPage} className={`settings-page went-${went}`}>
+                <PageContent page={detailPage} />
+              </div>
+            </div>
+          </>
+        ) : (
+          <div key={page} className={`settings-page went-${went}`}>
+            <PageContent page={page} />
+          </div>
+        )}
+      </section>
+    </SettingsLayoutContext.Provider>
   )
 }
 
@@ -74,6 +130,10 @@ function PageContent({ page }: { page: SettingsPage }) {
   switch (page) {
     case 'list':
       return <ListPage />
+    case 'homeLayout':
+      return <HomeLayoutPage />
+    case 'sidebar':
+      return <SidebarSettingsPage />
     case 'appearance':
       return <AppearancePage />
     case 'wallpaper':
@@ -114,85 +174,146 @@ function useWantedAppearance(): Appearance {
   )
 }
 
-function ListPage() {
+function SettingsCategoryGroups({ mode, activeSection }: { mode: 'master' | 'list'; activeSection?: TopSettingsPage }) {
   const text = useText()
   const open = useSettings((state) => state.open)
+  const selectSection = useSettings((state) => state.selectSection)
   const mapsIcon = useAppIcon('maps')
   const safariIcon = useAppIcon('safari')
-  const mode = useCabin((state) => state.appearanceMode)
+  const appearanceMode = useCabin((state) => state.appearanceMode)
   const wanted = useWantedAppearance()
   const mapAutoZoom = useCabin((state) => state.mapAutoZoom)
   const mapZoomIntensity = useCabin((state) => state.mapZoomIntensity)
   const dnd = useSimulation((state) => state.dnd)
+  const homeLayout = useCabin((state) => state.homeLayout)
+  const pinnedSidebar = useCabin((state) => state.sidebarPinnedApps)
+  const equalizerCustom = useCabin((state) => state.equalizerCustom)
+  const hours24 = useCabin((state) => state.hours24)
+
+  const visibleCount = visibleHomeApps(homeLayout).length
+  const totalCount = RELEASED_APP_IDS.length
+  const isMaster = mode === 'master'
+  const pick = (section: TopSettingsPage) => (isMaster ? selectSection(section) : open(section))
+  const isSelected = (section: TopSettingsPage) => isMaster && activeSection === section
+
   return (
-    <Page title={text.apps.settings} list>
-      <Group>
+    <>
+      <Group header={isMaster ? text.settings.sections.layoutLook : undefined}>
+        <NavRow
+          tile="var(--apple-blue)"
+          icon={<HomeLayoutGlyph />}
+          label={isMaster ? text.settings.homeLayout.shortTitle : text.settings.homeLayout.title}
+          value={text.settings.homeLayout.countSummary(visibleCount, totalCount)}
+          selected={isSelected('homeLayout')}
+          compactChevron={!isMaster}
+          onOpen={() => pick('homeLayout')}
+        />
+        <NavRow
+          tile="var(--apple-teal)"
+          icon={<SidebarGlyph />}
+          label={isMaster ? text.settings.sidebar.shortTitle : text.settings.sidebar.title}
+          value={
+            pinnedSidebar.length > 0
+              ? text.settings.sidebar.pinnedCount(pinnedSidebar.length)
+              : text.settings.sidebar.autoSummary
+          }
+          selected={isSelected('sidebar')}
+          compactChevron={!isMaster}
+          onOpen={() => pick('sidebar')}
+        />
         <NavRow
           tile="var(--apple-blue)"
           icon={<AppearanceGlyph />}
           label={text.settings.appearance}
-          value={mode === 'auto' ? text.settings.automatic : text.settings[wanted]}
-          onOpen={() => open('appearance')}
+          value={appearanceMode === 'auto' ? text.settings.automatic : text.settings[wanted]}
+          selected={isSelected('appearance')}
+          compactChevron={!isMaster}
+          onOpen={() => pick('appearance')}
         />
         <NavRow
           tile="var(--apple-cyan)"
           icon={<WallpaperGlyph />}
           label={text.settings.wallpaper}
-          onOpen={() => open('wallpaper')}
+          selected={isSelected('wallpaper')}
+          compactChevron={!isMaster}
+          onOpen={() => pick('wallpaper')}
         />
       </Group>
-      <Group>
+      <Group header={isMaster ? text.settings.sections.drivingMedia : undefined}>
         <NavRow
           tile="var(--apple-indigo)"
           icon={<DashboardGlyph />}
           label={text.settings.dashboard}
-          onOpen={() => open('dashboard')}
+          selected={isSelected('dashboard')}
+          compactChevron={!isMaster}
+          onOpen={() => pick('dashboard')}
         />
         <NavRow
           tile="var(--apple-pink)"
           icon={<NowPlayingGlyph />}
           label={text.nowPlaying}
-          onOpen={() => open('nowPlaying')}
+          selected={isSelected('nowPlaying')}
+          compactChevron={!isMaster}
+          onOpen={() => pick('nowPlaying')}
         />
-      </Group>
-      <Group>
         <NavRow
           tile="var(--apple-red)"
           icon={<SoundGlyph />}
           label={text.settings.sound}
-          onOpen={() => open('sound')}
+          value={isMaster ? (equalizerCustom ? text.settings.custom : text.settings.recommended) : undefined}
+          selected={isSelected('sound')}
+          compactChevron={!isMaster}
+          onOpen={() => pick('sound')}
         />
       </Group>
-      <Group>
+      <Group header={isMaster ? text.settings.sections.system : undefined}>
         <NavRow
           tile="var(--apple-gray)"
           icon={<ClockGlyph />}
           label={text.settings.dateTime}
-          onOpen={() => open('dateTime')}
+          value={isMaster ? (hours24 ? '24h' : '12h') : undefined}
+          selected={isSelected('dateTime')}
+          compactChevron={!isMaster}
+          onOpen={() => pick('dateTime')}
         />
         <NavRow
           tile="var(--apple-indigo)"
           icon={<NotificationsGlyph />}
           label={text.settings.notifications}
           value={dnd ? text.messages.dndBadge : undefined}
-          onOpen={() => open('notifications')}
+          selected={isSelected('notifications')}
+          compactChevron={!isMaster}
+          onOpen={() => pick('notifications')}
         />
       </Group>
-      <Group>
+      <Group header={isMaster ? text.settings.sections.apps : undefined}>
         <NavRow
           tile="transparent"
           icon={<img className="settings-app-icon" src={mapsIcon} alt="" />}
           label={text.apps.maps}
           value={mapAutoZoom ? text.settings.zoomIntensities[mapZoomIntensity] : text.settings.off}
-          onOpen={() => open('maps')}
+          selected={isSelected('maps')}
+          compactChevron={!isMaster}
+          onOpen={() => pick('maps')}
         />
         <NavRow
           tile="transparent"
           icon={<img className="settings-app-icon" src={safariIcon} alt="" />}
           label={text.apps.safari}
-          onOpen={() => open('safari')}
+          selected={isSelected('safari')}
+          compactChevron={!isMaster}
+          onOpen={() => pick('safari')}
         />
       </Group>
+    </>
+  )
+}
+
+function ListPage() {
+  const text = useText()
+  return (
+    <Page title={text.apps.settings} list>
+      <SettingsCategoryGroups mode="list" />
     </Page>
   )
 }
@@ -700,20 +821,6 @@ function EqualizerPage() {
   )
 }
 
-/** A row picked from those in its card, a blue tick on the one picked. */
-function CheckRow({ label, on, onPick }: { label: string; on: boolean; onPick: () => void }) {
-  return (
-    <button type="button" role="radio" aria-checked={on} className="settings-row" onClick={onPick}>
-      <span className="settings-label">{label}</span>
-      {on && (
-        <span className="settings-check">
-          <CheckGlyph />
-        </span>
-      )}
-    </button>
-  )
-}
-
 /** The track Now Playing shows (the Dashboard's), to hear the tone by: its cover, title and artist, and a
  * button to play or pause it; none, an empty cover and the button greyed. */
 function TrackRow() {
@@ -874,104 +981,5 @@ function Waveform() {
         )
       })}
     </g>
-  )
-}
-
-/**
- * A page: its content scrolling under a bar that holds the back button and the page's title. On the list,
- * the title is large at the top of the content, and the bar's small one takes over once it scrolls under.
- * Content scrolled under the bar fades and blurs away, iOS 26's edge.
- */
-function Page({ title, list = false, children }: { title: string; list?: boolean; children: ReactNode }) {
-  const text = useText()
-  const back = useSettings((state) => state.back)
-  const [scrolled, setScrolled] = useState(false)
-  const [largeTitleGone, setLargeTitleGone] = useState(false)
-  return (
-    <>
-      <div
-        className={list ? 'settings-scroll list' : 'settings-scroll'}
-        onScroll={(event) => {
-          const top = event.currentTarget.scrollTop
-          setScrolled(top > 0)
-          setLargeTitleGone(top > LARGE_TITLE_HEIGHT)
-        }}
-      >
-        {list && <h1 className="settings-large-title">{title}</h1>}
-        {children}
-      </div>
-      <header className={scrolled ? 'settings-bar scrolled' : 'settings-bar'}>
-        {!list && (
-          <button type="button" className="settings-back" aria-label={text.settings.back} onClick={back}>
-            <ChevronGlyph back />
-          </button>
-        )}
-        <div className={!list || largeTitleGone ? 'settings-bar-title shown' : 'settings-bar-title'}>{title}</div>
-      </header>
-    </>
-  )
-}
-
-/** How far the list scrolls before its large title is under the bar (settings.css: .settings-large-title). */
-const LARGE_TITLE_HEIGHT = 56
-
-function Group({ header, footer, children }: { header?: string; footer?: string; children: ReactNode }) {
-  return (
-    <div className="settings-group">
-      {header && <h2 className="settings-group-header">{header}</h2>}
-      <div className="settings-card">{children}</div>
-      {footer && <p className="settings-group-footer">{footer}</p>}
-    </div>
-  )
-}
-
-interface RowLabel {
-  label: string
-  /** A coloured tile with a white glyph before the label (rows on the list have one). */
-  tile?: string
-  icon?: ReactNode
-}
-
-function RowStart({ label, tile, icon }: RowLabel) {
-  return (
-    <>
-      {tile && (
-        <span className="settings-tile" style={{ background: tile } as CSSProperties}>
-          {icon}
-        </span>
-      )}
-      <span className="settings-label">{label}</span>
-    </>
-  )
-}
-
-/** A row that opens a page: its value in grey, and a chevron. */
-function NavRow({ value, onOpen, ...start }: RowLabel & { value?: string; onOpen: () => void }) {
-  return (
-    <button type="button" className={start.tile ? 'settings-row with-tile' : 'settings-row'} onClick={onOpen}>
-      <RowStart {...start} />
-      {value && <span className="settings-value">{value}</span>}
-      <span className="settings-chevron">
-        <ChevronGlyph />
-      </span>
-    </button>
-  )
-}
-
-/** A row with a switch; the whole row flips it (a big target on a truck's screen). */
-function SwitchRow({ on, onToggle, ...start }: RowLabel & { on: boolean; onToggle: (on: boolean) => void }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      className={start.tile ? 'settings-row with-tile' : 'settings-row'}
-      onClick={() => onToggle(!on)}
-    >
-      <RowStart {...start} />
-      <span className={on ? 'apple-switch on' : 'apple-switch'} aria-hidden>
-        <span className="apple-switch-thumb" />
-      </span>
-    </button>
   )
 }

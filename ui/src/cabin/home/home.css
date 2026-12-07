@@ -147,3 +147,34 @@
   border-radius: 10px;
   font-size: calc(19px * var(--text-scale, 1));
 }
+
+/* Dense (pages.ts: user-selected compact multi-row grid on standard/large screens). */
+.home-pages.dense .app {
+  gap: 10px;
+}
+
+.home-pages.dense .app img {
+  width: 108px;
+  height: 108px;
+}
+
+.home-pages.dense .app-badge {
+  top: -5px;
+  right: -5px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  font-size: 14px;
+}
+
+.home-pages.dense .label {
+  padding: 4px 12px 5px;
+  border-radius: 11px;
+  font-size: calc(22px * var(--text-scale, 1));
+}
+
+/* Icon-only mode when app labels are hidden in Settings. */
+.home-pages.no-labels .app {
+  gap: 0;
+  justify-content: center;
+}
