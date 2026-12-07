@@ -1,6 +1,19 @@
 import type { SemaphoreInfo, TrafficVehicle } from '../../shared/host'
+import {
+  headingForward,
+  LIGHT_ALIGN_MIN,
+  LIGHT_MAX_LATERAL,
+  type LightCandidate,
+  selectBestLightCandidate,
+} from '../../shared/semaphores'
 import type { NearbyPlayerPoint } from '../state/clusterStore'
-import { projectOntoRoadSpineInto, type RoadSpine, type SpineProjection } from './roadSpine'
+import {
+  projectOntoRoadSpineInto,
+  type RoadSpine,
+  sampleRoadSpineInto,
+  type SpineProjection,
+  type SpineSample,
+} from './roadSpine'
 
 export interface EgoPoint {
   /** Metres to the right of the player's nose (negative = left). */
@@ -61,6 +74,8 @@ const TAN_PITCH = Math.tan(CAM_PITCH)
 const VERTICAL_FILTER_M = 5.5
 
 const projScratch: SpineProjection = { s: 0, lateral: 0, up: 0, tangentYaw: 0 }
+const beforeSpineScratch: SpineSample = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+const afterSpineScratch: SpineSample = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
 
 /** Computes the screen-space Y coordinate of the true level horizon (`forward -> ∞, up = 0`). */
 export function computeHorizonY(width: number, height: number): number {
@@ -145,6 +160,7 @@ let cachedScene: {
   nearbyPlayers: NearbyPlayerPoint[]
   semaphores: SemaphoreInfo[]
   spineHash: number
+  wantLeft: boolean
   result: AssistAnalysis
 } | null = null
 
@@ -177,6 +193,7 @@ export function analyzeAssistScene(
   semaphores: SemaphoreInfo[],
   roadSpine?: RoadSpine | null,
   py?: number,
+  wantLeft = false,
 ): AssistAnalysis {
   const sHash = spineSignature(roadSpine)
   if (
@@ -188,7 +205,8 @@ export function analyzeAssistScene(
     cachedScene.traffic === traffic &&
     cachedScene.nearbyPlayers === nearbyPlayers &&
     cachedScene.semaphores === semaphores &&
-    cachedScene.spineHash === sHash
+    cachedScene.spineHash === sHash &&
+    cachedScene.wantLeft === wantLeft
   ) {
     return cachedScene.result
   }
@@ -325,11 +343,17 @@ export function analyzeAssistScene(
     }
   }
 
-  let aheadSemaphore: (SemaphoreInfo & EgoPoint & { groundY?: number; roadS?: number }) | null = null
-  let aheadSemS = Infinity
+  interface AssistLightCandidate extends LightCandidate {
+    right: number
+    forward: number
+    groundY: number
+  }
+  const semCandidates: AssistLightCandidate[] = []
   for (let i = 0; i < semaphores.length; i++) {
     const s = semaphores[i]
-    if (s.state === 4) continue
+    if (s.state > 3) continue
+    if (!Number.isFinite(s.x) || !Number.isFinite(s.z) || !Number.isFinite(s.heading)) continue
+    if (checkPy && Number.isFinite(s.y) && Math.abs(s.y - py) > 12) continue
     const dx = s.x - px
     const dz = s.z - pz
     const right = dx * rx + dz * rz
@@ -337,20 +361,60 @@ export function analyzeAssistScene(
     let semS = forward
     let semLat = right
     let groundY = 0
+    let ux = fx
+    let uz = fz
     if (hasSpine && projectOntoRoadSpineInto(roadSpine!, right, forward, projScratch)) {
       semS = projScratch.s
       semLat = projScratch.lateral
       groundY = projScratch.up
+      ;[ux, uz] = headingForward(headingTurns + projScratch.tangentYaw / TWO_PI)
     }
-    if (semS < 3 || semS > 95 || Math.abs(semLat) > 16) continue
-    if (!aheadSemaphore || semS < aheadSemS) {
-      aheadSemaphore = { ...s, right, forward, groundY, roadS: semS }
-      aheadSemS = semS
+    if (semS < 3 || semS > 95 || Math.abs(semLat) > LIGHT_MAX_LATERAL) continue
+    const [sx, sz] = headingForward(s.heading)
+    const dot = ux * sx + uz * sz
+    const absDot = Math.abs(dot)
+    if (absDot < LIGHT_ALIGN_MIN) continue
+    let candWantLeft = wantLeft
+    if (hasSpine && roadSpine!.routeWeight > 0.5) {
+      const maxS = roadSpine!.s[roadSpine!.length - 1]
+      const beforeS = Math.max(0, semS - 25)
+      const afterS = Math.min(maxS, semS + 35)
+      if (
+        afterS - beforeS >= 10 &&
+        sampleRoadSpineInto(roadSpine!, beforeS, 0, beforeSpineScratch) &&
+        sampleRoadSpineInto(roadSpine!, afterS, 0, afterSpineScratch)
+      ) {
+        const turnYaw = normalizeAngle(afterSpineScratch.yaw - beforeSpineScratch.yaw)
+        if (turnYaw > 0.85) candWantLeft = true
+        else if (turnYaw < -0.85) candWantLeft = false
+      }
     }
+    semCandidates.push({
+      semaphore: s,
+      distance: semS,
+      lateral: Math.abs(semLat),
+      align: absDot,
+      forwardAligned: dot >= LIGHT_ALIGN_MIN,
+      wantLeft: candWantLeft,
+      approachDir: [ux, uz],
+      right,
+      forward,
+      groundY,
+    })
   }
+  const bestSem = selectBestLightCandidate(semCandidates)
+  const aheadSemaphore = bestSem
+    ? {
+        ...bestSem.semaphore,
+        right: bestSem.right,
+        forward: bestSem.forward,
+        groundY: bestSem.groundY,
+        roadS: bestSem.distance,
+      }
+    : null
 
   const result: AssistAnalysis = { vehicles, leadVehicle, leftBlindSpot, rightBlindSpot, aheadSemaphore }
-  cachedScene = { px, py, pz, headingTurns, traffic, nearbyPlayers, semaphores, spineHash: sHash, result }
+  cachedScene = { px, py, pz, headingTurns, traffic, nearbyPlayers, semaphores, spineHash: sHash, wantLeft, result }
   return result
 }
 

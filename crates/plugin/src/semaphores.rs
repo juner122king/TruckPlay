@@ -138,9 +138,10 @@ fn classify_model_desc(desc_lower: &str) -> ModelClass {
         return ModelClass::Ignore;
     }
 
-    // Protected left-turn signals in ATS (explicitly avoids ETS2 left-mounted regular poles like `city_left_*`).
+    // Protected left-turn signals in ATS (explicitly avoids ETS2 left-mounted regular poles like `city_left_*`
+    // and ATS left-cantilever through signals `us_left_light*`).
     const LEFT_TURN_PATTERNS: &[&str] =
-        &["us_left_turn", "us_left_single", "us_left_light", "us_cross_triple_turn", "us_cross_left_column"];
+        &["us_left_turn", "us_left_single", "us_cross_triple_turn", "us_cross_left_column"];
     if LEFT_TURN_PATTERNS.iter().any(|p| desc_lower.contains(p)) {
         return ModelClass::LeftTurn;
     }
@@ -481,11 +482,12 @@ mod tests {
         assert_eq!(classify_model_desc("/model/sign/traffic_light/us_left_turn.pmd"), ModelClass::LeftTurn);
         assert_eq!(classify_model_desc("/model/sign/traffic_light/us_left_turn_short.pmd"), ModelClass::LeftTurn);
         assert_eq!(classify_model_desc("/model/sign/traffic_light/us_left_single_only.pmd"), ModelClass::LeftTurn);
-        assert_eq!(classify_model_desc("/model/sign/traffic_light/us_left_light.pmd"), ModelClass::LeftTurn);
         assert_eq!(classify_model_desc("/model/sign/traffic_light/us_cross_triple_turn.pmd"), ModelClass::LeftTurn);
         assert_eq!(classify_model_desc("/model/sign/traffic_light/us_cross_left_column.pmd"), ModelClass::LeftTurn);
 
-        // Standard ATS and ETS2 poles (including ETS2 left-mounted regular poles like city_left / duo_left)
+        // Standard ATS and ETS2 poles (including `us_left_light*` cantilever through lights and ETS2 left-mounted poles)
+        assert_eq!(classify_model_desc("/model/sign/traffic_light/us_left_light.pmd"), ModelClass::Standard);
+        assert_eq!(classify_model_desc("/model/sign/traffic_light/us_left_light_var1_ca.pmd"), ModelClass::Standard);
         assert_eq!(classify_model_desc("/model/sign/traffic_light/us_cross_double_short.pmd"), ModelClass::Standard);
         assert_eq!(classify_model_desc("/model/traffic_light/city_left_lv.pmd"), ModelClass::Standard);
         assert_eq!(classify_model_desc("/model/traffic_light/duo_left_fi.pmd"), ModelClass::Standard);

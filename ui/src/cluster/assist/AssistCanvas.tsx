@@ -2102,7 +2102,18 @@ export const AssistCanvas = memo(function AssistCanvas({ state, preview = false 
       const liveNearby = useLiveRef ? assistLiveRef.nearbyPlayers : s.nearbyPlayers
       const liveSemaphores = useLiveRef ? assistLiveRef.semaphores : s.semaphores
 
-      const scene = analyzeAssistScene(t.x, t.z, t.heading, liveTraffic, liveNearby, liveSemaphores, spine, t.y)
+      const wantLeftSignal = Boolean(t.leftBlinker && !t.rightBlinker)
+      const scene = analyzeAssistScene(
+        t.x,
+        t.z,
+        t.heading,
+        liveTraffic,
+        liveNearby,
+        liveSemaphores,
+        spine,
+        t.y,
+        wantLeftSignal,
+      )
       const laneW = 3.7
 
       // 2. Whisper-quiet far-side urban silhouettes (only in procedural fallback so they never sit on real cross-roads)

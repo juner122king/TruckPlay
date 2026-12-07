@@ -174,4 +174,21 @@ describe('assistLogic', () => {
     expect(tracks.left).toHaveLength(15)
     expect(tracks.left[0].right).toBeCloseTo(-tracks.right[0].right, 4)
   })
+
+  it('filters cross-street signals and separates ATS left-turn vs through signals in 3D assist', () => {
+    const semaphores = [
+      // Near-side perpendicular cross-street pole (facing East = 0.75 turns)
+      { x: 6, y: 0, z: -18, heading: 0.75, state: 1, kind: 0, countdown: 5, duration: 44 },
+      // Far-side approach protected left-turn pole (facing North = 0 turns)
+      { x: 12.2, y: 0, z: -42, heading: 0, state: 1, kind: 1, countdown: 55, duration: 70 },
+      // Far-side approach through pole (facing North = 0 turns)
+      { x: 13.2, y: 0, z: -42, heading: 0, state: 1, kind: 0, countdown: 41, duration: 60 },
+    ]
+
+    const straightScene = analyzeAssistScene(4, 0, 0, [], [], semaphores, null, 0, false)
+    expect(straightScene.aheadSemaphore?.countdown).toBe(41)
+
+    const leftScene = analyzeAssistScene(1, 0, 0, [], [], semaphores, null, 0, true)
+    expect(leftScene.aheadSemaphore?.countdown).toBe(55)
+  })
 })

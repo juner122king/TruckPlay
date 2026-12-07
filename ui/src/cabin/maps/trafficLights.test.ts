@@ -243,6 +243,95 @@ describe('nearestTrafficLightAhead', () => {
     expect(nearestTrafficLightAhead(ukOnly, baseTelemetry, straightRoute, 0)?.semaphore.countdown).toBe(19)
   })
 
+  it('keeps locking onto the approach left-turn arrow at an ATS 4-way intersection all the way to the stop line', () => {
+    // Real geometry from `us_cross_2-1-2_city_x_2-1-2_city_tmpl.ppd`:
+    // Entry node at (-2, 28) heading North (0, -1), left exit node at (-28, -2) heading West (-1, 0).
+    // Far-side approach poles sit at z = -22.2 (50.2m past entry node): left_turn (kind 1, 70s red) & double_cut (kind 0, 60s red).
+    // Exit-road Westbound poles sit at (-22.3, -12.5/-13.5) heading West (0.25 turns).
+    const semaphores: SemaphoreInfo[] = [
+      { x: 12.2, y: 0, z: -22.2, heading: 0, state: 1, kind: 1, countdown: 55, duration: 70 },
+      { x: 13.2, y: 0, z: -22.2, heading: 0, state: 1, kind: 0, countdown: 41, duration: 60 },
+      { x: -12.5, y: 0, z: 21.7, heading: 0.5, state: 1, kind: 1, countdown: 14, duration: 70 },
+      { x: -13.5, y: 0, z: 21.7, heading: 0.5, state: 1, kind: 0, countdown: 12, duration: 60 },
+      { x: -22.3, y: 0, z: -12.5, heading: 0.25, state: 1, kind: 1, countdown: 35, duration: 70 },
+      { x: -22.3, y: 0, z: -13.5, heading: 0.25, state: 1, kind: 0, countdown: 25, duration: 60 },
+    ]
+    const leftRoute = {
+      nodes: [
+        { position: [0, 80] as [number, number], forward: [0, -1] as [number, number] },
+        { position: [0, 28] as [number, number], forward: [0, -1] as [number, number] },
+        { position: [-28, -4] as [number, number], forward: [-1, 0] as [number, number] },
+        { position: [-100, -4] as [number, number], forward: [-1, 0] as [number, number] },
+      ],
+    }
+
+    // Approaching from 80m, 50m, 35m, and stopped past the entry node at z = 25m / 20m / 15m waiting to turn left
+    for (const z of [80, 50, 35, 25, 20, 15]) {
+      const truck: Telemetry = { ...baseTelemetry, x: 0, z, heading: 0 }
+      const match = nearestTrafficLightAhead(semaphores, truck, leftRoute, 0)
+      expect(match?.semaphore.countdown, `z=${z}`).toBe(55)
+    }
+
+    // Straight route across the same 4-way intersection picks the approach through signal (41s)
+    const straightRoute = {
+      nodes: [
+        { position: [4, 80] as [number, number], forward: [0, -1] as [number, number] },
+        { position: [4, 28] as [number, number], forward: [0, -1] as [number, number] },
+        { position: [4, -28] as [number, number], forward: [0, -1] as [number, number] },
+        { position: [4, -100] as [number, number], forward: [0, -1] as [number, number] },
+      ],
+    }
+    for (const z of [80, 35, 20]) {
+      const truck: Telemetry = { ...baseTelemetry, x: 4, z, heading: 0 }
+      const match = nearestTrafficLightAhead(semaphores, truck, straightRoute, 0)
+      expect(match?.semaphore.countdown, `straight z=${z}`).toBe(41)
+    }
+
+    // Free-driving stopped at z = 20 (37..42m from far-side poles): no blinker picks through (41s), left blinker picks left_turn (55s)
+    expect(
+      nearestTrafficLightAhead(semaphores, { ...baseTelemetry, x: 4, z: 20, heading: 0 })?.semaphore.countdown,
+    ).toBe(41)
+    expect(
+      nearestTrafficLightAhead(semaphores, { ...baseTelemetry, x: 1, z: 20, heading: 0, leftBlinker: true })?.semaphore
+        .countdown,
+    ).toBe(55)
+  })
+
+  it('does not let an exit-road straight light override our approach light on an unprotected left turn', () => {
+    // 4-way intersection where Northbound approach has only a standard through signal (no protected left arrow),
+    // while the Westbound exit road 35m ahead also has a standard signal (wantLeft=false).
+    const semaphores: SemaphoreInfo[] = [
+      { x: 13.2, y: 0, z: -22.2, heading: 0, state: 1, kind: 0, countdown: 44, duration: 44 },
+      { x: -22.3, y: 0, z: -13.5, heading: 0.25, state: 1, kind: 0, countdown: 18, duration: 44 },
+    ]
+    const leftRoute = {
+      nodes: [
+        { position: [0, 60] as [number, number], forward: [0, -1] as [number, number] },
+        { position: [0, 28] as [number, number], forward: [0, -1] as [number, number] },
+        { position: [-28, -4] as [number, number], forward: [-1, 0] as [number, number] },
+        { position: [-90, -4] as [number, number], forward: [-1, 0] as [number, number] },
+      ],
+    }
+    const match = nearestTrafficLightAhead(semaphores, { ...baseTelemetry, x: 0, z: 25, heading: 0 }, leftRoute, 0)
+    expect(match?.semaphore.countdown).toBe(44)
+  })
+
+  it('prefers far-side forward light across wide 20m-median US divided intersections (75m+ depth)', () => {
+    // Reproduces `us_cross_2-2_country_20m_x_2-1-2_country_tmpl.ppd`: near-side opposing pole is 75m closer than far-side pole.
+    const semaphores: SemaphoreInfo[] = [
+      { x: -13, y: 0, z: 26, heading: 0.5, state: 1, kind: 0, countdown: 12, duration: 60 },
+      { x: 14, y: 0, z: -49, heading: 0, state: 1, kind: 0, countdown: 48, duration: 60 },
+    ]
+    const straightRoute = {
+      nodes: [
+        { position: [4, 60] as [number, number], forward: [0, -1] as [number, number] },
+        { position: [4, -100] as [number, number], forward: [0, -1] as [number, number] },
+      ],
+    }
+    const match = nearestTrafficLightAhead(semaphores, { ...baseTelemetry, x: 4, z: 45, heading: 0 }, straightRoute, 0)
+    expect(match?.semaphore.countdown).toBe(48)
+  })
+
   it('maps Prism3D semaphore states to correct CSS classes', () => {
     // 0: Yellow, 1: Red, 2: Red+Amber, 3: Green
     expect(trafficLightStateClass(0)).toBe('traffic-yellow')
