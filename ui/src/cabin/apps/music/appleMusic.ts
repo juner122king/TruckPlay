@@ -933,7 +933,7 @@ let volumeSent = 0
 /** The player's volume (0 to 1), as it's dragged: shown at once, sent a few times a second (and the last one
  * always). Cancels any active game-pause fade so the user's volume takes over immediately. */
 export function setVolume(share: number, done = false): void {
-  stopFade('apple music')
+  stopFade('appleMusic')
   const volume = Math.min(1, Math.max(0, share))
   showPlayback({ volume }, done)
   if (!isInHost()) return
@@ -999,7 +999,7 @@ export function receivePlayback(playback: AppleMusicPlayback | null): void {
   const favorite = playback.track.favorite
   // While fading out/in with the game menu, keep the user's chosen volume so intermediate fade steps echoed
   // back by MusicKit never step the volume down.
-  const volume = isFading('apple music', now) && was?.volume != null ? was.volume : playback.volume
+  const volume = isFading('appleMusic', now) && was?.volume != null ? was.volume : playback.volume
   const next: Playback = {
     context: playback.context,
     tracks: [playback.track, ...playback.next],

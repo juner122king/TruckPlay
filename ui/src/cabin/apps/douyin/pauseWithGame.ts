@@ -2,6 +2,7 @@ import { type MusicPlayer, pauseMusicWithGame } from '../musicWithGame'
 import { applyFadeVolume, pauseAutomatically, resumeAutomatically, sendVolume, skip, useDouyin } from './douyin'
 
 export const douyinPlayer: MusicPlayer = {
+  id: 'douyin',
   name: 'douyin',
   pendingHere: () => {
     const s = useDouyin.getState()

@@ -1,7 +1,8 @@
 import { type MusicPlayer, pauseMusicWithGame } from '../musicWithGame'
-import { playOrPause, sendVolume, skip, useBilibili } from './bilibili'
+import { applyFadeVolume, pausePlayback, resumePlayback, sendVolume, skip, useBilibili } from './bilibili'
 
 export const bilibiliPlayer: MusicPlayer = {
+  id: 'bilibili',
   name: 'bilibili',
   pendingHere: () => {
     const s = useBilibili.getState()
@@ -13,15 +14,14 @@ export const bilibiliPlayer: MusicPlayer = {
     return s.playback?.title || s.current?.title || null
   },
   playingHere: () => Boolean(useBilibili.getState().playing),
-  pauseHere: () => {
-    if (useBilibili.getState().playing) playOrPause()
+  pauseHere: pausePlayback,
+  resumeHere: resumePlayback,
+  volume: () => {
+    const { volume, muted } = useBilibili.getState()
+    return muted ? 0 : Math.max(0, Math.min(1, volume / 100))
   },
-  resumeHere: () => {
-    if (!useBilibili.getState().playing) playOrPause()
-  },
-  volume: () => useBilibili.getState().volume,
-  sendVolume: (share) => sendVolume(share),
-  setVolume: (share) => sendVolume(share),
+  sendVolume: (share) => applyFadeVolume(share),
+  setVolume: (share) => sendVolume(Math.round(Math.max(0, Math.min(1, share)) * 100)),
   skip: (direction) => skip(direction),
   subscribe: (changed) =>
     useBilibili.subscribe((state, before) => {

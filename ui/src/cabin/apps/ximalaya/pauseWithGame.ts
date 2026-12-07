@@ -2,6 +2,7 @@ import { type MusicPlayer, pauseMusicWithGame } from '../musicWithGame'
 import { playOrPause, pausePlayback, sendPlaybackVolume, sendVolume, skip, useXimalaya } from './ximalaya'
 
 export const ximalayaPlayer: MusicPlayer = {
+  id: 'ximalaya',
   name: 'ximalaya',
   playingHere: () => Boolean(useXimalaya.getState().playing),
   pendingHere: () => useXimalaya.getState().playback?.status === 'loading',

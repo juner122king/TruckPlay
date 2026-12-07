@@ -2,6 +2,7 @@ import { type MusicPlayer, pauseMusicWithGame } from '../musicWithGame'
 import { isPlaybackPending, playOrPause, sendVolume, setVolume, skip, useQqmusic } from './qqmusic'
 
 export const qqmusicPlayer: MusicPlayer = {
+  id: 'qqmusic',
   name: 'qqmusic',
   pendingHere: () => isPlaybackPending(),
   hasMedia: () => Boolean(useQqmusic.getState().playback),
@@ -11,7 +12,7 @@ export const qqmusicPlayer: MusicPlayer = {
     if (useQqmusic.getState().playing || isPlaybackPending()) playOrPause()
   },
   resumeHere: () => {
-    if (!useQqmusic.getState().playing) playOrPause()
+    if (!useQqmusic.getState().playing && !isPlaybackPending()) playOrPause()
   },
   volume: () => useQqmusic.getState().volume,
   sendVolume: (share) => sendVolume(share),

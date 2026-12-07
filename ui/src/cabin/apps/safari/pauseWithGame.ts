@@ -10,6 +10,7 @@ let chosen = 1
  * skip.
  */
 export const safariPlayer: MusicPlayer = {
+  id: 'safari',
   name: 'safari',
   hasMedia: () => useSafari.getState().playing,
   canSkip: false,

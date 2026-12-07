@@ -1,17 +1,16 @@
 import { useEffect, useState } from 'react'
 import { isInHost, postToHost } from '../shared/host'
-import { appleMusicPlayer, pauseAppleMusicWithGame } from './apps/music/pauseWithGame'
-import { BRIGHTNESS_STEP, keybinds, stepped } from './apps/keybinds'
-import { oneAtATime } from './apps/oneAtATime'
-import { bilibiliPlayer, pauseBilibiliWithGame } from './apps/bilibili/pauseWithGame'
-import { pauseXimalayaWithGame, ximalayaPlayer } from './apps/ximalaya/pauseWithGame'
-import { douyinPlayer, pauseDouyinWithGame } from './apps/douyin/pauseWithGame'
-import { hongguoPlayer, pauseHongguoWithGame } from './apps/hongguo/pauseWithGame'
-import { neteasePlayer, pauseNeteaseWithGame } from './apps/netease/pauseWithGame'
-import { pauseQqmusicWithGame, qqmusicPlayer } from './apps/qqmusic/pauseWithGame'
-import { pauseYouTubeWithGame, youtubePlayer } from './apps/youtube/pauseWithGame'
-import { pausePlayerWithGame, playerAppPlayer } from './apps/player/pauseWithGame'
-import { pauseSafariWithGame, safariPlayer } from './apps/safari/pauseWithGame'
+import { appleMusicPlayer } from './apps/music/pauseWithGame'
+import { BRIGHTNESS_STEP, createMediaCoordinator, type MediaCoordinator, stepped } from './apps/media/coordinator'
+import { bilibiliPlayer } from './apps/bilibili/pauseWithGame'
+import { ximalayaPlayer } from './apps/ximalaya/pauseWithGame'
+import { douyinPlayer } from './apps/douyin/pauseWithGame'
+import { hongguoPlayer } from './apps/hongguo/pauseWithGame'
+import { neteasePlayer } from './apps/netease/pauseWithGame'
+import { qqmusicPlayer } from './apps/qqmusic/pauseWithGame'
+import { youtubePlayer } from './apps/youtube/pauseWithGame'
+import { playerAppPlayer } from './apps/player/pauseWithGame'
+import { safariPlayer } from './apps/safari/pauseWithGame'
 import { AppScreen } from './apps/AppScreen'
 import { startClusterBridgeSync } from './apps/cluster/useClusterBridgeSync'
 import { BootScreen } from './boot/BootScreen'
@@ -56,22 +55,16 @@ export function CabinApp() {
   const route = useCabin((state) => state.navigation.route)
   const phase = useCabin((state) => state.power.phase)
   useEffect(() => connectHost(), [])
-  // YouTube, NetEase, Bilibili, Ximalaya, Douyin, Hongguo, Apple Music and Player pause with the game (its menu, tabbing out) and play
-  // on after.
-  useEffect(() => pauseYouTubeWithGame(), [])
-  useEffect(() => pauseNeteaseWithGame(), [])
-  useEffect(() => pauseQqmusicWithGame(), [])
-  useEffect(() => pauseBilibiliWithGame(), [])
-  useEffect(() => pauseXimalayaWithGame(), [])
-  useEffect(() => pauseDouyinWithGame(), [])
-  useEffect(() => pauseHongguoWithGame(), [])
-  useEffect(() => pauseAppleMusicWithGame(), [])
-  useEffect(() => pausePlayerWithGame(), [])
-  useEffect(() => pauseSafariWithGame(), [])
-  // One of them at a time: the newest to start plays on, the others pause (apps/oneAtATime.ts).
-  useEffect(() => oneAtATime(PLAYERS), [])
-  // The player's keybinds pressed in the game: the music's volume, or play/pause (apps/keybinds.ts).
-  useEffect(() => followKeybinds(), [])
+  // Centralized media arbitration: one player at a time, game pause/return fades, truck power-off hard stop,
+  // and in-game media keybinds (apps/media/coordinator.ts).
+  useEffect(() => {
+    const coordinator = createMediaCoordinator(PLAYERS)
+    const stopKeys = followKeybinds(coordinator)
+    return () => {
+      stopKeys()
+      coordinator.stop()
+    }
+  }, [])
   // The clock where the truck is: its country's time zone, as the game's own clock (state/timeZone.ts).
   useEffect(() => followTimeZone(), [])
   // TruckersMP: its other players, read while the game runs under it (the map's dots, a route's traffic).
@@ -116,9 +109,8 @@ export function CabinApp() {
 /** Acts on each keybind pressed in the game, for the cab's players, showing a volume it sets; the brightness keys
  * step the screen's brightness (as Settings' slider sets it), shown as the volume is. Returns the function that
  * stops it. */
-function followKeybinds(): () => void {
-  const binds = keybinds(PLAYERS)
-  const stop = useLive.subscribe((live, before) => {
+function followKeybinds(coordinator: MediaCoordinator): () => void {
+  return useLive.subscribe((live, before) => {
     if (!live.keybind || live.keybind.count === before.keybind?.count) return
     const { action } = live.keybind
     if (action === 'brightnessDown' || action === 'brightnessUp') {
@@ -128,14 +120,10 @@ function followKeybinds(): () => void {
       showBrightness(level)
       return
     }
-    const shown = binds.press(action)
+    const shown = coordinator.pressKeybind(action)
     if (shown?.kind === 'volume' && !shown.silent) showVolume(shown.volume)
     else if (shown?.kind === 'track') showTrackChange(shown.direction, shown.title)
   })
-  return () => {
-    stop()
-    binds.stop()
-  }
 }
 
 /** Must match --motion-duration in shell.css: how long the first screen takes to fade in. */

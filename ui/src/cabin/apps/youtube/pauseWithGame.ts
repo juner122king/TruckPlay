@@ -9,6 +9,7 @@ function isPlaying(state: YouTubeState | null): boolean {
 
 /** YouTube as one of the cab's players (oneAtATime.ts). */
 export const youtubePlayer: MusicPlayer = {
+  id: 'youtube',
   name: 'youtube',
   pendingHere: isLoading,
   hasMedia: () => useYouTube.getState().current !== null,

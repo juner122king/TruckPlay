@@ -448,6 +448,41 @@ export function replay(): void {
   }
 }
 
+export function pausePlayback(): void {
+  const { playing, buffering, playback } = useBilibili.getState()
+  const isLive = Boolean(playback?.isLive || playback?.bvid?.startsWith('live:'))
+  const active = Boolean(
+    playing || buffering || playback?.status === 'playing' || (isLive && playback?.status !== 'paused'),
+  )
+  if (!active) return
+  send({ action: 'pause' })
+  if (playback) {
+    const now = performance.now()
+    useBilibili.setState({
+      playback: { ...playback, position: positionOf(playback, now), status: 'paused', at: now },
+      playing: false,
+      buffering: false,
+    })
+  } else {
+    useBilibili.setState({ playing: false, buffering: false })
+  }
+}
+
+export function resumePlayback(): void {
+  const { playing, playback } = useBilibili.getState()
+  if (playing || playback?.status === 'ended') return
+  send({ action: 'play' })
+  if (playback) {
+    const now = performance.now()
+    useBilibili.setState({
+      playback: { ...playback, status: 'playing', at: now },
+      playing: true,
+    })
+  } else {
+    useBilibili.setState({ playing: true })
+  }
+}
+
 export function playOrPause(): void {
   const { playing, playback } = useBilibili.getState()
   const isLive = Boolean(playback?.isLive || playback?.bvid?.startsWith('live:'))
@@ -458,27 +493,9 @@ export function playOrPause(): void {
     return
   }
   if (isPlayingNow) {
-    send({ action: 'pause' })
-    if (playback) {
-      const now = performance.now()
-      useBilibili.setState({
-        playback: { ...playback, position: positionOf(playback, now), status: 'paused', at: now },
-        playing: false,
-      })
-    } else {
-      useBilibili.setState({ playing: false })
-    }
+    pausePlayback()
   } else {
-    send({ action: 'play' })
-    if (playback) {
-      const now = performance.now()
-      useBilibili.setState({
-        playback: { ...playback, status: 'playing', at: now },
-        playing: true,
-      })
-    } else {
-      useBilibili.setState({ playing: true })
-    }
+    resumePlayback()
   }
 }
 
@@ -555,6 +572,12 @@ export function setDanmaku(on: boolean): void {
 export function toggleDanmaku(): void {
   const { danmaku } = useBilibili.getState()
   setDanmaku(!danmaku)
+}
+
+/** Transient volume change used by automatic game pause/resume fade; never overwrites saved user volume. */
+export function applyFadeVolume(share: number): void {
+  const clamped = Number.isFinite(share) ? Math.max(0, Math.min(1, share)) : 1
+  send({ action: 'volume', percent: Math.round(clamped * 100) })
 }
 
 export function sendVolume(percent: number): void {

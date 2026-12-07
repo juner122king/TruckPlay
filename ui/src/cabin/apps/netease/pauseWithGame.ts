@@ -2,6 +2,7 @@ import { type MusicPlayer, pauseMusicWithGame } from '../musicWithGame'
 import { isPlaybackPending, playOrPause, sendVolume, setVolume, skip, useNetease } from './netease'
 
 export const neteasePlayer: MusicPlayer = {
+  id: 'netease',
   name: 'netease',
   pendingHere: () => isPlaybackPending(),
   hasMedia: () => Boolean(useNetease.getState().playback),
@@ -11,7 +12,7 @@ export const neteasePlayer: MusicPlayer = {
     if (useNetease.getState().playing || isPlaybackPending()) playOrPause()
   },
   resumeHere: () => {
-    if (!useNetease.getState().playing) playOrPause()
+    if (!useNetease.getState().playing && !isPlaybackPending()) playOrPause()
   },
   volume: () => useNetease.getState().volume,
   sendVolume: (share) => sendVolume(share),

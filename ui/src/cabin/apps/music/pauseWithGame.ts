@@ -4,6 +4,7 @@ import { appleMusic, currentTrack, pauseNow, playingNow, resumeNow, setVolume, s
 
 /** Apple Music as one of the cab's players (musicWithGame.ts, oneAtATime.ts). */
 export const appleMusicPlayer: MusicPlayer = {
+  id: 'appleMusic',
   name: 'apple music',
   pendingHere: () => Boolean(useAppleMusic.getState().playback?.loading),
   hasMedia: () => Boolean(useAppleMusic.getState().playback),

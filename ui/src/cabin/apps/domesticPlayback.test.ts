@@ -120,14 +120,21 @@ describe('Safari with the domestic players', () => {
     stops.push(p.pauseMusicWithGame(p.domestic.bilibili.player))
     p.domestic.bilibili.playing(true)
     const volume = p.domestic.bilibili.player.volume()
+    expect(volume).toBeGreaterThan(0)
+    expect(volume).toBeLessThanOrEqual(1)
     p.useLive.setState({ gameShown: false })
     vi.advanceTimersByTime(600)
     expect(p.domestic.bilibili.player.playingHere()).toBe(false)
+    // Transient fade steps never overwrite the persisted user volume.
+    expect(p.domestic.bilibili.player.volume()).toBe(volume)
     p.posted.length = 0
     p.useLive.setState({ gameShown: true })
     vi.advanceTimersByTime(400)
     expect(p.domestic.bilibili.player.playingHere()).toBe(true)
     const levels = p.posted.filter((message) => message.type === 'bilibili' && message.command.action === 'volume')
-    expect(levels.at(-1)).toEqual({ type: 'bilibili', command: { action: 'volume', percent: volume } })
+    expect(levels.at(-1)).toEqual({
+      type: 'bilibili',
+      command: { action: 'volume', percent: Math.round((volume ?? 0) * 100) },
+    })
   })
 })

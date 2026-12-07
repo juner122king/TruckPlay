@@ -873,6 +873,36 @@ export function replay(): void {
   }
 }
 
+export function pausePlayback(): void {
+  const { playing, playback } = useHongguo.getState()
+  if (!playing) return
+  send({ action: 'pause' })
+  if (playback) {
+    const now = performance.now()
+    useHongguo.setState({
+      playback: { ...playback, position: positionOf(playback, now), status: 'paused', at: now },
+      playing: false,
+    })
+  } else {
+    useHongguo.setState({ playing: false })
+  }
+}
+
+export function resumePlayback(): void {
+  const { playing, playback } = useHongguo.getState()
+  if (playing || playback?.status === 'ended') return
+  send({ action: 'play' })
+  if (playback) {
+    useHongguo.setState({
+      playback: { ...playback, status: 'playing', at: performance.now() },
+      playing: true,
+      playbackNotice: null,
+    })
+  } else {
+    play()
+  }
+}
+
 export function playOrPause(): void {
   const { playing, playback } = useHongguo.getState()
   if (playback?.status === 'ended') {
@@ -880,27 +910,9 @@ export function playOrPause(): void {
     return
   }
   if (playing) {
-    send({ action: 'pause' })
-    if (playback) {
-      const now = performance.now()
-      useHongguo.setState({
-        playback: { ...playback, position: positionOf(playback, now), status: 'paused', at: now },
-        playing: false,
-      })
-    } else {
-      useHongguo.setState({ playing: false })
-    }
+    pausePlayback()
   } else {
-    send({ action: 'play' })
-    if (playback) {
-      useHongguo.setState({
-        playback: { ...playback, status: 'playing', at: performance.now() },
-        playing: true,
-        playbackNotice: null,
-      })
-    } else {
-      play()
-    }
+    resumePlayback()
   }
 }
 

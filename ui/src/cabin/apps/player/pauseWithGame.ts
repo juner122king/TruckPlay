@@ -3,6 +3,7 @@ import { currentSong, nameOf, pauseNow, playingNow, resumeNow, sendVolume, setVo
 
 /** Player as one of the cab's players (musicWithGame.ts, oneAtATime.ts, keybinds.ts). */
 export const playerAppPlayer: MusicPlayer = {
+  id: 'player',
   name: 'player',
   pendingHere: () => Boolean(usePlayer.getState().playback?.loading),
   hasMedia: () => Boolean(usePlayer.getState().playback),

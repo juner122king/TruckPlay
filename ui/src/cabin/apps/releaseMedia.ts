@@ -1,5 +1,5 @@
 import type { MediaApp } from '../../shared/mediaGeneration'
-import { stopFade } from './fade'
+import { releaseCoordinatorMedia } from './media/coordinator'
 import { releaseResource as youtube } from './youtube/youtube'
 import { releaseResource as appleMusic } from './music/appleMusic'
 import { releaseResource as bilibili } from './bilibili/bilibili'
@@ -13,6 +13,6 @@ import { releaseResource as player } from './player/player'
 const release = { youtube, appleMusic, bilibili, ximalaya, douyin, hongguo, netease, qqmusic, player }
 
 export function releaseMedia(app: MediaApp): void {
-  stopFade(app === 'appleMusic' ? 'apple music' : app)
+  releaseCoordinatorMedia(app)
   release[app]()
 }
