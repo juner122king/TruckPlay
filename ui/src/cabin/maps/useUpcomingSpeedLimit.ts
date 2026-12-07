@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useLive } from '../state/store'
 import { useText } from '../state/text'
@@ -12,13 +12,11 @@ export function useUpcomingSpeedLimit(enabled = true): {
   const { decimal } = useText()
   const prevKeyRef = useRef<string | null>(null)
 
-  const result = useLive(
+  const american = useLive((state) => (state.game ?? state.truckersmpGame) === 'ats')
+  const snapshot = useLive(
     useShallow((state) => {
-      const american = (state.game ?? state.truckersmpGame) === 'ats'
-      if (!enabled || !state.route?.speedLimits?.length) {
-        return { snapshot: null, american }
-      }
-      const snapshot = upcomingSpeedLimitFor(
+      if (!enabled || !state.route?.speedLimits?.length) return null
+      return upcomingSpeedLimitFor(
         state.route,
         state.routeNext,
         state.telemetry,
@@ -26,13 +24,12 @@ export function useUpcomingSpeedLimit(enabled = true): {
         state.mph,
         prevKeyRef.current,
       )
-      return { snapshot, american }
     }),
   )
 
   useEffect(() => {
-    prevKeyRef.current = result.snapshot?.key ?? null
-  }, [result.snapshot?.key])
+    prevKeyRef.current = snapshot?.key ?? null
+  }, [snapshot?.key])
 
-  return result
+  return useMemo(() => ({ snapshot, american }), [snapshot, american])
 }

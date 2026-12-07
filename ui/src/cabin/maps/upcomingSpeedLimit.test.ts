@@ -1,7 +1,9 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { shallow } from 'zustand/vanilla/shallow'
 import type { SpeedLimitChange, Telemetry } from '../../shared/host'
+import { useLive } from '../state/store'
 import { strings as zhStrings } from '../state/strings/zh_cn'
 import { GuidanceFooterView } from './GuidanceCard'
 import { NavGuidancePanelView } from './NavGuidancePanel'
@@ -12,6 +14,7 @@ import {
   upcomingSpeedLimitsFor,
   validSpeedLimits,
 } from './upcomingSpeedLimit'
+import { useUpcomingSpeedLimit } from './useUpcomingSpeedLimit'
 
 const baseTelemetry: Telemetry = {
   x: 0,
@@ -234,5 +237,52 @@ describe('SpeedLimitPill & HUD panel integration', () => {
     )
     expect(footerHtml).toContain('guidance-alerts')
     expect(footerHtml).toContain('speed-limit-pill dir-down overspeed urgent compact american')
+  })
+
+  it('useUpcomingSpeedLimit returns shallow-stable flat snapshots without nested-object thrashing', () => {
+    const change: SpeedLimitChange = {
+      span: 0,
+      t: 0.5,
+      x: 0,
+      z: -250,
+      limitMps: 50 / 3.6,
+      nativeValue: 50,
+      nativeMph: false,
+    }
+    const route = makeRoute([change])
+    const a = upcomingSpeedLimitFor(route, 1, baseTelemetry, '.', false)
+    const b = upcomingSpeedLimitFor(route, 1, baseTelemetry, '.', false)
+    expect(a).not.toBeNull()
+    expect(shallow(a, b)).toBe(true)
+
+    const prev = useLive.getState()
+    try {
+      useLive.setState({
+        game: 'ats',
+        mph: false,
+        routeNext: 1,
+        telemetry: baseTelemetry,
+        route: {
+          id: 1,
+          nodes: [...route.nodes],
+          distances: [...route.distances],
+          heights: [0, 0, 0],
+          paths: route.paths,
+          shifts: route.shifts,
+          maneuvers: [...route.maneuvers],
+          laneHints: [],
+          speedLimits: [change],
+        },
+      })
+      let captured: ReturnType<typeof useUpcomingSpeedLimit> | null = null
+      function Probe() {
+        captured = useUpcomingSpeedLimit()
+        return null
+      }
+      renderToStaticMarkup(createElement(Probe))
+      expect(captured).toEqual({ snapshot: a, american: true })
+    } finally {
+      useLive.setState(prev, true)
+    }
   })
 })
