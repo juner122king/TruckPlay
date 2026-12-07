@@ -12,7 +12,7 @@ export function SpeedDisplay() {
       limit: state.telemetry ? roadSpeed(state.telemetry.navigationSpeedLimit, state.mph) : 0,
       available: state.telemetry !== null,
       mph: state.mph,
-      american: state.truckersmpGame === 'ats',
+      american: (state.game ?? state.truckersmpGame) === 'ats',
     })),
   )
   if (!available) return null

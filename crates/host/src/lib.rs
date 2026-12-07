@@ -465,6 +465,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     // Whether the game runs (its process, the plugin's pid), as last told the page. As it closes (or crashes)
     // the web players close with it, so none plays on, unseen, with the game gone (2026-10-21).
     let mut game_running = false;
+    // Which game is running (`ets2` / `ats`), as last told the page with `game_message`.
+    let mut game_kind: Option<westplay_setup::game::Kind> = None;
     // Whether the game runs as administrator (`is_elevated`), looked at once for each game (its pid).
     let (mut elevated_pid, mut game_elevated) = (0, false);
     // Whether the game runs under TruckersMP (its client's module loaded in it), as last told the page, and
@@ -649,7 +651,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             cluster_host.post_json(
                 &serde_json::json!({ "type": "clusterDev", "enabled": cluster_host.dev_window_wanted() }).to_string(),
             );
-            cluster_host.post_json(&game_message(game_running));
+            cluster_host.post_json(&game_message(game_running, game_kind));
             cluster_host.post_json(&truckersmp_message(truckersmp, truckersmp_game));
             cluster_host.post_json(&maps::map_message(map_shown.0.as_deref(), map_shown.1));
             cluster_host.post_json(&settings_message(&cur_settings, effective_lite));
@@ -834,13 +836,18 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 let _ = webview.post_raw(&game_shown_message(shown));
             }
             let running = running_cache.is_running(pid);
-            if running != game_running {
+            let current_game = running
+                .then(|| westplay_setup::game::Kind::of_bridge(bridge.bridge().plugin.game.load(Ordering::Relaxed)))
+                .flatten();
+            if running != game_running || current_game != game_kind {
+                let was_running = game_running;
                 game_running = running;
-                if !running {
+                game_kind = current_game;
+                if was_running && !running {
                     players_closing = true;
                     log!("the game closed: its web players are closed");
                 }
-                let msg = game_message(running);
+                let msg = game_message(running, game_kind);
                 let _ = webview.post_raw(&msg);
                 cluster_host.post_json(&msg);
             }
@@ -885,13 +892,12 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     let _ = tx.send((pid, has_module(pid, TRUCKERSMP_MODULES)));
                 });
             }
-            let game_kind = westplay_setup::game::Kind::of_bridge(bridge.bridge().plugin.game.load(Ordering::Relaxed));
-            if under_truckersmp != truckersmp || (truckersmp && game_kind != truckersmp_game) {
+            if under_truckersmp != truckersmp || (truckersmp && current_game != truckersmp_game) {
                 if under_truckersmp != truckersmp {
                     log!("TruckersMP: {}", if under_truckersmp { "the game runs under it" } else { "not running" });
                 }
                 truckersmp = under_truckersmp;
-                truckersmp_game = game_kind;
+                truckersmp_game = current_game;
                 let msg = truckersmp_message(truckersmp, truckersmp_game);
                 let _ = webview.post_raw(&msg);
                 cluster_host.post_json(&msg);
@@ -1412,7 +1418,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         .chain(&route_paths_message)
                         .chain(&route_next_message);
                     let _ = webview.post_raw(&game_shown_message(game_shown));
-                    let _ = webview.post_raw(&game_message(game_running));
+                    let _ = webview.post_raw(&game_message(game_running, game_kind));
                     let _ = webview.post_raw(&truckersmp_message(truckersmp, truckersmp_game));
                     let _ = webview.post_raw(&maps::map_message(map_shown.0.as_deref(), map_shown.1));
                     let _ = webview.post_raw(&maps::preparation_message(&status.map, map_shown.0.is_some()));
@@ -3617,10 +3623,11 @@ fn truckersmp_message(on: bool, game: Option<westplay_setup::game::Kind>) -> Str
     serde_json::json!({ "type": "truckersmp", "on": on, "game": game }).to_string()
 }
 
-/// `{"type":"game","running":…}`: whether the game runs. As it closes, the page powers off (as with the
-/// truck's electrics off) and forgets the game's last telemetry, so the next game starts it afresh.
-fn game_message(running: bool) -> String {
-    serde_json::json!({ "type": "game", "running": running }).to_string()
+/// `{"type":"game","running":…,"game":"ats"}`: whether the game runs, and which game it is (`ets2`, `ats`, or
+/// `null` when stopped / not yet reported). As it closes, the page powers off (as with the truck's electrics off)
+/// and forgets the game's last telemetry, so the next game starts it afresh.
+fn game_message(running: bool, game: Option<westplay_setup::game::Kind>) -> String {
+    serde_json::json!({ "type": "game", "running": running, "game": game }).to_string()
 }
 
 /// `{"type":"routeStops","id":…,"stops":[…],"targets":[…]}`: the player's stops along the route `id`
@@ -4709,6 +4716,14 @@ mod tests {
         assert!(super::wake_named(name));
         assert!(signal.wait_timeout(200));
         assert!(!signal.wait_timeout(0), "auto-reset clears after waking once");
+    }
+
+    #[test]
+    fn tells_the_page_which_game_is_running() {
+        use westplay_setup::game::Kind;
+        assert_eq!(super::game_message(true, Some(Kind::Ats)), r#"{"game":"ats","running":true,"type":"game"}"#);
+        assert_eq!(super::game_message(true, Some(Kind::Ets2)), r#"{"game":"ets2","running":true,"type":"game"}"#);
+        assert_eq!(super::game_message(false, None), r#"{"game":null,"running":false,"type":"game"}"#);
     }
 
     #[test]

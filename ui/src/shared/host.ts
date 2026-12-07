@@ -647,9 +647,9 @@ export type HostMessage =
   | { type: 'menuGone'; gone: boolean }
   /** A keybind of the player's (the companion's Controls), pressed in the game. */
   | { type: 'keybind'; action: KeybindAction }
-  /** Whether the game runs. As it closes, the host closes the web players; the page powers off and forgets
-   * its last telemetry. */
-  | { type: 'game'; running: boolean }
+  /** Whether the game runs, and which game it is (`ets2`, `ats`, or `null` when stopped / not yet reported).
+   * As it closes, the host closes the web players; the page powers off and forgets its last telemetry. */
+  | { type: 'game'; running: boolean; game?: 'ets2' | 'ats' | null }
   /** Whether the game runs under TruckersMP (the page shows its other players, from TruckersMP's map feed). */
   /** Whether the game runs under TruckersMP, and which game it is (`null`: not said yet). */
   | { type: 'truckersmp'; on: boolean; game?: 'ets2' | 'ats' | null }

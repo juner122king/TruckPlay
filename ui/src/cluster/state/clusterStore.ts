@@ -73,6 +73,7 @@ export interface ClusterState {
   devPreview?: boolean
   lite?: boolean
   gameRunning: boolean
+  gameKind?: 'ets2' | 'ats' | null
   isAts: boolean
   mph: boolean
   language: string
@@ -203,6 +204,7 @@ export function createDemoState(overrides?: Partial<ClusterState>): ClusterState
     connected: false,
     lite: false,
     gameRunning: true,
+    gameKind: null,
     isAts: false,
     mph: false,
     language: 'zh_cn',
@@ -1016,6 +1018,7 @@ function createInitialState(inHost: boolean): ClusterState {
       devPreview: false,
       lite: false,
       gameRunning: false,
+      gameKind: null,
       isAts: false,
       mph: false,
       language: 'zh_cn',
@@ -1310,12 +1313,13 @@ export function applyClusterHostMessage(msg: HostMessage, now = Date.now()): voi
       return
     }
     case 'game': {
+      const explicitGame = msg.running && (msg.game === 'ats' || msg.game === 'ets2') ? msg.game : null
       if (!msg.running && prev.devPreview) {
         clearStartupTimers()
         clearOilGraceTimer()
         const next = buildDevIdleState({ ...prev, media: prev.mediaIsDemo ? null : prev.media, nav: null })
         syncAssistLiveFromState(next)
-        useClusterStore.setState(next)
+        useClusterStore.setState({ ...next, gameKind: null })
       } else {
         if (!msg.running) {
           clearStartupTimers()
@@ -1327,6 +1331,8 @@ export function applyClusterHostMessage(msg: HostMessage, now = Date.now()): voi
         }
         useClusterStore.setState({
           gameRunning: msg.running,
+          gameKind: msg.running ? (explicitGame ?? prev.gameKind ?? null) : null,
+          ...(explicitGame ? { isAts: explicitGame === 'ats' } : {}),
           telemetry: msg.running ? prev.telemetry : { ...EMPTY_TELEMETRY },
           ...(msg.running
             ? {}
@@ -1343,8 +1349,12 @@ export function applyClusterHostMessage(msg: HostMessage, now = Date.now()): voi
       return
     }
     case 'truckersmp': {
-      const nextIsAts = msg.game === 'ats' ? true : msg.game === 'ets2' ? false : prev.isAts
-      if (nextIsAts !== prev.isAts) useClusterStore.setState({ isAts: nextIsAts })
+      const explicitGame = msg.game === 'ats' || msg.game === 'ets2' ? msg.game : null
+      const nextIsAts = explicitGame ? explicitGame === 'ats' : prev.isAts
+      const nextGameKind = explicitGame ?? prev.gameKind ?? null
+      if (nextIsAts !== prev.isAts || nextGameKind !== (prev.gameKind ?? null)) {
+        useClusterStore.setState({ isAts: nextIsAts, gameKind: nextGameKind })
+      }
       return
     }
     case 'units': {
@@ -1470,7 +1480,7 @@ export function applyClusterHostMessage(msg: HostMessage, now = Date.now()): voi
     case 'truck': {
       useClusterStore.setState({
         truck: msg.data,
-        isAts: isAtsBrandOrVehicle(msg.data, prev.mph),
+        ...(prev.gameKind ? {} : { isAts: isAtsBrandOrVehicle(msg.data, prev.mph) }),
       })
       return
     }

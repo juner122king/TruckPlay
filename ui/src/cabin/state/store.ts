@@ -536,6 +536,8 @@ export interface LiveState {
   menuGone: boolean
   /** The keybind last pressed in the game, and how many so far (each press a new one). */
   keybind: { action: KeybindAction; count: number } | null
+  /** Which game is currently running (`null`: stopped or not yet reported). */
+  game: 'ets2' | 'ats' | null
   /** Whether the game runs under TruckersMP. */
   truckersmp: boolean
   /** Which game it runs (`null`: not known): only that game's servers are the player's. */
@@ -587,6 +589,7 @@ export const useLive = create<LiveState>()(() => ({
   gameShown: true,
   menuGone: false,
   keybind: null,
+  game: previewGame(),
   truckersmp: false,
   truckersmpGame: null,
   nearby: null,
@@ -616,6 +619,13 @@ function previewLayout(): ScreenLayoutId | null {
 function previewLanguage(): string | null {
   if (isInHost() || typeof location === 'undefined') return null
   return new URLSearchParams(location.search).get('lang')
+}
+
+/** In a browser preview, `?game=ats` or `?game=ets2` selects the active game (e.g. speed limit sign region). */
+function previewGame(): 'ets2' | 'ats' | null {
+  if (isInHost() || typeof location === 'undefined') return null
+  const game = new URLSearchParams(location.search).get('game')
+  return game === 'ats' || game === 'ets2' ? game : null
 }
 
 /**
@@ -983,10 +993,12 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
         // The game closed: the screen goes off as with the truck's electrics (the kept apps go with it), and
         // the next game's first telemetry powers it on afresh.
         if (!message.running) {
-          useLive.setState({ telemetry: null, semaphores: [] })
+          useLive.setState({ telemetry: null, semaphores: [], game: null })
           useCabin.getState().powerEvent({ type: 'electrics', on: false, at: now() })
           resetSimulationTracker()
           resetPhoneTracker()
+        } else if (message.game !== undefined) {
+          useLive.setState({ game: message.game })
         }
         break
       case 'youtubeAccount':

@@ -348,4 +348,31 @@ describe('clusterStore Zustand slices and assistLiveRef isolation', () => {
     expect(wrappedStep.media?.position).toBe(0)
     expect(wrappedStep.media?.updatedAt).toBe((demoStart.updatedAt ?? 0) + demoStart.duration * 1000)
   })
+
+  it('tracks explicit game kind from game messages without being overwritten by truck heuristics', () => {
+    applyClusterHostMessage({ type: 'game', running: true, game: 'ats' })
+    expect(useClusterStore.getState().gameKind).toBe('ats')
+    expect(useClusterStore.getState().isAts).toBe(true)
+
+    // Driving an EU mod truck in ATS keeps isAts true.
+    applyClusterHostMessage({
+      type: 'truck',
+      data: { brandId: 'scania', brand: 'Scania', id: 'vehicle.scania.s_2016', name: 'S' },
+    })
+    expect(useClusterStore.getState().isAts).toBe(true)
+
+    // Switching to ETS2 updates isAts to false even with a US mod truck.
+    applyClusterHostMessage({ type: 'game', running: true, game: 'ets2' })
+    expect(useClusterStore.getState().gameKind).toBe('ets2')
+    expect(useClusterStore.getState().isAts).toBe(false)
+    applyClusterHostMessage({
+      type: 'truck',
+      data: { brandId: 'kenworth', brand: 'Kenworth', id: 'vehicle.kenworth.t680', name: 'T680' },
+    })
+    expect(useClusterStore.getState().isAts).toBe(false)
+
+    // Closing the game clears gameKind.
+    applyClusterHostMessage({ type: 'game', running: false, game: null })
+    expect(useClusterStore.getState().gameKind).toBeNull()
+  })
 })

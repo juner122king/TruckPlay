@@ -155,9 +155,16 @@ describe('connectHost', () => {
     expect(useLive.getState().telemetry).toBeNull()
 
     // The next game, electrics on as the last one left them: on again.
-    webview.send({ type: 'game', running: true })
+    webview.send({ type: 'game', running: true, game: 'ats' })
+    expect(useLive.getState().game).toBe('ats')
     webview.send({ type: 'telemetry', data: electrics(true) })
     expect(useCabin.getState().power.phase).not.toBe('off')
+
+    // Switching games or closing updates/clears the active game independently of TruckersMP.
+    webview.send({ type: 'game', running: true, game: 'ets2' })
+    expect(useLive.getState().game).toBe('ets2')
+    webview.send({ type: 'game', running: false, game: null })
+    expect(useLive.getState().game).toBeNull()
     disconnect()
   })
 
