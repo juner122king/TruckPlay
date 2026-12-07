@@ -3,6 +3,13 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.4.0 (2026-12-07)
+- **3D 驾驶辅助与路口实景升级**：数字仪表盘 3D 驾驶辅助视野现已支持真实路口、环岛、匝道与高架立交桥渲染，并自动隐藏高速公路应急路肩、修正高架路面车道显示，带来更贴近真实道路的沉浸式车道引导体验。
+- **全液晶数字仪表盘全面改版**：统一 9 种仪表视图的纯黑视觉风格与排版规范，全视图常驻顶部警示栏与底部状态栏（新增 AdBlue 余量与英制单位完整支持）；新增开机表盘扫表自检、全屏四周超速光晕、按行车优先级触发的安全提示、车道级导航指引，以及根据当前卡车发动机自动匹配的经济转速绿区、红线区与换挡提示。
+- **车机桌面、Dock 栏与设置界面焕新**：设置应用升级为左右分栏布局并重设「数字仪表」调节页面（新增主题预设与仪表视图拖拽排序）；新增主屏幕桌面布局编辑器，支持自定义侧边 Dock 栏 4 个快捷应用槽位。
+- **导航限速提醒与信号灯精准识别**：地图导航新增前方限速变化提前提醒与沿途限速标记，并能在非联机模式下正确区分美卡与欧卡限速牌样式；修复美卡十字路口左转与直行信号灯倒计时错乱问题，同时优化多音源切换与渐变过渡稳定性。
+- Upgraded the 3D Driver Assist view with real intersections, roundabouts, ramps, and overpasses (excluding motorway shoulders and improving overpass lane display); unified all 9 Digital Instrument Cluster views with startup dial sweep, overspeed perimeter glow, prioritized safety alerts, lane guidance, and truck-specific tachometer eco-bands, redlines, and shift hints; redesigned the in-cabin Settings & Cluster customization apps (theme presets and drag-to-reorder cycle views) alongside a new Home layout editor and 4-slot customizable Dock; added upcoming speed limit alerts & route markers, proper ATS/ETS2 speed sign styling outside TruckersMP, improved ATS intersection left-turn vs. straight signal countdowns, and smoother multi-source media transitions.
+
 ## 1.3.0 (2026-12-03)
 - **数字仪表盘 3D 道路曲率坡度引擎与双表盘驾驶辅助布局**：新增零 GC 3D 道路脊线引擎（`roadSpine.ts`），支持基于 GPS Hermite 曲线、路口路径、双幅道路偏移、柔和饱和起伏坡度以及自由行驶转向角/偏航率融合的动态路面；升级 3D Assist 画布（坡顶遮挡、动态地平线渐变、4 车道、全车道蓝色导航路径、电光蓝 ACC 前车与距离徽章及紧凑自车拖挂构图），并将 `AssistView` 重构为对称宽屏双表盘布局（左侧车速表内嵌限速牌、右侧转速表突出挡位、顶部定速巡航胶囊与导航栈、底部时钟天气与油量/续航/AdBlue 条），同步车机仪表预览实时路线与演示模式弯道动态。
 - **导航途经点提示与路线概览画布全面优化**：优化 HUD、转向指引面板（`NavGuidancePanel`）与地图画布中的途经点提示与距离计算；丰富路线概览画布，新增起终点胶囊标签与精选图层展示。
