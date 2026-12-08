@@ -86,10 +86,10 @@ where
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(tag = "action", rename_all = "camelCase")]
+#[serde(tag = "action", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Command {
     Start {
-        #[serde(default)]
+        #[serde(default, alias = "auto_play")]
         auto_play: bool,
     },
     SignIn,
@@ -101,7 +101,7 @@ pub enum Command {
         index: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, alias = "queue_ids", skip_serializing_if = "Option::is_none")]
         queue_ids: Option<Vec<String>>,
     },
     Pause,
@@ -298,6 +298,8 @@ pub enum Report {
 /// Commands queued until the Douyin page script reports `{"ready":true}` (messages posted before
 /// initial navigation finishes are dropped by WebView2). Also replays preferences and pending
 /// cold-start autoplay if Douyin redirects/reloads before playback starts.
+const MAX_UNANSWERED_ASKS: usize = 16;
+
 #[derive(Default)]
 struct Outbox {
     ready: bool,
@@ -308,6 +310,7 @@ struct Outbox {
     mute: Option<String>,
     rate: Option<String>,
     auto_scroll: Option<String>,
+    unanswered_asks: Vec<(u32, String)>,
 }
 
 impl Outbox {
@@ -330,6 +333,14 @@ impl Outbox {
             Command::Mute { .. } => self.mute = Some(message.clone()),
             Command::Rate { .. } => self.rate = Some(message.clone()),
             Command::AutoScroll { .. } => self.auto_scroll = Some(message.clone()),
+            Command::Ask { id, .. } if *id != 0 => {
+                self.unanswered_asks.retain(|(existing, _)| existing != id);
+                self.unanswered_asks.push((*id, message.clone()));
+                if self.unanswered_asks.len() > MAX_UNANSWERED_ASKS {
+                    let excess = self.unanswered_asks.len() - MAX_UNANSWERED_ASKS;
+                    self.unanswered_asks.drain(..excess);
+                }
+            }
             _ => {}
         }
         if self.ready {
@@ -337,6 +348,12 @@ impl Outbox {
         } else {
             self.held.push(message);
             None
+        }
+    }
+
+    fn answered(&mut self, id: u32) {
+        if id != 0 {
+            self.unanswered_asks.retain(|(existing, _)| *existing != id);
         }
     }
 
@@ -352,6 +369,9 @@ impl Outbox {
             {
                 replay.push(start);
             }
+            for (_, ask) in &self.unanswered_asks {
+                replay.push(ask.clone());
+            }
             replay
         } else {
             std::mem::take(&mut self.held)
@@ -361,6 +381,7 @@ impl Outbox {
     fn reset_navigation(&mut self, keep_auto_play: bool) {
         self.ready = false;
         self.held.clear();
+        self.unanswered_asks.clear();
         if !keep_auto_play {
             self.auto_play = false;
         }
@@ -584,7 +605,10 @@ impl Douyin {
                     "answer" => {
                         if let Some(ans_val) = value.get("answer") {
                             match serde_json::from_value::<Answer>(ans_val.clone()) {
-                                Ok(a) => reports.push(Report::Answer(a)),
+                                Ok(a) => {
+                                    self.outbox.borrow_mut().answered(a.id);
+                                    reports.push(Report::Answer(a));
+                                }
                                 Err(e) => crate::log!("[douyin] answer decode error: {e}"),
                             }
                         }
@@ -680,6 +704,28 @@ mod tests {
             let back: Command = serde_json::from_str(&json).unwrap();
             assert_eq!(back, cmd);
         }
+        // Verify cabin UI camelCase payloads deserialize & serialize with camelCase field names.
+        let ui_start: Command = serde_json::from_str(r#"{"action":"start","autoPlay":true}"#).unwrap();
+        assert_eq!(ui_start, Command::Start { auto_play: true });
+        let start_val: serde_json::Value = serde_json::from_str(&serde_json::to_string(&ui_start).unwrap()).unwrap();
+        assert_eq!(start_val["autoPlay"], true);
+        assert!(start_val.get("auto_play").is_none());
+
+        let ui_play: Command =
+            serde_json::from_str(r#"{"action":"play","source":"recommend","queueIds":["7400001","7400002"]}"#).unwrap();
+        assert_eq!(
+            ui_play,
+            Command::Play {
+                video: None,
+                index: None,
+                source: Some("recommend".into()),
+                queue_ids: Some(vec!["7400001".into(), "7400002".into()]),
+            }
+        );
+        let play_val: serde_json::Value = serde_json::from_str(&serde_json::to_string(&ui_play).unwrap()).unwrap();
+        assert_eq!(play_val["queueIds"], serde_json::json!(["7400001", "7400002"]));
+        assert!(play_val.get("queue_ids").is_none());
+
         // Verify legacy payloads without optional fields still deserialize cleanly.
         let legacy_start: Command = serde_json::from_str(r#"{"action":"start"}"#).unwrap();
         assert_eq!(legacy_start, Command::Start { auto_play: false });
@@ -739,14 +785,22 @@ mod tests {
         assert_eq!(serde_json::from_str::<Command>(&first_flush[0]).unwrap(), Command::Start { auto_play: true });
         assert_eq!(serde_json::from_str::<Command>(&first_flush[1]).unwrap(), Command::Rate { rate: 1.25 });
 
-        // After ready, commands pass straight through.
+        // After ready, commands pass straight through, and unanswered Ask commands replay on redirect.
         assert!(outbox.send(&Command::Mute { muted: false }).is_some());
+        let feed_ask = Command::Ask { id: 11, question: Question::Feed { channel: Some("recommend".into()) } };
+        assert!(outbox.send(&feed_ask).is_some());
 
-        // If the page redirects/reloads while autoplay is wanted, ready() replays prefs + Start{auto_play:true}.
+        // If the page redirects/reloads while autoplay & ask are pending, ready() replays prefs + Start + Ask.
         let second_flush = outbox.ready();
         let decoded: Vec<Command> = second_flush.iter().map(|s| serde_json::from_str(s).unwrap()).collect();
         assert!(decoded.contains(&Command::Start { auto_play: true }));
         assert!(decoded.contains(&Command::Rate { rate: 1.25 }));
+        assert!(decoded.contains(&feed_ask));
+
+        // Once answered, the Ask is no longer replayed on subsequent reloads.
+        outbox.answered(11);
+        let after_answer: Vec<Command> = outbox.ready().iter().map(|s| serde_json::from_str(s).unwrap()).collect();
+        assert!(!after_answer.contains(&feed_ask));
 
         // After explicit Pause, a reload no longer replays autoplay.
         assert!(outbox.send(&Command::Pause).is_some());

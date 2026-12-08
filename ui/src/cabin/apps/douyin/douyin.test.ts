@@ -372,4 +372,31 @@ describe('douyin store, tabs, queue, and lifecycle', () => {
     expect(after.open).toBe(false)
     expect(after.playing).toBe(false)
   })
+
+  it('falls back to other cached feeds (e.g. jingxuan) when opening fullscreen with empty recommend feed', () => {
+    const posted: PageMessage[] = []
+    vi.stubGlobal('window', { chrome: { webview: { postMessage: (m: PageMessage) => posted.push(m) } } })
+    useDouyin.setState({
+      feeds: {},
+      queue: null,
+      current: null,
+      playback: null,
+      tab: 'recommend',
+    })
+
+    const jxList = [makeVideo('jx1', 'Jingxuan 1', 'jingxuan'), makeVideo('jx2', 'Jingxuan 2', 'jingxuan')]
+    receiveAnswer(0, false, undefined, jxList, 'jingxuan')
+
+    openPlayer(true)
+    const after = useDouyin.getState()
+    expect(after.open).toBe(true)
+    expect(after.current?.id).toBe('jx1')
+    expect(after.queue?.source).toBe('jingxuan')
+    expect(posted).toContainEqual(
+      expect.objectContaining({
+        type: 'douyin',
+        command: expect.objectContaining({ action: 'play', source: 'jingxuan', queueIds: ['jx1', 'jx2'] }),
+      }),
+    )
+  })
 })

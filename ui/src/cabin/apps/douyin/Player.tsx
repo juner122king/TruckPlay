@@ -13,6 +13,7 @@ import {
   playOrPause,
   positionOf,
   queueSourceLabel,
+  refreshFeed,
   retryCurrent,
   seek,
   seekBy,
@@ -205,7 +206,8 @@ function OpenDouyinPlayer() {
   const music = playback?.music || current?.music || null
   const likeCount = formatCount(playback?.likes ?? current?.likes, t('赞', 'Like'))
   const inHost = isInHost()
-  const showCover = inHost && !hostReady
+  const emptyFullscreen = inHost && !hostReady && !playback && !current && !buffering
+  const showCover = inHost && !hostReady && !emptyFullscreen
 
   const channelLabel = queueSourceLabel(queue, chinese)
 
@@ -323,6 +325,23 @@ function OpenDouyinPlayer() {
         <div className="dy-cover" aria-hidden="true">
           {artwork && <img src={artwork} alt="" referrerPolicy="no-referrer" />}
           <div className="dy-spinner large" role="progressbar" aria-label={t('正在加载视频', 'Loading video')} />
+        </div>
+      )}
+
+      {/* Empty fullscreen state when no playable video is loaded yet */}
+      {emptyFullscreen && (
+        <div className="dy-cover">
+          <div className="dy-playback-error glass" role="status">
+            <span>{t('暂未获取到可播放视频', 'No playable video loaded yet')}</span>
+            <div className="dy-playback-error-actions">
+              <button type="button" className="dy-pglass dy-ppill on" onClick={refreshFeed}>
+                {t('刷新视频流', 'Refresh Feed')}
+              </button>
+              <button type="button" className="dy-pglass dy-ppill" onClick={closePlayer}>
+                {t('返回', 'Back')}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

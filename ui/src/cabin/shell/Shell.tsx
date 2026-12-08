@@ -25,6 +25,7 @@ import { IncomingCallBanner } from './IncomingCallBanner'
 import { NotificationBanner } from './NotificationBanner'
 import { VolumeHud } from './VolumeHud'
 import './transitions.css'
+import './videoLayer.css'
 import { Wallpaper } from './Wallpaper'
 
 interface ShellProps {

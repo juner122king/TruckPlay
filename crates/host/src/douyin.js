@@ -321,6 +321,16 @@
       (sepIdx > 0 ? rawMeta.slice(sepIdx + 1) : rawMeta) || "recommend";
     const sentIds = new Set();
 
+    try {
+      window.top.postMessage(
+        {
+          __wpDouyinHarvestDiag: true,
+          text: `harvester-boot epoch=${epoch} bucket=${bucket} path=${location.pathname}`,
+        },
+        "https://www.douyin.com",
+      );
+    } catch {}
+
     const forwardPayload = (url, data) => {
       if (!data || typeof data !== "object") return;
       const uStr = typeof url === "string" ? url : "";
@@ -450,7 +460,11 @@
   };
 
   // Cab 3D speaker system (crates/host/src/cab_sound.js).
-  const cab = window.westplayCabSound?.(() => currentMedia, post);
+  // Skip binding Web Audio when a stream fell back to non-CORS mode (Chromium mutes tainted MediaElementAudioSourceNode).
+  const cab = window.westplayCabSound?.(
+    () => (activeTriedNoCors ? null : currentMedia),
+    post,
+  );
   if (cab)
     setInterval(() => {
       if (currentMedia && !currentMedia.paused) cab.tick();
@@ -519,6 +533,25 @@
     return el;
   };
 
+  /**
+   * Recreates `#wp-douyin-video` as a fresh element unwired from Web Audio so non-CORS fallback
+   * streams are never silenced by a previously attached `MediaElementAudioSourceNode`.
+   */
+  const replaceDirectVideo = () => {
+    if (!document.body) return null;
+    if (wpVideo) {
+      try {
+        wpVideo.pause();
+        wpVideo.removeAttribute("src");
+        wpVideo.load();
+        wpVideo.parentNode?.removeChild(wpVideo);
+      } catch {}
+    }
+    wpVideo = null;
+    currentMedia = null;
+    return ensureDirectVideo();
+  };
+
   const silencePageVideos = () => {
     document.querySelectorAll("video:not(#wp-douyin-video)").forEach((v) => {
       try {
@@ -580,16 +613,39 @@
     };
   };
 
+  const pickFallbackFeedBucket = (preferred) => {
+    const candidates = [preferred, currentChannel, "recommend", "jingxuan"];
+    const tried = new Set();
+    for (const key of candidates) {
+      if (!key || tried.has(key) || !isFeedBucket(key)) continue;
+      tried.add(key);
+      const list = feedBuckets.get(key);
+      if (list && list.length > 0 && list.some((v) => playUrlsById.has(v.id))) {
+        return key;
+      }
+    }
+    for (const [key, list] of feedBuckets.entries()) {
+      if (!isFeedBucket(key) || !list || list.length === 0) continue;
+      if (list.some((v) => playUrlsById.has(v.id))) return key;
+    }
+    for (const key of candidates) {
+      if (!key || !isFeedBucket(key)) continue;
+      const list = feedBuckets.get(key);
+      if (list && list.length > 0) return key;
+    }
+    return null;
+  };
+
   const ensureQueueFromSource = (source) => {
     if (playQueue.ids.length > 0) return;
-    const src = source || currentChannel || "recommend";
-    const bucket = feedBuckets.get(src) || feedBuckets.get("recommend") || [];
-    if (bucket.length > 0) {
+    const src = pickFallbackFeedBucket(source || currentChannel || "recommend");
+    const bucket = src ? feedBuckets.get(src) || [] : [];
+    if (src && bucket.length > 0) {
       setPlayQueue(
-        feedBuckets.has(src) ? src : "recommend",
+        src,
         bucket.map((v) => v.id),
         activeVideoMeta?.id || bucket[0].id,
-        isFeedBucket(feedBuckets.has(src) ? src : "recommend"),
+        isFeedBucket(src),
       );
     }
   };
@@ -625,11 +681,12 @@
   };
 
   const loadDirectUrl = (index, useCors = true) => {
-    const el = ensureDirectVideo();
-    if (!el || index >= activePlayUrls.length) return false;
-    const url = activePlayUrls[index];
+    if (index >= activePlayUrls.length) return false;
     activeUrlIndex = index;
     activeTriedNoCors = !useCors;
+    const el = useCors ? ensureDirectVideo() : replaceDirectVideo();
+    if (!el) return false;
+    const url = activePlayUrls[index];
     buffering = true;
     hostReady = false;
     playbackError = null;
@@ -877,7 +934,7 @@
     if (newlyAdded.length > 0) {
       syncQueueAppend(bucketKey, newlyAdded);
       diag(
-        `captured ${newlyAdded.length} videos for bucket=${bucketKey} (total=${existing.length}, playable=${playableCount})`,
+        `captured ${newlyAdded.length} videos for bucket=${bucketKey} (total=${existing.length}, playable=${playableCount}, path=${location.pathname}, wanted=${wantedPlaying})`,
       );
       if (bucketKey !== "search") {
         post({
@@ -1034,14 +1091,7 @@
   };
   const startAutoPlayIfNeeded = () => {
     if (!wantedPlaying || hasLoadedVideo() || pendingDetail) return false;
-    const preferred = feedBuckets.get(currentChannel);
-    const fallback = feedBuckets.get("recommend");
-    const src =
-      preferred && preferred.length > 0
-        ? currentChannel
-        : fallback && fallback.length > 0
-          ? "recommend"
-          : null;
+    const src = pickFallbackFeedBucket(currentChannel);
     if (!src) return false;
     const bucket = feedBuckets.get(src) || [];
     const firstPlayable = bucket.find((v) => playUrlsById.has(v.id));
@@ -1711,7 +1761,19 @@
             CHANNEL_URLS[ch] || CHANNEL_URLS.recommend,
           );
         }
-        const videos = await waitForBucket(ch, 5500, epoch);
+        let videos = await waitForBucket(ch, 5500, epoch);
+        // Douyin often redirects unauthenticated `/?recommend=1` sessions onto `/jingxuan`:
+        // fall back to captured homepage videos so the default Recommend tab is never left empty.
+        if (videos.length === 0 && ch === "recommend") {
+          const jx = feedBuckets.get("jingxuan");
+          if (jx && jx.length > 0) {
+            videos = jx.slice(-MAX_BUCKET_SIZE);
+            feedBuckets.set("recommend", [...videos]);
+            diag(
+              `recommend feed empty; seeded ${videos.length} videos from jingxuan fallback`,
+            );
+          }
+        }
         post({ type: "answer", answer: { id, channel: ch, videos } });
       } else if (question?.ask === "search") {
         const query = String(question.query || "").trim();
@@ -1765,6 +1827,15 @@
     handleMessage(event.data),
   );
   window.addEventListener("message", (event) => {
+    if (
+      event.origin === location.origin &&
+      event.data &&
+      event.data.__wpDouyinHarvestDiag &&
+      typeof event.data.text === "string"
+    ) {
+      diag(event.data.text);
+      return;
+    }
     if (
       event.origin === location.origin &&
       event.data &&

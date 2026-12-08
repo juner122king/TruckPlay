@@ -1421,6 +1421,16 @@ export function openPlayer(instant = false): void {
       play(displayed[0], 0, true)
       return
     }
+    // Fallback to any already-captured remote feed (e.g. `jingxuan` after Douyin redirects `/?recommend=1`).
+    for (const [key, slice] of Object.entries(state.feeds)) {
+      if (isFeedSource(key) && slice.items.length > 0) {
+        playFromList(key, slice.items, 0, { openFullscreen: true, boundToFeed: true })
+        return
+      }
+    }
+    if (inHostNow()) {
+      refreshFeed()
+    }
   }
   useDouyin.setState({ open: true, returnToPlayer: false })
   if (!instant) {

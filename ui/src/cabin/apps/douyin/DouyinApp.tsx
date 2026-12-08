@@ -286,13 +286,12 @@ export function DouyinApp() {
     { id: 'library', label: t('记录', 'Library') },
   ]
 
+  const displayedList: DouyinVideo[] = getDisplayedList(state)
   // Left stage is anchored strictly to the actual playback context, decoupled from the browsed tab.
   const queueCurrent = state.queue ? (state.queue.items[state.queue.index] ?? state.queue.items[0] ?? null) : null
-  const activeVideo = state.current ?? queueCurrent ?? recommendFeed.items[0] ?? null
+  const activeVideo = state.current ?? queueCurrent ?? recommendFeed.items[0] ?? displayedList[0] ?? null
   const activeId = playbackId || activeVideo?.id
   const isPlayingNow = Boolean(state.playing || playbackStatus === 'playing')
-
-  const displayedList: DouyinVideo[] = getDisplayedList(state)
   const canRefresh =
     state.tab !== 'library' &&
     !(state.tab === 'follow' && state.signedIn === false) &&
