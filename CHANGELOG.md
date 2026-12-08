@@ -4,10 +4,11 @@ What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of 
 notes are what the app shows when it offers the update.
 
 ## 1.4.1 (2026-12-08)
+- **桌面伴侣界面全面重组与自适应布局**：将桌面端设置窗口重新梳理为六大清晰板块（状态总览、外观与控制、地图、媒体账号、通用与性能、游戏与支持），放大默认窗口尺寸并支持窄屏自适应排布；新增手机远程连接专属弹窗，扫码配对更直观便捷。
 - **手机局域网数字仪表盘投屏与独立连接**：手机远程连接（Mobile WebUI）新增「数字仪表盘」独立投屏连接，支持同时用两台移动设备分别扫码查看中控屏与全液晶数字仪表盘，并支持手机端流畅高帧率显示与触控/手势切换视图。
 - **移动端横屏自适应与仪表底栏优化**：数字仪表盘现已支持手机横屏多种屏幕比例自适应与画面缩放，并重新平衡底部状态栏排版，在小屏横屏下显示更清晰舒展。
 - **抖音与地图稳定性修复**：修复在未打开 YouTube 时切换使用抖音等视频应用可能遮挡侧边栏的问题，以及抖音视频起播与声音播放异常；修复地图前方限速提醒偶发崩溃的问题。
-- Added independent **Digital Instrument Cluster** streaming to Mobile WebUI so two mobile devices can simultaneously view the in-cabin screen and the digital cluster over LAN with smooth high-frame-rate rendering and touch/gesture view switching; adapted the digital cluster UI scaling and rebalanced the bottom bar for mobile landscape aspect ratios; fixed video overlays blocking the sidebar and improved Douyin playback & audio startup; and fixed a crash in upcoming speed limit alerts during navigation.
+- Reorganized the Desktop Companion into 6 clearer sections (Overview, Cabin & Controls, Map, Accounts, Preferences, Games & Support) with an adaptive layout, larger default window size, and a dedicated Mobile WebUI pairing sheet; added independent **Digital Instrument Cluster** streaming to Mobile WebUI so two mobile devices can simultaneously view the in-cabin screen and the digital cluster over LAN with smooth high-frame-rate rendering and touch/gesture view switching; adapted the digital cluster UI scaling and rebalanced the bottom bar for mobile landscape aspect ratios; fixed video overlays blocking the sidebar and improved Douyin playback & audio startup; and fixed a crash in upcoming speed limit alerts during navigation.
 
 ## 1.4.0 (2026-12-07)
 - **3D 驾驶辅助与路口实景升级**：数字仪表盘 3D 驾驶辅助视野现已支持真实路口、环岛、匝道与高架立交桥渲染，并自动隐藏高速公路应急路肩、修正高架路面车道显示，带来更贴近真实道路的沉浸式车道引导体验。
