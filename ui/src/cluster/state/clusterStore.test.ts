@@ -27,6 +27,7 @@ import {
   isOverspeed,
   nextEnabledDesign,
   resetClusterStore,
+  resolveBottomBarTones,
   resolveGlobalClusterAlert,
   showCheckEngineWarning,
   showOilPressureWarning,
@@ -579,5 +580,44 @@ describe('clusterStore Zustand slices and assistLiveRef isolation', () => {
       data: { brandId: 'scania', brand: 'Scania', id: 'vehicle.scania.s_2016', name: 'S 770' },
     })
     expect(useClusterStore.getState().engine).toBeNull()
+  })
+
+  it('resolves multi-tier bottom bar status tones across normal, cool, warn, and danger states', () => {
+    // Normal operating cruise
+    expect(resolveBottomBarTones(EMPTY_TELEMETRY, 69, 74, 128, 86)).toEqual({
+      fuel: 'good',
+      adblue: 'cool',
+      air: 'good',
+      water: 'good',
+    })
+    // Cold engine + amber warnings
+    expect(resolveBottomBarTones({ ...EMPTY_TELEMETRY, fuelWarning: true }, 18, 16, 75, 52)).toEqual({
+      fuel: 'warn',
+      adblue: 'warn',
+      air: 'warn',
+      water: 'cool',
+    })
+    // Critical levels and game warning flags
+    expect(
+      resolveBottomBarTones(
+        { ...EMPTY_TELEMETRY, brakeAirPressureWarning: true, waterTemperatureWarning: true },
+        8,
+        7,
+        92,
+        95,
+      ),
+    ).toEqual({
+      fuel: 'danger',
+      adblue: 'danger',
+      air: 'danger',
+      water: 'danger',
+    })
+    // Coolant amber threshold before red overheat
+    expect(resolveBottomBarTones(EMPTY_TELEMETRY, 50, 50, 120, 101)).toEqual({
+      fuel: 'good',
+      adblue: 'cool',
+      air: 'good',
+      water: 'warn',
+    })
   })
 })

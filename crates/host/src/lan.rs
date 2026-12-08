@@ -29,7 +29,9 @@ use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_R4};
 use windows::core::{Interface as _, PWSTR, Result as WinResult, w};
 
-use westplay_shared::cluster::{CLUSTER_HEIGHT, CLUSTER_WIDTH};
+use westplay_shared::cluster::{
+    CLUSTER_HEIGHT, CLUSTER_WIDTH, MAX_MOBILE_ASPECT, MIN_MOBILE_ASPECT, clamp_mobile_aspect,
+};
 
 use crate::gpu::Gpu;
 
@@ -80,12 +82,21 @@ pub enum ClusterCommand {
 pub struct ClusterMeta {
     seq: AtomicU64,
     aspect_bits: AtomicU64,
+    mobile_aspect_bits: AtomicU64,
+    has_mobile_aspect: AtomicBool,
+    mobile_viewport_changed: AtomicBool,
 }
 
 impl ClusterMeta {
     fn new(aspect: f64) -> Self {
         let normalized = normalize_aspect(aspect);
-        Self { seq: AtomicU64::new(1), aspect_bits: AtomicU64::new(normalized.to_bits()) }
+        Self {
+            seq: AtomicU64::new(1),
+            aspect_bits: AtomicU64::new(normalized.to_bits()),
+            mobile_aspect_bits: AtomicU64::new(0),
+            has_mobile_aspect: AtomicBool::new(false),
+            mobile_viewport_changed: AtomicBool::new(false),
+        }
     }
 
     pub fn set_aspect(&self, aspect: f64) {
@@ -95,6 +106,36 @@ impl ClusterMeta {
             self.aspect_bits.store(next.to_bits(), Ordering::Release);
             self.seq.fetch_add(1, Ordering::AcqRel);
         }
+    }
+
+    pub fn set_mobile_aspect(&self, aspect: f64) {
+        if !aspect.is_finite() || aspect < 1.0 {
+            return;
+        }
+        let next = clamp_mobile_aspect(aspect);
+        let had = self.has_mobile_aspect.load(Ordering::Acquire);
+        let current = f64::from_bits(self.mobile_aspect_bits.load(Ordering::Acquire));
+        if !had || (current - next).abs() > 0.002 {
+            self.mobile_aspect_bits.store(next.to_bits(), Ordering::Release);
+            self.has_mobile_aspect.store(true, Ordering::Release);
+            self.mobile_viewport_changed.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn clear_mobile_aspect(&self) {
+        if self.has_mobile_aspect.swap(false, Ordering::AcqRel) {
+            self.mobile_viewport_changed.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn mobile_aspect(&self) -> Option<f64> {
+        self.has_mobile_aspect
+            .load(Ordering::Acquire)
+            .then(|| f64::from_bits(self.mobile_aspect_bits.load(Ordering::Acquire)))
+    }
+
+    pub fn take_viewport_changed(&self) -> bool {
+        self.mobile_viewport_changed.swap(false, Ordering::AcqRel)
     }
 
     pub fn snapshot(&self) -> (u64, f64) {
@@ -314,6 +355,18 @@ impl Lan {
 
     pub fn set_cluster_aspect(&self, aspect: f64) {
         self.cluster_meta.set_aspect(aspect);
+    }
+
+    pub fn mobile_cluster_aspect(&self) -> Option<f64> {
+        self.cluster_meta.mobile_aspect()
+    }
+
+    pub fn clear_mobile_cluster_aspect(&self) {
+        self.cluster_meta.clear_mobile_aspect();
+    }
+
+    pub fn take_cluster_viewport_changed(&self) -> bool {
+        self.cluster_meta.take_viewport_changed()
     }
 
     pub fn session(&self) -> u64 {
@@ -836,25 +889,44 @@ fn websocket_cluster(
             }
             Some(WsFrame::Text(message)) => {
                 last_seen = Instant::now();
-                if let Some(cmd) = parse_cluster_command(&message) {
-                    let _ = tx.try_send(cmd);
+                match parse_cluster_ws(&message) {
+                    Some(ClusterWsMessage::Command(cmd)) => {
+                        let _ = tx.try_send(cmd);
+                    }
+                    Some(ClusterWsMessage::ViewportAspect(aspect)) => {
+                        meta.set_mobile_aspect(aspect);
+                    }
+                    None => {}
                 }
             }
         }
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ClusterWsMessage {
+    Command(ClusterCommand),
+    ViewportAspect(f64),
+}
+
 #[derive(serde::Deserialize)]
 struct WireCommand {
     #[serde(rename = "type")]
     kind: String,
+    #[serde(default)]
+    aspect: Option<f64>,
 }
 
-fn parse_cluster_command(bytes: &[u8]) -> Option<ClusterCommand> {
+fn parse_cluster_ws(bytes: &[u8]) -> Option<ClusterWsMessage> {
     let msg: WireCommand = serde_json::from_slice(bytes).ok()?;
     match msg.kind.as_str() {
-        "clusterCycle" => Some(ClusterCommand::Next),
-        "clusterCyclePrev" => Some(ClusterCommand::Prev),
+        "clusterCycle" => Some(ClusterWsMessage::Command(ClusterCommand::Next)),
+        "clusterCyclePrev" => Some(ClusterWsMessage::Command(ClusterCommand::Prev)),
+        "clusterViewport" => {
+            let aspect = msg.aspect?;
+            (aspect.is_finite() && aspect >= 1.0)
+                .then(|| ClusterWsMessage::ViewportAspect(aspect.clamp(MIN_MOBILE_ASPECT, MAX_MOBILE_ASPECT)))
+        }
         _ => None,
     }
 }
@@ -1640,10 +1712,31 @@ mod tests {
         assert_eq!(seq3, 3);
         assert!((a3 - (f64::from(CLUSTER_WIDTH) / f64::from(CLUSTER_HEIGHT))).abs() < 1e-6);
 
-        assert_eq!(parse_cluster_command(br#"{"type":"clusterCycle"}"#), Some(ClusterCommand::Next));
-        assert_eq!(parse_cluster_command(br#"{"type":"clusterCyclePrev"}"#), Some(ClusterCommand::Prev));
-        assert_eq!(parse_cluster_command(br#"{"type":"ping"}"#), None);
-        assert_eq!(parse_cluster_command(br#"invalid"#), None);
+        assert_eq!(
+            parse_cluster_ws(br#"{"type":"clusterCycle"}"#),
+            Some(ClusterWsMessage::Command(ClusterCommand::Next))
+        );
+        assert_eq!(
+            parse_cluster_ws(br#"{"type":"clusterCyclePrev"}"#),
+            Some(ClusterWsMessage::Command(ClusterCommand::Prev))
+        );
+        assert_eq!(
+            parse_cluster_ws(br#"{"type":"clusterViewport","aspect":2.17}"#),
+            Some(ClusterWsMessage::ViewportAspect(2.17))
+        );
+        assert_eq!(parse_cluster_ws(br#"{"type":"clusterViewport","aspect":0.5}"#), None);
+        assert_eq!(parse_cluster_ws(br#"{"type":"ping"}"#), None);
+        assert_eq!(parse_cluster_ws(br#"invalid"#), None);
+
+        // Mobile viewport tracking & reset
+        meta.set_mobile_aspect(0.5);
+        assert_eq!(meta.mobile_aspect(), None);
+        meta.set_mobile_aspect(19.5 / 9.0);
+        assert!(meta.take_viewport_changed());
+        assert!((meta.mobile_aspect().unwrap() - (19.5 / 9.0)).abs() < 1e-6);
+        meta.clear_mobile_aspect();
+        assert!(meta.take_viewport_changed());
+        assert_eq!(meta.mobile_aspect(), None);
     }
 
     #[test]

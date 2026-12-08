@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use westplay_setup::game::Kind;
 use westplay_shared::BridgeMapping;
 use westplay_shared::cluster::{
-    CLUSTER_HEIGHT, CLUSTER_WIDTH, ClusterLayoutMeta, SafeInsets, cluster_layouts_file, cluster_page_place,
-    cluster_texture_name, quirks_for_vehicle,
+    CLUSTER_HEIGHT, CLUSTER_WIDTH, ClusterLayoutMeta, SafeInsets, clamp_mobile_aspect, cluster_layouts_file,
+    cluster_page_place, cluster_texture_name, quirks_for_vehicle,
 };
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
@@ -362,6 +362,7 @@ pub struct ClusterHost {
     last_slot: u32,
     last_truck_id: String,
     last_in_game_active: bool,
+    last_mobile_aspect: Option<f64>,
     current_aspect: f64,
     profile_message: Option<String>,
     dev_window_wanted: bool,
@@ -380,6 +381,7 @@ impl Default for ClusterHost {
             last_slot: 0,
             last_truck_id: String::new(),
             last_in_game_active: false,
+            last_mobile_aspect: None,
             current_aspect: f64::from(CLUSTER_WIDTH) / f64::from(CLUSTER_HEIGHT),
             profile_message: None,
             dev_window_wanted: dev_window_enabled(),
@@ -589,6 +591,7 @@ impl ClusterHost {
             log!("cluster: pipeline hibernated");
         }
         self.profile_message = None;
+        self.last_mobile_aspect = None;
         self.last_frames = 0;
     }
 
@@ -645,12 +648,19 @@ impl ClusterHost {
         running.capture.set_light(light);
     }
 
-    /// Updates stage aspect ratio & sends `clusterProfile` to `cluster.html` whenever slot, vehicle, or display mode changes.
-    /// Returns the active display aspect ratio (`width / height`).
-    pub fn apply_layout(&mut self, slot: u32, truck_id: &str, in_game_active: bool) -> f64 {
+    /// Updates stage aspect ratio & sends `clusterProfile` to `cluster.html` whenever slot, vehicle, display mode,
+    /// or mobile viewport aspect changes. Returns the active display aspect ratio (`width / height`).
+    pub fn apply_layout(&mut self, slot: u32, truck_id: &str, in_game_active: bool, mobile_aspect: Option<f64>) -> f64 {
+        let normalized_mobile = (!in_game_active).then_some(mobile_aspect).flatten().map(clamp_mobile_aspect);
+        let same_mobile = match (self.last_mobile_aspect, normalized_mobile) {
+            (None, None) => true,
+            (Some(a), Some(b)) => (a - b).abs() <= 0.002,
+            _ => false,
+        };
         if slot == self.last_slot
             && truck_id == self.last_truck_id
             && in_game_active == self.last_in_game_active
+            && same_mobile
             && self.profile_message.is_some()
         {
             return self.current_aspect;
@@ -658,32 +668,11 @@ impl ClusterHost {
         self.last_slot = slot;
         self.last_truck_id = truck_id.to_owned();
         self.last_in_game_active = in_game_active;
+        self.last_mobile_aspect = normalized_mobile;
 
-        let quirks = quirks_for_vehicle(truck_id);
-        let (slot_out, aspect, insets, physical_blinkers, electric, page_count) = if in_game_active {
-            let meta = slot.checked_sub(1).and_then(|idx| self.layouts.iter().find(|m| m.slot == idx));
-            let aspect = meta
-                .map(|m| m.aspect_ratio)
-                .or(quirks.aspect_override)
-                .unwrap_or(f64::from(CLUSTER_WIDTH) / f64::from(CLUSTER_HEIGHT));
-            let insets = meta.map_or(quirks.safe_insets, |m| m.safe_insets);
-            let physical_blinkers = meta.map_or(quirks.has_physical_blinkers, |m| m.has_physical_blinkers);
-            let electric = meta.map_or(quirks.is_electric, |m| m.is_electric || quirks.is_electric);
-            (slot.checked_sub(1), aspect, insets, physical_blinkers, electric, meta.map_or(1, |m| m.page_count))
-        } else {
-            // Mobile-only mode (analog truck, in-game cluster disabled, or game closed): render a clean
-            // unclipped 1600x600 canvas with on-screen turn signals while preserving EV drivetrain detection.
-            (
-                None,
-                f64::from(CLUSTER_WIDTH) / f64::from(CLUSTER_HEIGHT),
-                SafeInsets::default(),
-                false,
-                quirks.is_electric,
-                1,
-            )
-        };
-        let place = cluster_page_place(aspect);
-        self.current_aspect = aspect;
+        let resolved = resolve_cluster_layout(&self.layouts, slot, truck_id, in_game_active, normalized_mobile);
+        let place = cluster_page_place(resolved.aspect);
+        self.current_aspect = resolved.aspect;
 
         if let Some(running) = &mut self.running
             && running.page_place != place
@@ -695,7 +684,7 @@ impl ClusterHost {
                 "cluster: laid out {}x{} (aspect {:.2}, {}) for {}",
                 place.width,
                 place.height,
-                aspect,
+                resolved.aspect,
                 if in_game_active { "in-game" } else { "mobile-only" },
                 if truck_id.is_empty() { "default" } else { truck_id }
             );
@@ -703,20 +692,20 @@ impl ClusterHost {
 
         let msg = serde_json::json!({
             "type": "clusterProfile",
-            "slot": slot_out,
+            "slot": resolved.slot_out,
             "vehicleId": truck_id,
-            "aspect": aspect,
+            "aspect": resolved.aspect,
             "width": place.width,
             "height": place.height,
-            "pageCount": page_count,
-            "insets": insets,
-            "physicalBlinkers": physical_blinkers,
-            "electric": electric,
+            "pageCount": resolved.page_count,
+            "insets": resolved.insets,
+            "physicalBlinkers": resolved.physical_blinkers,
+            "electric": resolved.electric,
         })
         .to_string();
         self.post_json(&msg);
         self.profile_message = Some(msg);
-        aspect
+        resolved.aspect
     }
 
     pub fn post_json(&self, json: &str) {
@@ -755,6 +744,53 @@ impl ClusterHost {
     }
 }
 
+struct ResolvedClusterLayout {
+    slot_out: Option<u32>,
+    aspect: f64,
+    insets: SafeInsets,
+    physical_blinkers: bool,
+    electric: bool,
+    page_count: u8,
+}
+
+fn resolve_cluster_layout(
+    layouts: &[ClusterLayoutMeta],
+    slot: u32,
+    truck_id: &str,
+    in_game_active: bool,
+    mobile_aspect: Option<f64>,
+) -> ResolvedClusterLayout {
+    let quirks = quirks_for_vehicle(truck_id);
+    if in_game_active {
+        let meta = slot.checked_sub(1).and_then(|idx| layouts.iter().find(|m| m.slot == idx));
+        let aspect = meta
+            .map(|m| m.aspect_ratio)
+            .or(quirks.aspect_override)
+            .unwrap_or(f64::from(CLUSTER_WIDTH) / f64::from(CLUSTER_HEIGHT));
+        ResolvedClusterLayout {
+            slot_out: slot.checked_sub(1),
+            aspect,
+            insets: meta.map_or(quirks.safe_insets, |m| m.safe_insets),
+            physical_blinkers: meta.map_or(quirks.has_physical_blinkers, |m| m.has_physical_blinkers),
+            electric: meta.map_or(quirks.is_electric, |m| m.is_electric || quirks.is_electric),
+            page_count: meta.map_or(1, |m| m.page_count),
+        }
+    } else {
+        // Mobile-only mode (analog truck, in-game cluster disabled, or game closed): adapt to the phone's
+        // landscape aspect ratio when connected, keeping EV drivetrain detection and on-screen blinkers.
+        let aspect =
+            mobile_aspect.map(clamp_mobile_aspect).unwrap_or(f64::from(CLUSTER_WIDTH) / f64::from(CLUSTER_HEIGHT));
+        ResolvedClusterLayout {
+            slot_out: None,
+            aspect,
+            insets: SafeInsets::default(),
+            physical_blinkers: false,
+            electric: quirks.is_electric,
+            page_count: 1,
+        }
+    }
+}
+
 fn cluster_url_from(cabin_url: &str) -> String {
     if let Some(prefix) = cabin_url.strip_suffix("cabin.html") {
         format!("{prefix}cluster.html")
@@ -767,7 +803,26 @@ fn cluster_url_from(cabin_url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{cluster_url_from, parse_dev_cluster_flag};
+    use super::{cluster_url_from, parse_dev_cluster_flag, resolve_cluster_layout};
+
+    #[test]
+    fn resolves_in_game_vs_mobile_aspect_arbitration() {
+        // In-game digital cluster active -> truck physical aspect wins over phone aspect.
+        let scania_in_game = resolve_cluster_layout(&[], 1, "vehicle.scania.s_2016", true, Some(16.0 / 9.0));
+        assert!((scania_in_game.aspect - 2.40).abs() < 1e-6);
+        assert_eq!(scania_in_game.slot_out, Some(0));
+
+        // Mobile-only -> phone landscape aspect wins (preserving EV detection).
+        let mobile_ev = resolve_cluster_layout(&[], 0, "vehicle.scania.s_2024e", false, Some(19.5 / 9.0));
+        assert!((mobile_ev.aspect - (19.5 / 9.0)).abs() < 1e-6);
+        assert!(mobile_ev.electric);
+        assert!(!mobile_ev.physical_blinkers);
+        assert_eq!(mobile_ev.slot_out, None);
+
+        // Mobile-only with no phone connected (desktop dev window) -> 1600/600 default.
+        let dev_default = resolve_cluster_layout(&[], 0, "", false, None);
+        assert!((dev_default.aspect - (1600.0 / 600.0)).abs() < 1e-6);
+    }
 
     #[test]
     fn derives_cluster_url_from_cabin_url() {

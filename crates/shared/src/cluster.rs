@@ -8,6 +8,23 @@ use crate::{PagePlace, Plain};
 pub const CLUSTER_WIDTH: u32 = 1600;
 pub const CLUSTER_HEIGHT: u32 = 600;
 
+/// Default landscape aspect ratio (`19.5:9`) used for mobile-only cluster sessions before a client reports
+/// its exact viewport ratio.
+pub const DEFAULT_MOBILE_ASPECT: f64 = 19.5 / 9.0;
+/// Minimum landscape aspect ratio allowed for mobile cluster presentation (strictly forbids portrait).
+pub const MIN_MOBILE_ASPECT: f64 = 1.60;
+/// Maximum aspect ratio (`1600x600`) allowed for mobile cluster presentation.
+pub const MAX_MOBILE_ASPECT: f64 = CLUSTER_WIDTH as f64 / CLUSTER_HEIGHT as f64;
+
+/// Clamps a client-reported mobile landscape aspect ratio to mainstream wide/landscape phone bounds.
+pub fn clamp_mobile_aspect(aspect_ratio: f64) -> f64 {
+    if aspect_ratio.is_finite() {
+        aspect_ratio.clamp(MIN_MOBILE_ASPECT, MAX_MOBILE_ASPECT)
+    } else {
+        DEFAULT_MOBILE_ASPECT
+    }
+}
+
 /// Maximum number of distinct full-LCD cluster texture slots supported simultaneously in one game build.
 pub const MAX_CLUSTER_SLOTS: usize = 64;
 
@@ -341,10 +358,20 @@ mod tests {
     fn cluster_page_place_matches_physical_aspect_ratio() {
         let wide = cluster_page_place(2.6667);
         assert_eq!((wide.width, wide.rows, wide.height), (1600, 600, 600));
-        let narrow = cluster_page_place(1.8);
-        assert_eq!((narrow.width, narrow.rows, narrow.height), (1600, 600, 889));
+        let phone_21_9 = cluster_page_place(21.0 / 9.0);
+        assert_eq!((phone_21_9.width, phone_21_9.rows, phone_21_9.height), (1600, 600, 686));
+        let phone_20_9 = cluster_page_place(20.0 / 9.0);
+        assert_eq!((phone_20_9.width, phone_20_9.rows, phone_20_9.height), (1600, 600, 720));
+        let phone_19_5_9 = cluster_page_place(DEFAULT_MOBILE_ASPECT);
+        assert_eq!((phone_19_5_9.width, phone_19_5_9.rows, phone_19_5_9.height), (1600, 600, 738));
+        let phone_16_9 = cluster_page_place(16.0 / 9.0);
+        assert_eq!((phone_16_9.width, phone_16_9.rows, phone_16_9.height), (1600, 600, 900));
         // Invalid/extreme ratios are clamped safely.
         assert_eq!(cluster_page_place(f64::NAN).height, 640);
+        // Mobile clamp strictly forbids portrait (< 1.60) and invalid inputs.
+        assert!((clamp_mobile_aspect(0.5) - MIN_MOBILE_ASPECT).abs() < 1e-6);
+        assert!((clamp_mobile_aspect(f64::NAN) - DEFAULT_MOBILE_ASPECT).abs() < 1e-6);
+        assert!((clamp_mobile_aspect(3.5) - MAX_MOBILE_ASPECT).abs() < 1e-6);
     }
 
     #[test]

@@ -2145,8 +2145,8 @@ export const AssistCanvas = memo(function AssistCanvas({ state, preview = false 
       lastTs = ts
       lastDrawTs = ts
 
-      const w = preview ? 720 : 1600
-      const h = preview ? 270 : 600
+      const w = preview ? 720 : Math.max(800, Math.round(s.profile.width || 1600))
+      const h = preview ? 270 : Math.max(400, Math.round(s.profile.height || 600))
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w
         canvas.height = h

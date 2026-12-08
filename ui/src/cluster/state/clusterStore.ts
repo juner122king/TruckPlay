@@ -563,6 +563,47 @@ export function showCheckEngineWarning(telemetry: Telemetry): boolean {
   return maxWear >= 0.1
 }
 
+export type BottomBarTone = 'good' | 'cool' | 'warn' | 'danger'
+
+export interface BottomBarTones {
+  fuel: BottomBarTone
+  adblue: BottomBarTone
+  air: BottomBarTone
+  water: BottomBarTone
+}
+
+/** Resolves semantic status colors for bottom-bar telemetry indicators. */
+export function resolveBottomBarTones(
+  telemetry: Telemetry,
+  fuelPct: number,
+  adbluePct: number,
+  airPsi: number,
+  waterC: number,
+): BottomBarTones {
+  const fuel: BottomBarTone = fuelPct < 10 ? 'danger' : telemetry.fuelWarning || fuelPct < 20 ? 'warn' : 'good'
+  const adblue: BottomBarTone =
+    adbluePct >= 0 && adbluePct < 10
+      ? 'danger'
+      : telemetry.adblueWarning || (adbluePct >= 0 && adbluePct < 20)
+        ? 'warn'
+        : 'cool'
+  const air: BottomBarTone =
+    telemetry.brakeAirPressureEmergency || telemetry.brakeAirPressureWarning || airPsi < 65
+      ? 'danger'
+      : airPsi < 85
+        ? 'warn'
+        : 'good'
+  const water: BottomBarTone =
+    telemetry.waterTemperatureWarning || waterC >= 105
+      ? 'danger'
+      : waterC >= 98
+        ? 'warn'
+        : waterC < 65
+          ? 'cool'
+          : 'good'
+  return { fuel, adblue, air, water }
+}
+
 export function formatClock(gameMinutes: number, offset = 0): string {
   const total = ((Math.floor(gameMinutes + offset) % 1440) + 1440) % 1440
   const h = Math.floor(total / 60)

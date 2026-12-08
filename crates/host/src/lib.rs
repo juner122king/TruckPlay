@@ -1131,14 +1131,20 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             cluster_host.ensure_layouts(status.game, now);
             let cluster_supported_now = bridge.bridge().plugin.cluster_supported.load(Ordering::Acquire)
                 == westplay_shared::cluster::CLUSTER_SUPPORTED;
-            let cluster_in_game =
-                cluster_enabled && ((game_running && cluster_supported_now) || cluster_host.dev_window_wanted());
+            let cluster_in_game_mesh = cluster_enabled && game_running && cluster_supported_now;
+            let cluster_in_game = cluster_in_game_mesh || (cluster_enabled && cluster_host.dev_window_wanted());
             let cluster_mobile = lan.as_ref().is_some_and(lan::Lan::has_cluster_viewers);
             if cluster_mobile {
                 last_cluster_mobile_at = Some(now);
             }
             let cluster_mobile_grace =
                 last_cluster_mobile_at.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(5));
+            if !cluster_mobile
+                && !cluster_mobile_grace
+                && let Some(server) = &lan
+            {
+                server.clear_mobile_cluster_aspect();
+            }
             let want_cluster = cluster_in_game || cluster_mobile;
             let hibernate_immediately = !cluster_enabled && !cluster_mobile_grace;
             let was_cluster_running = cluster_host.is_running();
@@ -1156,10 +1162,12 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             );
             if started_cluster {
                 let cluster_slot = bridge.bridge().plugin.cluster_layout.load(Ordering::Acquire);
+                let mobile_aspect = mobile_cluster_aspect_for(lan.as_ref(), cluster_mobile, cluster_mobile_grace);
                 let aspect = cluster_host.apply_layout(
                     cluster_slot,
                     last_truck.as_ref().map_or("", |t| t.id.as_str()),
-                    cluster_in_game,
+                    cluster_in_game_mesh,
+                    mobile_aspect,
                 );
                 if let Some(server) = &lan {
                     server.set_cluster_aspect(aspect);
@@ -3099,15 +3107,25 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
             let cluster_slot = plugin.cluster_layout.load(Ordering::Acquire);
             if cluster_host.is_running() {
-                let cluster_in_game_now = cur_settings.cluster.enabled
-                    && ((game_running
-                        && plugin.cluster_supported.load(Ordering::Acquire)
-                            == westplay_shared::cluster::CLUSTER_SUPPORTED)
-                        || cluster_host.dev_window_wanted());
+                let cluster_in_game_mesh = cur_settings.cluster.enabled
+                    && game_running
+                    && plugin.cluster_supported.load(Ordering::Acquire) == westplay_shared::cluster::CLUSTER_SUPPORTED;
+                let cluster_mobile_now = lan.as_ref().is_some_and(lan::Lan::has_cluster_viewers);
+                if cluster_mobile_now {
+                    last_cluster_mobile_at = Some(now);
+                }
+                let cluster_mobile_grace_now =
+                    last_cluster_mobile_at.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(5));
+                if let Some(server) = &lan {
+                    let _ = server.take_cluster_viewport_changed();
+                }
+                let mobile_aspect =
+                    mobile_cluster_aspect_for(lan.as_ref(), cluster_mobile_now, cluster_mobile_grace_now);
                 let aspect = cluster_host.apply_layout(
                     cluster_slot,
                     last_truck.as_ref().map_or("", |t| t.id.as_str()),
-                    cluster_in_game_now,
+                    cluster_in_game_mesh,
+                    mobile_aspect,
                 );
                 if let Some(server) = &lan {
                     server.set_cluster_aspect(aspect);
@@ -3584,6 +3602,13 @@ fn has_module(pid: u32, names: &[&str]) -> bool {
         let _ = CloseHandle(snapshot);
         found
     }
+}
+
+/// Returns the mobile cluster aspect ratio when a LAN viewer is connected or within its grace window.
+fn mobile_cluster_aspect_for(lan: Option<&lan::Lan>, active: bool, grace: bool) -> Option<f64> {
+    (active || grace).then(|| {
+        lan.and_then(lan::Lan::mobile_cluster_aspect).unwrap_or(westplay_shared::cluster::DEFAULT_MOBILE_ASPECT)
+    })
 }
 
 /// How often telemetry, truck, and cluster layout changes may go to the cabin and cluster pages (~60 Hz).

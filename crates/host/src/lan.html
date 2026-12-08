@@ -31,13 +31,6 @@
     padding: 6px 11px; background: rgba(0, 0, 0, .74); border-radius: 8px; pointer-events: none; font-size: 12px;
     z-index: 3;
   }
-  #toast {
-    position: absolute; left: 50%; bottom: max(16px, env(safe-area-inset-bottom, 0px));
-    transform: translateX(-50%); padding: 7px 14px; border-radius: 999px;
-    background: rgba(18, 22, 29, .82); border: 1px solid rgba(255, 255, 255, .18);
-    backdrop-filter: blur(10px); color: #f3f6f9; font-size: 12.5px; font-weight: 600;
-    pointer-events: none; z-index: 4;
-  }
   #toolbar {
     position: absolute; top: max(10px, env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%);
     display: flex; align-items: center; gap: 6px; padding: 4px;
@@ -76,7 +69,7 @@
     padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
     background: rgba(9, 11, 14, .82); backdrop-filter: blur(10px); z-index: 6;
   }
-  #enter-gate[hidden], #toolbar[hidden], #fs-handle[hidden], #status[hidden], #toast[hidden], .pill-btn[hidden] {
+  #enter-gate[hidden], #toolbar[hidden], #fs-handle[hidden], #status[hidden], .pill-btn[hidden] {
     display: none;
   }
   #gate-switch {
@@ -98,7 +91,6 @@
 <div id="stage">
   <div id="viewer"><img id="mirror" alt="TruckPlay live screen" draggable="false"></div>
   <div id="status" role="status" aria-live="polite">正在连接…</div>
-  <div id="toast" role="status" aria-live="polite" hidden></div>
   <div id="toolbar" hidden>
     <div class="seg-group" role="group" aria-label="画面模式">
       <button id="mode-cabin-btn" class="pill-btn" type="button" aria-pressed="false">中控屏</button>
@@ -135,7 +127,6 @@ const root = document.documentElement;
 const viewer = document.getElementById('viewer');
 const mirror = document.getElementById('mirror');
 const status = document.getElementById('status');
-const toast = document.getElementById('toast');
 const toolbar = document.getElementById('toolbar');
 const fsHandle = document.getElementById('fs-handle');
 const fsBtn = document.getElementById('fs-btn');
@@ -161,8 +152,9 @@ let wakeLock = null;
 let toolbarOpen = false;
 let toolbarTimer = null;
 let statusTimer = null;
-let toastTimer = null;
 let heartbeatTimer = null;
+let viewportReportTimer = null;
+let lastSentViewportAspect = 0;
 
 function clampAspect(val) {
   return Number.isFinite(val) ? Math.max(1.25, Math.min(3.6, val)) : (CLUSTER_WIDTH / CLUSTER_HEIGHT);
@@ -195,12 +187,6 @@ function showStatus(text, autoHideMs = 0) {
   if (autoHideMs > 0) {
     statusTimer = setTimeout(() => { status.hidden = true; }, autoHideMs);
   }
-}
-function showToast(text) {
-  clearTimeout(toastTimer);
-  toast.textContent = text;
-  toast.hidden = false;
-  toastTimer = setTimeout(() => { toast.hidden = true; }, 950);
 }
 function scheduleToolbarAutoHide() {
   clearTimeout(toolbarTimer);
@@ -283,6 +269,26 @@ function updateOrientation() {
   }
   updateMirrorLayout();
   syncUi();
+  if (mode === 'cluster') {
+    scheduleViewportReport();
+  }
+}
+function mobileLandscapeAspect() {
+  const { width, height } = viewerMetrics();
+  if (!(width > 0 && height > 0)) return 19.5 / 9;
+  const landscapeRatio = Math.max(width, height) / Math.min(width, height);
+  return Math.round(Math.max(1.6, Math.min(2.67, landscapeRatio)) * 1000) / 1000;
+}
+function reportClusterViewport(force = false) {
+  if (mode !== 'cluster' || socket?.readyState !== WebSocket.OPEN) return;
+  const aspect = mobileLandscapeAspect();
+  if (!force && Math.abs(aspect - lastSentViewportAspect) < 0.015) return;
+  lastSentViewportAspect = aspect;
+  socket.send(JSON.stringify({ type: 'clusterViewport', aspect }));
+}
+function scheduleViewportReport() {
+  clearTimeout(viewportReportTimer);
+  viewportReportTimer = setTimeout(() => reportClusterViewport(false), 120);
 }
 async function keepAwake() {
   try {
@@ -423,10 +429,8 @@ function end(event, cancel = false) {
       if (Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.35) {
         if (dx < 0) {
           sendCommand('clusterCycle');
-          showToast('下一视图');
         } else {
           sendCommand('clusterCyclePrev');
-          showToast('上一视图');
         }
       }
     }
@@ -445,6 +449,8 @@ function end(event, cancel = false) {
 function connectMode() {
   if (!token) return;
   cancelActivePointer();
+  lastSentViewportAspect = 0;
+  clearTimeout(viewportReportTimer);
   const serial = ++socketSerial;
   if (socket) {
     try { socket.close(); } catch {}
@@ -462,6 +468,9 @@ function connectMode() {
   ws.onopen = () => {
     if (serial !== socketSerial) return;
     showStatus(mode === 'cluster' ? '已连接 · 数字仪表盘' : '已连接 · TruckPlay 镜像', 1800);
+    if (mode === 'cluster') {
+      reportClusterViewport(true);
+    }
   };
   ws.onmessage = event => {
     if (serial !== socketSerial || typeof event.data !== 'string') return;
@@ -503,6 +512,11 @@ function switchMode(nextMode) {
   } catch {}
   syncUi();
   scheduleToolbarAutoHide();
+  if (nextMode === 'cluster' && isFullscreen()) {
+    try {
+      void screen.orientation?.lock?.('landscape');
+    } catch {}
+  }
   if (token) connectMode();
 }
 
