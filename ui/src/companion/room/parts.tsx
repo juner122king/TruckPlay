@@ -1,4 +1,12 @@
-import { type CSSProperties, type PointerEvent, type ReactNode, useContext, useMemo } from 'react'
+import {
+  type CSSProperties,
+  type PointerEvent,
+  type ReactNode,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from 'react'
 import { hvtMapMessage } from '../../cabin/maps/blockedMap'
 import { count, fill, list, percent, type Words } from '../onboarding/words'
 import type { ProfileCheck } from '../setup'
@@ -32,6 +40,8 @@ export function Panel({
   place,
   title,
   sub,
+  tabs,
+  contentKey,
   children,
   back,
   action,
@@ -40,6 +50,9 @@ export function Panel({
   place: 'side' | 'below' | 'page'
   title: string
   sub?: ReactNode
+  tabs?: ReactNode
+  /** Resets the scrollable content offset when switching page tabs. */
+  contentKey?: string
   children?: ReactNode
   back?: () => void
   action?: ReactNode
@@ -47,6 +60,12 @@ export function Panel({
   const screen = useScreen()
   const text = useContext(RoomText)
   const words = useMemo(() => headline(title, text.locale), [title, text.locale])
+  const contentRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (contentRef.current && contentKey !== undefined) {
+      contentRef.current.scrollTop = 0
+    }
+  }, [contentKey])
   return (
     <section className="ob-words" data-place={place} data-leaving={screen.leaving || undefined}>
       {/* A new headline rises in again. */}
@@ -66,7 +85,12 @@ export function Panel({
           {sub}
         </p>
       )}
-      {children && <div className="ob-content">{children}</div>}
+      {tabs}
+      {children && (
+        <div ref={contentRef} className="ob-content">
+          {children}
+        </div>
+      )}
       {(back || action) && (
         <div className="ob-actions ob-in" style={n(6)}>
           {back && (
@@ -78,6 +102,43 @@ export function Panel({
         </div>
       )}
     </section>
+  )
+}
+
+/** iOS-style segmented tab switcher pinned below a page's subtitle. */
+export function PageTabs<T extends string>({
+  tabs,
+  active,
+  onChange,
+  label,
+}: {
+  tabs: readonly { id: NoInfer<T>; label: string }[]
+  active: T
+  onChange(id: T): void
+  label?: string
+}) {
+  return (
+    <div className="cp-tabs ob-in" style={n(3)} role="tablist" aria-label={label}>
+      {tabs.map((tab, index) => (
+        <button
+          key={tab.id}
+          type="button"
+          role="tab"
+          aria-selected={active === tab.id}
+          tabIndex={active === tab.id ? 0 : -1}
+          onClick={() => onChange(tab.id)}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+            event.preventDefault()
+            const delta = event.key === 'ArrowRight' ? 1 : -1
+            const next = tabs[(index + delta + tabs.length) % tabs.length]
+            onChange(next.id)
+          }}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
   )
 }
 

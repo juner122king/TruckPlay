@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { type AppId, isReleasedApp } from '../cabin/state/apps'
 import { type HostStatus } from './useHostStatus'
 
 export interface SignedIn {
@@ -15,6 +16,33 @@ export interface SignedIn {
 export type Service = keyof SignedIn
 
 const SERVICES: Service[] = ['youtube', 'bilibili', 'ximalaya', 'douyin', 'hongguo', 'netease', 'qqmusic', 'appleMusic']
+
+const ACCOUNT_APP_MAP: Record<Service, AppId> = {
+  youtube: 'youtube',
+  netease: 'netease',
+  qqmusic: 'qqmusic',
+  bilibili: 'bilibili',
+  ximalaya: 'ximalaya',
+  douyin: 'douyin',
+  hongguo: 'hongguo',
+  appleMusic: 'music',
+}
+
+const DISPLAY_ORDER: Service[] = [
+  'youtube',
+  'netease',
+  'qqmusic',
+  'bilibili',
+  'ximalaya',
+  'douyin',
+  'hongguo',
+  'appleMusic',
+]
+
+/** Released account services in display order (shared between Accounts page and sidebar summary). */
+export const RELEASED_ACCOUNT_SERVICES: Service[] = DISPLAY_ORDER.filter((service) =>
+  isReleasedApp(ACCOUNT_APP_MAP[service]),
+)
 
 const KEY = 'westplay.companion.signedIn'
 

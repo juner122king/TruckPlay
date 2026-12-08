@@ -8,8 +8,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { type SignedIn, useSignedIn } from './accounts'
-import { isReleasedApp } from '../cabin/state/apps'
+import { RELEASED_ACCOUNT_SERVICES, type SignedIn, useSignedIn } from './accounts'
 import {
   appVersion,
   call,
@@ -22,19 +21,18 @@ import {
 } from './bridge'
 import { Onboarding } from './onboarding/Onboarding'
 import { chosenLanguage, percent, type Words, wordsFor } from './onboarding/words'
-import { About } from './pages/About'
 import { useHeldKey } from './pages/heldKey'
 import { Lesson, TouchLayer } from './pages/Lesson'
 import { Launch, TourCard } from './pages/Tour'
 import { Accounts } from './pages/Accounts'
-import { Controls } from './pages/Controls'
-import { Customize } from './pages/Customize'
+import { CabinPage } from './pages/CabinPage'
 import { type MapProgress, useMapProgress } from './mapProgress'
 import { MapPage } from './pages/MapPage'
+import { MobileWebUiSheet } from './pages/MobileWebUiSheet'
 import { Options } from './pages/Options'
-import { screenState } from './pages/page'
+import { type PageProps, screenState } from './pages/page'
 import { ScreenPage } from './pages/ScreenPage'
-import { Setup } from './pages/Setup'
+import { SupportPage, type SupportTab } from './pages/SupportPage'
 import { LanguageSheet } from './pages/LanguageSheet'
 import { UninstallSheet } from './pages/UninstallSheet'
 import { FinishUpdate, UpdateSheet } from './pages/UpdateSheet'
@@ -55,17 +53,15 @@ import { useKeyName } from './keys'
 import { DEFAULT_KEY, type SettingsState, useSettings } from './useSettings'
 
 /**
- * The companion window: its onboarding on the first run (until it's gone through), then the room it ends in.
- * The truck's screen stays in its dark room, turned aside at the right, the live WestPlay on it; the
- * sections are a list at the left, each with what it is now; the page in between. Each section shows on the
- * screen what it's about (its app, its banner, the cursor using it), as the onboarding's steps did.
+ * The companion window: onboarding on first run, then the dark-room companion with 6 focused sections.
+ * Visual cockpit sections (`overview`, `cabin`) show the live 3D cabin screen beside the content;
+ * management sections (`map`, `accounts`, `preferences`, `support`) expand into a wide two-column layout.
  */
 export function Companion() {
   const status = useHostStatus()
   const settings = useSettings()
   const [setup, setSetup] = useState<SetupState | null>(null)
   const [setupError, setSetupError] = useState<string | null>(null)
-  // After the onboarding, its tutorial (from its start, or skipped to its end), before setup's finished.
   const [tutorial, setTutorial] = useState<'lesson' | 'launch' | null>(PREVIEW_TUTORIAL)
   useEffect(() => {
     setupState()
@@ -73,7 +69,6 @@ export function Companion() {
       .catch((e: unknown) => setSetupError(String(e)))
   }, [])
   useShowWhenReady(setup !== null || setupError !== null)
-  // Over the onboarding or the room, whichever is up: a map's preparation stopped by the game starting.
   const [gameStopped, closeGameStopped] = useGameStopped(status)
 
   const cw = companionWords(chosenLanguage(settings.settings?.language, setup?.language ?? null))
@@ -81,8 +76,6 @@ export function Companion() {
   const content = !setup ? (
     <div className="cp-blank">{setupError ?? ''}</div>
   ) : !setup.finished && !tutorial ? (
-    // The onboarding set the game up: what's set up is read again (the companion read it before), then its
-    // tutorial.
     <Onboarding
       initial={setup}
       status={status}
@@ -113,7 +106,7 @@ export function Companion() {
 }
 
 const NON_DRAG_SELECTOR =
-  'button, a, input, select, textarea, label, [role="button"], [role="slider"], [role="switch"], .ob-slider, .ob-group, .ob-key, .cp-row, .cp-sheet, .cp-tour, .ts-touch[data-active], .cp-win-resize, .cp-win-controls'
+  'button, a, input, select, textarea, label, [role="button"], [role="slider"], [role="switch"], [role="tab"], .ob-slider, .ob-group, .ob-key, .cp-tabs, .cp-row, .cp-sheet, .cp-tour, .ts-touch[data-active], .cp-win-resize, .cp-win-controls'
 
 const RESIZE_HANDLES: { dir: ResizeDirection; className: string }[] = [
   { dir: 'North', className: 'n' },
@@ -181,35 +174,28 @@ function WindowChrome({ labels, children }: { labels: CompanionWords['window']; 
 }
 
 const SECTIONS: SectionId[][] = [
-  ['screen', 'controls', 'customize'],
-  ['accounts', 'map'],
-  ['options', 'setup', 'about'],
+  ['overview', 'cabin'],
+  ['map', 'accounts'],
+  ['preferences', 'support'],
 ]
-/** The sections in order: the tutorial's tour goes through them. */
+
+/** The sections in order: the tutorial's tour walks through these 6 modules. */
 const TOUR = SECTIONS.flat()
 
-/** The room as it is: the tutorial's lesson (the screen full size), its tour of the sections, its end
- * (what to do in the game), or the companion. */
 type Phase = 'lesson' | 'tour' | 'launch' | 'room'
 
-/** Where the screen stands in each. */
 const POSE: Record<Phase, Pose> = { lesson: 'full', tour: 'aside', launch: 'final', room: 'aside' }
 
-/** The light the screen casts while each section is up. */
 const SECTION_GLOW: Record<SectionId, string> = {
-  screen: GLOW.home,
-  controls: GLOW.home,
-  customize: GLOW.home,
-  accounts: GLOW.youtube,
+  overview: GLOW.home,
+  cabin: GLOW.home,
   map: GLOW.maps,
-  options: GLOW.home,
-  setup: GLOW.scan,
-  about: GLOW.dashboard,
+  accounts: GLOW.youtube,
+  preferences: GLOW.home,
+  support: GLOW.dashboard,
 }
 
-/** How long a page's words take to leave before the next one's arrive. */
 const LEAVE_MS = 220
-/** The screen coming out of the onboarding's dive into its place (companion.css `.cp .ts`). */
 const ARRIVE_MS = 1300
 
 function Room({
@@ -222,53 +208,49 @@ function Room({
   over,
 }: {
   setup: SetupState
-  /** What's set up read again (a game installed into from the Setup page). */
   refreshSetup: () => void
   status: HostStatus | null
   settings: SettingsState
-  /** The tutorial, from where it starts; `null`: the companion. */
   tutorial?: 'lesson' | 'launch' | null
   tutorialDone?: () => void
-  /** A sheet over everything (`GameStoppedSheet`). */
   over?: ReactNode
 }) {
   const code = chosenLanguage(settings.settings?.language, setup.language)
   const words = wordsFor(code)
   const cw = companionWords(code)
-  const [section, setSection] = useState<SectionId>('screen')
+  const [section, setSection] = useState<SectionId>('overview')
+  const [supportTab, setSupportTab] = useState<SupportTab>('install')
   const [leaving, setLeaving] = useState(false)
   const [phase, setPhase] = useState<Phase>(tutorial ?? 'room')
-  // The screen comes out of the dive the onboarding ended in, to where the phase has it.
   const [arrivedPose, setArrivedPose] = useState(false)
   const pose: Pose = arrivedPose ? POSE[phase] : 'dive'
+  const showScreen = phase === 'lesson' || phase === 'launch' || section === 'overview' || section === 'cabin'
   const interactionKey = settings.settings?.interaction.key ?? DEFAULT_KEY
   const held = useHeldKey(interactionKey, settings.settings?.interaction.mode ?? 'hold', phase === 'lesson')
-  const demo = useDemo({ gameRunning: Boolean(status?.gameConnected), canHibernate: phase === 'room' })
+  const demo = useDemo({
+    gameRunning: Boolean(status?.gameConnected),
+    canHibernate: phase === 'room',
+    active: showScreen,
+  })
   const [powered, setPowered] = useState(false)
   const [banner, setBanner] = useState<Banner | null>(null)
   const [scanning, setScanning] = useState(false)
   const [glow, setGlow] = useState(GLOW.home)
   const [cursor, setCursor] = useState<{ x: number; y: number; pressing: boolean } | null>(null)
-  // What a check of each game set up found, for the pages that show it (Setup, Map): checked once, as they open.
   const [checks, setChecks] = useState<Record<string, GameCheck>>({})
   const checked = useCallback((dir: string, check: GameCheck) => setChecks((known) => ({ ...known, [dir]: check })), [])
-  // Who's signed in, known at once (what was last known or reported by the host).
   const signedIn = useSignedIn(status)
-  // The uninstall sheet over the room, and the room fading as WestPlay leaves.
   const [uninstalling, setUninstalling] = useState(false)
-  // The language sheet (Setup).
   const [choosingLanguage, setChoosingLanguage] = useState(false)
+  const [mobileWebUiOpen, setMobileWebUiOpen] = useState(false)
   const [leavingPc, setLeavingPc] = useState(false)
-  // An update found, offered in its sheet once per version (Later puts it off; About opens it again).
   const update = useUpdateOffer()
-  // The player's wallpapers and icon sets, for Customize and the room's screen.
   const { custom, refresh: refreshCustom } = useCustomizations()
   const [updateShown, setUpdateShown] = useState(false)
   const offered = useRef<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const arrived = useRef(performance.now() + ARRIVE_MS)
 
-  // Next frame, so the dive is drawn before it moves on; a window not drawing (minimised) gets there anyway.
   useEffect(() => {
     const frame = requestAnimationFrame(() => setArrivedPose(true))
     const timer = window.setTimeout(() => setArrivedPose(true), 150)
@@ -279,7 +261,6 @@ function Room({
   }, [])
 
   const { send } = demo
-  // The room's screen looks as the truck's does: the player's wallpaper and icons, as chosen.
   const look = settings.settings?.look
   useEffect(() => {
     if (!demo.ready || !custom) return
@@ -316,7 +297,6 @@ function Room({
     settling: () => Math.max(0, arrived.current - performance.now()),
   }
 
-  // On as soon as WestPlay in it is ready (including after waking from hibernation).
   useEffect(() => {
     if (!demo.ready) {
       lastGo.current = null
@@ -328,12 +308,10 @@ function Room({
   useEffect(() => {
     if (demo.ready) send({ type: 'language', code })
   }, [demo.ready, code, send])
-  // The player's map, on the screen's Maps.
   const map = defaultMapAddress(status)
   const mapKey = map ? `${map.base}#${map.built}` : ''
   useEffect(() => {
     if (map) send({ type: 'map', base: map.base, built: map.built })
-    // Keyed by the map's address and build.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapKey, demo.ready, send])
 
@@ -346,7 +324,7 @@ function Room({
     }, LEAVE_MS)
   }
 
-  useTilt(root, phase === 'lesson')
+  useTilt(root, phase === 'lesson' || !showScreen)
 
   const nextInTour = () => {
     const at = TOUR.indexOf(section)
@@ -360,9 +338,8 @@ function Room({
     setUpdateShown(true)
   }, [update, phase])
 
-  // The maps being prepared, worked out once: the Map page's bar and the sidebar show the same.
   const mapProgress = useMapProgress(status)
-  const page = {
+  const page: PageProps = {
     status,
     settings,
     setup,
@@ -374,6 +351,11 @@ function Room({
     signedIn,
     uninstall: () => setUninstalling(true),
     chooseLanguage: () => setChoosingLanguage(true),
+    openMobileWebUi: () => setMobileWebUiOpen(true),
+    openDiagnostics: () => {
+      setSupportTab('about')
+      open('support')
+    },
     update,
     showUpdate: () => setUpdateShown(true),
     custom,
@@ -388,10 +370,19 @@ function Room({
       data-power={powered || undefined}
       data-leaving-pc={leavingPc || undefined}
       data-phase={phase}
+      data-layout={showScreen ? 'preview' : 'wide'}
       style={{ '--section-glow': SECTION_GLOW[section] } as CSSProperties}
     >
       {!(demo.hibernating && phase === 'room') && (
-        <TruckScreen frame={demo.frame} ready={demo.ready} pose={pose} glow={glow} banner={banner} scanning={scanning}>
+        <TruckScreen
+          frame={demo.frame}
+          ready={demo.ready}
+          pose={pose}
+          glow={glow}
+          banner={banner}
+          scanning={scanning}
+          hidden={!showScreen}
+        >
           <GlassCursor
             x={cursor?.x ?? 640}
             y={cursor?.y ?? 420}
@@ -411,7 +402,7 @@ function Room({
                 held={held}
                 route={demo.route}
                 next={() => {
-                  open('screen')
+                  open('overview')
                   setPhase('tour')
                 }}
               />
@@ -438,16 +429,19 @@ function Room({
                 mapProgress={mapProgress}
               />
             )}
-            {roomShown && section === 'screen' && <ScreenPage {...page} />}
-            {roomShown && section === 'controls' && <Controls {...page} />}
-            {roomShown && section === 'customize' && <Customize {...page} />}
-            {roomShown && section === 'accounts' && <Accounts {...page} />}
+            {roomShown && section === 'overview' && <ScreenPage {...page} />}
+            {roomShown && section === 'cabin' && <CabinPage {...page} />}
             {roomShown && section === 'map' && <MapPage {...page} />}
-            {roomShown && section === 'options' && <Options {...page} />}
-            {roomShown && section === 'setup' && <Setup {...page} />}
-            {roomShown && section === 'about' && <About {...page} />}
+            {roomShown && section === 'accounts' && <Accounts {...page} />}
+            {roomShown && section === 'preferences' && <Options {...page} />}
+            {roomShown && section === 'support' && (
+              <SupportPage {...page} tab={supportTab} onTabChange={setSupportTab} />
+            )}
             {phase === 'tour' && (
               <TourCard cw={cw} section={section} last={section === TOUR[TOUR.length - 1]} next={nextInTour} />
+            )}
+            {mobileWebUiOpen && (
+              <MobileWebUiSheet status={status} settings={settings} cw={cw} close={() => setMobileWebUiOpen(false)} />
             )}
             {choosingLanguage && (
               <LanguageSheet
@@ -472,11 +466,6 @@ function Room({
   )
 }
 
-/**
- * The sections, at the left: WestPlay's name and where it is now, then each section with what it is now
- * (WestPlay on or off, the key, who's signed in, the map, the game's version, WestPlay's own or an update), in
- * groups. The one that's open is lit by a capsule of glass that glides from section to section.
- */
 function SectionList({
   section,
   open,
@@ -511,8 +500,20 @@ function SectionList({
     if (row) setLit({ top: row.offsetTop, height: row.offsetHeight })
   }, [section])
 
+  const signedInCount = RELEASED_ACCOUNT_SERVICES.filter((service) => signedIn[service] === true).length
+  const perf = settings.settings?.graphics.performance ?? 'auto'
+  const perfValue =
+    perf === 'lite'
+      ? cw.screen.performanceLite
+      : perf === 'quality'
+        ? cw.screen.performanceQuality
+        : cw.screen.performanceAuto
+  const gamesSummary = GAME_KINDS.filter((kind) => setup.games.some((game) => game.kind === kind))
+    .map((kind) => GAME_SHORT_NAMES[kind])
+    .join(' & ')
+
   const value: Record<SectionId, string> = {
-    screen:
+    overview:
       state === 'live'
         ? cw.values.on
         : state === 'original'
@@ -522,26 +523,11 @@ function SectionList({
             : state === 'unsupported'
               ? cw.screen.screenUnsupported
               : '',
-    controls: keyName,
-    customize: '',
-    accounts:
-      [
-        signedIn.youtube && 'YouTube',
-        signedIn.appleMusic && 'Apple Music',
-        signedIn.bilibili && '哔哩哔哩',
-        isReleasedApp('ximalaya') && signedIn.ximalaya && '喜马拉雅',
-        signedIn.netease && '网易云音乐',
-        signedIn.qqmusic && 'QQ音乐',
-      ]
-        .filter(Boolean)
-        .join(', ') || cw.values.none,
+    cabin: keyName,
     map: mapValue(status, mapProgress, cw, words),
-    options: '',
-    // The games set up, by their short names (their versions too long for the list).
-    setup: GAME_KINDS.filter((kind) => setup.games.some((game) => game.kind === kind))
-      .map((kind) => GAME_SHORT_NAMES[kind])
-      .join(' & '),
-    about: update ? cw.update.badge : version,
+    accounts: signedInCount > 0 ? cw.values.signedInCount.replace('{n}', String(signedInCount)) : cw.values.none,
+    preferences: perfValue,
+    support: update ? cw.update.badge : gamesSummary || version,
   }
 
   let place = 2
@@ -587,7 +573,6 @@ function mapValue(status: HostStatus | null, progress: MapProgress, cw: Companio
   switch (map?.state) {
     case 'ready':
     case 'building':
-      // The maps being made (one after another): how far, the Map page's bar's number.
       return progress.building ? percent(words, progress.shown) : cw.values.ready
     case 'waitingForGame':
     case 'waitingForMemory':
@@ -600,7 +585,6 @@ function mapValue(status: HostStatus | null, progress: MapProgress, cw: Companio
   }
 }
 
-/** WestPlay's version, once the app has said. */
 function useVersion(): string {
   const [version, setVersion] = useState('')
   useEffect(() => {
@@ -609,16 +593,12 @@ function useVersion(): string {
   return version
 }
 
-/** The window starts hidden (so it never shows blank while this page loads): it shows once `ready`, after the
- * page has painted. */
 function useShowWhenReady(ready: boolean) {
   useEffect(() => {
     if (!ready) return
-    // Two frames: the first screen is laid out, then painted.
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
         call('companion_ready').then(
-          // It's out now: the room goes as it comes up, not a second later (room/useDemo.ts).
           () => window.dispatchEvent(new Event('focus')),
           (error: unknown) => console.error('The window could not be shown', error),
         )

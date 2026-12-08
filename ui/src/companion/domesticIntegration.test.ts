@@ -75,7 +75,7 @@ describe('domestic edition integration', () => {
     expect(lockfile.packages[''].version).toBe(config.version)
     expect(__WESTPLAY_VERSION__).toBe(config.version)
     expect(`${companionWords('zh_cn').about.title} ${config.version}`).toBe(`TruckPlay ${config.version}`)
-    expect(config.app.windows[0]).toMatchObject({ resizable: true, maximizable: true, width: 780, height: 520 })
+    expect(config.app.windows[0]).toMatchObject({ resizable: true, maximizable: true, width: 880, height: 580 })
     expect(config.plugins?.updater).toMatchObject({
       endpoints: ['https://github.com/juner122king/TruckPlay/releases/latest/download/latest.json'],
       requireSignedVersion: true,

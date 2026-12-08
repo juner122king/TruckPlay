@@ -34,6 +34,10 @@ export interface PageProps {
   /** The update found, if one is, and its sheet. */
   update: Offer | null
   showUpdate(): void
+  /** Opens the Mobile WebUI pairing QR & link sheet. */
+  openMobileWebUi(): void
+  /** Navigates directly to Games & Support -> Diagnostics & About. */
+  openDiagnostics(): void
   /** The tutorial again, from its start. */
   tutorial(): void
 }

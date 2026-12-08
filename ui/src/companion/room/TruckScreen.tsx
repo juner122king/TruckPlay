@@ -26,6 +26,7 @@ export function TruckScreen({
   glow,
   banner,
   scanning,
+  hidden,
   children,
 }: {
   frame: RefObject<HTMLIFrameElement | null>
@@ -36,11 +37,12 @@ export function TruckScreen({
   glow: string
   banner: Banner | null
   scanning?: boolean
+  hidden?: boolean
   /** More over the glass, in the screen's own pixels. */
   children?: ReactNode
 }) {
   return (
-    <div className="ts" data-pose={pose} style={{ '--glow': glow } as CSSProperties}>
+    <div className="ts" data-pose={pose} data-hidden={hidden || undefined} style={{ '--glow': glow } as CSSProperties}>
       <div className="ts-light" />
       <div className="ts-tilt">
         <div className="ts-bezel">

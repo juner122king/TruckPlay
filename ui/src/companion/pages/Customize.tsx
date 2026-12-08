@@ -12,7 +12,7 @@ import {
   removeIconSet,
   removeWallpaper,
 } from '../customize'
-import { Checking, Group, Note, Panel, Row, Tick } from '../room/parts'
+import { Checking, Group, Note, Row, Switch, Tick } from '../room/parts'
 import { list } from '../onboarding/words'
 import { useWords } from '../room/room'
 import { GLOW, useScreenAt } from '../room/screen'
@@ -47,33 +47,29 @@ const ICON_FILES: [AppIconRole, string][] = [
 ]
 
 /**
- * Customize: the player's own wallpapers and app icons. Wallpapers in a grid (WestPlay's, then theirs, and
- * one to add more), app icons as sets (WestPlay's own, then theirs, each showing its icons, and two ways to
- * add one). Choosing one shows it on the room's screen as on the truck's: the companion tells its screen
- * (Companion.tsx), the app tells the truck's (`look` settings). On the room's screen, Home.
+ * Appearance tab inside Look & Controls: truck strip layout option, custom wallpapers, and app icon sets.
+ * Choosing a wallpaper or icon set updates the live 3D preview screen immediately.
  */
-export function Customize({ cw, settings, custom, refreshCustom }: PageProps) {
+export function AppearanceTab({ cw, settings, custom, refreshCustom }: PageProps) {
   const w = cw.customize
   const words = useWords()
-  // What the last add did, shown under the section it added to.
   const [report, setReport] = useState<{ section: 'wallpapers' | 'icons'; added: Added } | null>(null)
-  // What's being added: its picker open, then (`adding`) its files being copied and checked, a spinner on it.
   const [working, setWorking] = useState<Adding | null>(null)
   const [adding, setAdding] = useState(false)
   useEffect(() => onAdding(() => setAdding(true)), [])
   useScreenAt('home', GLOW.home, null)
-  const look = settings.settings?.look
+  const currentSettings = settings.settings
+  const look = currentSettings?.look
   const choose = (change: Partial<Settings['look']>) => {
-    const current = settings.settings
-    if (current) void settings.update({ ...current, look: { ...current.look, ...change } })
+    if (currentSettings) void settings.update({ ...currentSettings, look: { ...currentSettings.look, ...change } })
   }
 
-  const add = async (what: Adding, adding: () => Promise<Added | null>) => {
+  const add = async (what: Adding, runAdd: () => Promise<Added | null>) => {
     if (working) return
     setWorking(what)
     setAdding(false)
     try {
-      const added = await adding()
+      const added = await runAdd()
       if (added) {
         setReport({ section: what === 'wallpapers' || what === 'wallpaperFolder' ? 'wallpapers' : 'icons', added })
         refreshCustom()
@@ -102,8 +98,29 @@ export function Customize({ cw, settings, custom, refreshCustom }: PageProps) {
   )
 
   return (
-    <Panel place="page" title={w.title} sub={w.sub}>
-      <Group title={w.wallpapers} place={4}>
+    <>
+      {currentSettings && (
+        <Group title={cw.cabin.screenLayout} place={4}>
+          <Row
+            title={cw.controls.strip}
+            detail={cw.controls.stripDetail}
+            wrap
+            accessory={
+              <Switch
+                on={currentSettings.screen.truckStrip === 'auto'}
+                label={cw.controls.strip}
+                change={(on) =>
+                  void settings.update({
+                    ...currentSettings,
+                    screen: { ...currentSettings.screen, truckStrip: on ? 'auto' : 'off' },
+                  })
+                }
+              />
+            }
+          />
+        </Group>
+      )}
+      <Group title={w.wallpapers} place={5}>
         <div className="cz-wallpapers">
           {wallpapers.map((wallpaper) => (
             <WallpaperTile
@@ -194,7 +211,7 @@ export function Customize({ cw, settings, custom, refreshCustom }: PageProps) {
       <p className="cz-note ob-in">
         {w.iconsNote.replace('{names}', names)} {w.looksNote}
       </p>
-    </Panel>
+    </>
   )
 }
 
@@ -262,7 +279,11 @@ function IconSetRow({
         <span className="cz-set-text">
           <span className="cz-set-head">
             <b title={name}>{name}</b>
-            {icons && <span>{cw.customize.iconCount.replace('{n}', String(own))}</span>}
+            {icons && (
+              <span>
+                {cw.customize.iconCount.replace('{n}', String(own)).replace('{total}', String(ICON_FILES.length))}
+              </span>
+            )}
           </span>
           <span className="cz-strip" aria-hidden>
             {ICON_FILES.map(([role]) => {

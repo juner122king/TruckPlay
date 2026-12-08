@@ -87,6 +87,11 @@ export function MapMaintenance({
                 />
               }
             />
+            <div className="cp-map-columns" aria-hidden="true">
+              <span>{w.columns.profile}</span>
+              <span className="cp-map-col-action">{w.columns.action}</span>
+              <span className="cp-map-col-auto">{w.columns.auto}</span>
+            </div>
             {maps
               .filter((map) => map.game === game)
               .map((map) => {
@@ -125,12 +130,15 @@ export function MapMaintenance({
                             {w.prepareOnce}
                           </Button>
                         )}
-                        <Switch
-                          label={`${name} · ${w.automaticProfile}`}
-                          on={target ? (policy.profiles[target] ?? false) : false}
-                          disabled={!settings || !target || map.status.state === 'notAllowed'}
-                          change={(on) => target && change('profiles', target, on)}
-                        />
+                        <label className="cp-map-auto-toggle">
+                          <span className="cp-map-auto-label">{w.automaticLabel}</span>
+                          <Switch
+                            label={`${name} · ${w.automaticProfile}`}
+                            on={target ? (policy.profiles[target] ?? false) : false}
+                            disabled={!settings || !target || map.status.state === 'notAllowed'}
+                            change={(on) => target && change('profiles', target, on)}
+                          />
+                        </label>
                       </div>
                     }
                   />

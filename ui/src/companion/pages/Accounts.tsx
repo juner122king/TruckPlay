@@ -1,10 +1,7 @@
-import { useState } from 'react'
-import type { Service, SignedIn } from '../accounts'
+import { RELEASED_ACCOUNT_SERVICES, type Service, type SignedIn } from '../accounts'
 import type { Note, Words } from '../onboarding/words'
 import { Button, Group, Panel, Row } from '../room/parts'
-import { banner, useSignOut, useWords } from '../room/room'
-import { GLOW, useScreenAt } from '../room/screen'
-import { type AppId, isReleasedApp } from '../../cabin/state/apps'
+import { useSignOut, useWords } from '../room/room'
 import {
   type HostStatus,
   appleMusicSignIn,
@@ -31,8 +28,6 @@ const SERVICES: Record<
   Service,
   {
     name: string
-    app: AppId
-    glow: string
     signIn(): Promise<void>
     signOut(): Promise<void>
     signingIn(status: HostStatus | null): boolean
@@ -42,8 +37,6 @@ const SERVICES: Record<
 > = {
   youtube: {
     name: 'YouTube',
-    app: 'youtube',
-    glow: GLOW.youtube,
     signIn: youtubeSignIn,
     signOut: youtubeSignOut,
     signingIn: (status) => status?.youtubeSigningIn ?? false,
@@ -51,8 +44,6 @@ const SERVICES: Record<
   },
   bilibili: {
     name: '哔哩哔哩',
-    app: 'bilibili',
-    glow: GLOW.bilibili,
     signIn: bilibiliSignIn,
     signOut: bilibiliSignOut,
     signingIn: (status) => status?.bilibiliSigningIn ?? false,
@@ -60,8 +51,6 @@ const SERVICES: Record<
   },
   ximalaya: {
     name: '喜马拉雅',
-    app: 'ximalaya',
-    glow: GLOW.ximalaya,
     signIn: ximalayaSignIn,
     signOut: ximalayaSignOut,
     signingIn: (status) => status?.ximalayaSigningIn ?? false,
@@ -69,8 +58,6 @@ const SERVICES: Record<
   },
   douyin: {
     name: '抖音',
-    app: 'douyin',
-    glow: GLOW.douyin,
     signIn: douyinSignIn,
     signOut: douyinSignOut,
     signingIn: (status) => status?.douyinSigningIn ?? false,
@@ -78,8 +65,6 @@ const SERVICES: Record<
   },
   hongguo: {
     name: '红果短剧',
-    app: 'hongguo',
-    glow: GLOW.hongguo,
     signIn: hongguoSignIn,
     signOut: hongguoSignOut,
     signingIn: (status) => status?.hongguoSigningIn ?? false,
@@ -87,8 +72,6 @@ const SERVICES: Record<
   },
   netease: {
     name: '网易云音乐',
-    app: 'netease',
-    glow: GLOW.netease,
     signIn: neteaseSignIn,
     signOut: neteaseSignOut,
     signingIn: (status) => status?.neteaseSigningIn ?? false,
@@ -96,8 +79,6 @@ const SERVICES: Record<
   },
   qqmusic: {
     name: 'QQ音乐',
-    app: 'qqmusic',
-    glow: GLOW.qqmusic,
     signIn: qqmusicSignIn,
     signOut: qqmusicSignOut,
     signingIn: (status) => status?.qqmusicSigningIn ?? false,
@@ -105,8 +86,6 @@ const SERVICES: Record<
   },
   appleMusic: {
     name: 'Apple Music',
-    app: 'music',
-    glow: GLOW.music,
     signIn: appleMusicSignIn,
     signOut: appleMusicSignOut,
     signingIn: (status) => status?.appleMusicSigningIn ?? false,
@@ -114,33 +93,15 @@ const SERVICES: Record<
   },
 }
 
-const ALL_SERVICES: Service[] = [
-  'youtube',
-  'netease',
-  'qqmusic',
-  'bilibili',
-  'ximalaya',
-  'douyin',
-  'hongguo',
-  'appleMusic',
-]
-const ORDER: Service[] = ALL_SERVICES.filter((service) => isReleasedApp(SERVICES[service].app))
-
 /**
- * The services WestPlay plays from, each signed in (in its own window, on the desktop) or not. WestPlay only
- * ever knows whether it is. On the room's screen, the app of the service the pointer is on.
+ * Media Accounts (wide two-column): sign in to each released music, radio, or video service in its own window.
  */
 export function Accounts({ status, cw, signedIn }: PageProps) {
-  const words = useWords()
-  const [shown, setShown] = useState<Service>('youtube')
-  const signingIn = ORDER.find((service) => SERVICES[service].signingIn(status)) ?? null
-  const service = SERVICES[signingIn ?? shown]
-  useScreenAt(service.app, service.glow, signingIn ? banner(service.words(words).signingIn, true) : null)
   return (
     <Panel place="page" title={cw.accounts.title} sub={cw.accounts.sub}>
       <Group place={4}>
-        {ORDER.map((each) => (
-          <Account key={each} service={each} status={status} signedIn={signedIn} hover={() => setShown(each)} />
+        {RELEASED_ACCOUNT_SERVICES.map((each) => (
+          <Account key={each} service={each} status={status} signedIn={signedIn} />
         ))}
       </Group>
     </Panel>
@@ -152,12 +113,10 @@ function Account({
   service,
   status,
   signedIn: all,
-  hover,
 }: {
   service: Service
   status: HostStatus | null
   signedIn: SignedIn
-  hover(): void
 }) {
   const words = useWords()
   const w = words.accounts
@@ -170,7 +129,6 @@ function Account({
     <Row
       title={s.name}
       detail={signingIn ? s.words(words).finishInWindow : signedIn ? w.signedIn : w.notSignedIn}
-      hover={hover}
       accessory={
         signedIn ? (
           <Button glass small busy={signOut.signingOut} onClick={signOut.start}>

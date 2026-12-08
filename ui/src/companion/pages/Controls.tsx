@@ -1,82 +1,46 @@
 import { useCallback, useState } from 'react'
 import { useKeyName } from '../keys'
-import { Group, KeyChooser, Note, Panel, Row, Slider, Switch } from '../room/parts'
-import { n, useWords } from '../room/room'
+import { Group, Note, Row, Slider, Switch } from '../room/parts'
+import { useWords } from '../room/room'
 import { GLOW, openAndClose, useScreenAt, useTour } from '../room/screen'
-import { type Binding, DEFAULT_KEY, KEYBIND_IDS, type KeybindId, SENSITIVITY, type Settings } from '../useSettings'
+import {
+  type Binding,
+  DEFAULT_KEY,
+  KEY_PRESETS,
+  KEYBIND_IDS,
+  type KeybindId,
+  type KeyPreset,
+  SENSITIVITY,
+} from '../useSettings'
 import { KeyButton } from './KeyButton'
 import type { PageProps } from './page'
 
-/**
- * How the player uses the truck's screen: the key they hold (the onboarding's keycaps), how fast the pointer
- * goes, and whether the truck's own strip stays beside WestPlay; and every keybind (owner 2026-10-21): the
- * screen's key, any key, held or pressed once, and the music's volume and play/pause. On the room's screen
- * the pointer uses it, opening an app and coming back Home, again and again.
- */
-export function Controls({ settings: state, cw }: PageProps) {
-  const w = cw.controls
-  const { settings, update, error } = state
-  useScreenAt('home', GLOW.home, null)
-  useTour([...openAndClose('music', GLOW.music), ...openAndClose('maps', GLOW.maps)])
-  return (
-    <Panel place="page" title={w.title} sub={w.sub}>
-      <p className="ob-group-title ob-in" style={n(4)}>
-        {settings?.interaction.mode === 'toggle' ? w.keyToggle : w.key}
-      </p>
-      <KeyChooser
-        value={settings?.interaction.key ?? DEFAULT_KEY}
-        disabled={!settings}
-        place={4}
-        choose={(key) => settings && update({ ...settings, interaction: { ...settings.interaction, key } })}
-      />
-      {settings && (
-        <Group title={w.pointer} place={5}>
-          <SpeedRow
-            saved={settings.interaction.sensitivity}
-            label={w.speed}
-            detail={w.speedDetail}
-            save={(sensitivity) => update({ ...settings, interaction: { ...settings.interaction, sensitivity } })}
-          />
-          <Row
-            title={w.strip}
-            detail={w.stripDetail}
-            accessory={
-              <Switch
-                on={settings.screen.truckStrip === 'auto'}
-                label={w.strip}
-                change={(on) =>
-                  update({ ...settings, screen: { ...settings.screen, truckStrip: on ? 'auto' : 'off' } })
-                }
-              />
-            }
-          />
-        </Group>
-      )}
-      {settings && <Keybinds settings={settings} update={update} w={w} />}
-      {error && <Note tone="bad">{error}</Note>}
-    </Panel>
-  )
-}
+const PRESETS: KeyPreset[] = ['leftAlt', 'rightCtrl', 'mouseBack', 'mouseForward']
 
 /**
- * Every keybind: the screen's key (any key, not only the keycaps above), held or pressed once, and the music's
- * volume up and down and play/pause, each alone or with the screen's key. One listens for its key at a time;
- * a key taken already (the screen's, or another keybind's the same way) is refused, saying what it's for.
+ * Controls & Keys tab inside Look & Controls: unified Screen Interaction (any key + compact quick presets
+ * + hold/toggle mode), pointer speed, and media & brightness keybinds.
  */
-function Keybinds({
-  settings,
-  update,
-  w,
-}: {
-  settings: Settings
-  update(settings: Settings): void
-  w: PageProps['cw']['controls']
-}) {
+export function ControlsTab({ settings: state, cw }: PageProps) {
+  const w = cw.controls
   const words = useWords()
+  const { settings, update, error } = state
   const [listening, setListening] = useState<KeybindId | 'screen' | null>(null)
   const [refused, setRefused] = useState<string | null>(null)
-  const screenKey = settings.interaction.key
+  const screenKey = settings?.interaction.key ?? DEFAULT_KEY
   const keyName = useKeyName(screenKey, words)
+  useScreenAt('home', GLOW.home, null)
+  useTour([...openAndClose('music', GLOW.music), ...openAndClose('maps', GLOW.maps)])
+
+  const listen = useCallback(
+    (which: KeybindId | 'screen') => (on: boolean) => {
+      setListening(on ? which : null)
+      if (on) setRefused(null)
+    },
+    [],
+  )
+
+  if (!settings) return null
   const names: Record<KeybindId, string> = {
     volumeUp: w.volumeUp,
     volumeDown: w.volumeDown,
@@ -86,13 +50,7 @@ function Keybinds({
     previousTrack: w.previousTrack,
     nextTrack: w.nextTrack,
   }
-  const listen = useCallback(
-    (which: KeybindId | 'screen') => (on: boolean) => {
-      setListening(on ? which : null)
-      if (on) setRefused(null)
-    },
-    [],
-  )
+
   // What `binding` would clash with, if anything: the screen's key, or another keybind pressed the same way.
   const clash = (binding: Binding, except: KeybindId | 'screen'): string | null => {
     if (except !== 'screen' && binding.key === screenKey) return w.useScreen
@@ -103,6 +61,7 @@ function Keybinds({
     }
     return null
   }
+
   const choose = (which: KeybindId | 'screen') => (binding: Binding) => {
     const taken = clash(binding, which)
     if (taken) {
@@ -110,14 +69,16 @@ function Keybinds({
       return
     }
     setRefused(null)
-    if (which === 'screen') update({ ...settings, interaction: { ...settings.interaction, key: binding.key } })
-    else update({ ...settings, keybinds: { ...settings.keybinds, [which]: binding } })
+    if (which === 'screen') void update({ ...settings, interaction: { ...settings.interaction, key: binding.key } })
+    else void update({ ...settings, keybinds: { ...settings.keybinds, [which]: binding } })
   }
+
   return (
     <>
-      <Group title={w.keybinds} place={6}>
+      <Group title={w.screenInteraction} place={4}>
         <Row
           title={w.useScreen}
+          detail={settings.interaction.mode === 'toggle' ? w.keyToggle : w.key}
           accessory={
             <KeyButton
               binding={{ key: screenKey, withInteractionKey: false }}
@@ -130,19 +91,53 @@ function Keybinds({
             />
           }
         />
+        <div className="ob-row cp-presets-row">
+          <span className="ob-row-text">
+            <span>{w.quickPresets}</span>
+          </span>
+          <div className="cp-presets" role="group" aria-label={w.quickPresets}>
+            {PRESETS.map((preset) => {
+              const code = KEY_PRESETS[preset]
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  className="cp-preset-chip"
+                  data-chosen={code === screenKey || undefined}
+                  onClick={() => choose('screen')({ key: code, withInteractionKey: false })}
+                >
+                  {words.controls.keys[preset]}
+                </button>
+              )
+            })}
+          </div>
+        </div>
         <Row
           title={w.toggle}
           detail={w.toggleDetail.replaceAll('{key}', keyName)}
+          wrap
           accessory={
             <Switch
               on={settings.interaction.mode === 'toggle'}
               label={w.toggle}
               change={(on) =>
-                update({ ...settings, interaction: { ...settings.interaction, mode: on ? 'toggle' : 'hold' } })
+                void update({ ...settings, interaction: { ...settings.interaction, mode: on ? 'toggle' : 'hold' } })
               }
             />
           }
         />
+      </Group>
+
+      <Group title={w.pointer} place={5}>
+        <SpeedRow
+          saved={settings.interaction.sensitivity}
+          label={w.speed}
+          detail={w.speedDetail}
+          save={(sensitivity) => void update({ ...settings, interaction: { ...settings.interaction, sensitivity } })}
+        />
+      </Group>
+
+      <Group title={w.keybinds} place={6}>
         {KEYBIND_IDS.map((id) => (
           <Row
             key={id}
@@ -163,6 +158,7 @@ function Keybinds({
         ))}
       </Group>
       <Note tone={refused ? 'bad' : 'calm'}>{refused ?? w.keybindsNote.replaceAll('{key}', keyName)}</Note>
+      {error && <Note tone="bad">{error}</Note>}
     </>
   )
 }

@@ -1,29 +1,32 @@
-import { useCallback, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import { appVersion } from '../bridge'
 import { Button, Group, Panel, Row } from '../room/parts'
-import { banner } from '../room/room'
-import { GLOW, useScreenAt } from '../room/screen'
 import { lookForUpdate, useOnlineUpdatesEnabled } from '../update'
 import { GAME_NAMES, type GameInfo } from '../setup'
 import { appLogPlace, type HostStatus } from '../useHostStatus'
 import { type PageProps, screenState } from './page'
 
-/** How long the screen says the report was copied. */
+/** How long the Copy Report button shows confirmation. */
 const COPIED_MS = 3200
 
 /**
- * WestPlay itself: its domestic edition version, automatic update status, and live details for when
- * something isn't right, with a report of them to copy for whoever helps, and where the logs are (app.log
- * in WestPlay's own folder where Documents refused it). On the room's screen, the Dashboard; a banner says
- * when the report's copied.
+ * Diagnostics & About tab inside Games & Support: version, update status, live diagnostics,
+ * log file paths, replay tutorial entry, and Copy Report button.
  */
-export function About({ status, setup, cw, update, showUpdate }: PageProps) {
+export function AboutPanel({
+  status,
+  setup,
+  cw,
+  update,
+  showUpdate,
+  tutorial,
+  tabs,
+}: PageProps & { tabs?: ReactNode }) {
   const w = cw.about
   const updatesEnabled = useOnlineUpdatesEnabled()
   const [version, setVersion] = useState('')
   const [copied, setCopied] = useState(false)
   const [checkState, setCheckState] = useState<'idle' | 'checking' | 'done' | 'error'>('idle')
-  // Where this run's app.log is; null if it couldn't be made anywhere.
   const [appLog, setAppLog] = useState<string | null>(null)
   const checkNow = useCallback(() => {
     setCheckState('checking')
@@ -38,14 +41,20 @@ export function About({ status, setup, cw, update, showUpdate }: PageProps) {
   }, [])
   useEffect(() => {
     if (!updatesEnabled) return
-    checkNow()
-  }, [updatesEnabled, checkNow])
+    let active = true
+    lookForUpdate().then(
+      () => active && setCheckState('done'),
+      () => active && setCheckState('error'),
+    )
+    return () => {
+      active = false
+    }
+  }, [updatesEnabled])
   useEffect(() => {
     if (!copied) return
     const timer = window.setTimeout(() => setCopied(false), COPIED_MS)
     return () => window.clearTimeout(timer)
   }, [copied])
-  useScreenAt('dashboard', GLOW.dashboard, copied ? banner(w.copied) : null)
 
   const copy = () => {
     const text = report(version, status, setup.games, appLog)
@@ -58,11 +67,13 @@ export function About({ status, setup, cw, update, showUpdate }: PageProps) {
   return (
     <Panel
       place="page"
-      title={`${w.title}${version ? ` ${version}` : ''}`}
-      sub={w.sub}
+      title={cw.support.title}
+      sub={cw.support.sub}
+      tabs={tabs}
+      contentKey="about"
       action={
         <Button glass onClick={copy}>
-          {w.copy}
+          {copied ? w.copied.title : w.copy}
         </Button>
       }
     >
@@ -104,6 +115,9 @@ export function About({ status, setup, cw, update, showUpdate }: PageProps) {
         <Row title={w.webview} value={status?.webviewVersion || '—'} />
         <Row title={w.log} detail="Documents\WestPlay\logs\plugin.log" />
         <Row title={w.appLog} detail={appLog ?? '—'} />
+      </Group>
+      <Group title={cw.support.helpGroup} place={6}>
+        <Row title={cw.setup.tutorial} link onClick={tutorial} />
       </Group>
     </Panel>
   )

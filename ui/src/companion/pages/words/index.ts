@@ -29,6 +29,8 @@ export interface CompanionWords {
     /** `{n}`: a percentage. */
     building: string
     signedIn: string
+    /** `{n}`: number of signed-in services. */
+    signedInCount: string
     none: string
     noGame: string
   }
@@ -111,9 +113,17 @@ export interface CompanionWords {
       notInCab: { title: string; text: string }
     }
   }
+  cabin: {
+    title: string
+    sub: string
+    tabs: { appearance: string; controls: string }
+    screenLayout: string
+  }
   controls: {
     title: string
     sub: string
+    screenInteraction: string
+    quickPresets: string
     key: string
     pointer: string
     speed: string
@@ -147,9 +157,15 @@ export interface CompanionWords {
     sub: string
   }
   map: {
+    tabs: { maintenance: string; options: string }
+    displayTitle: string
+    performanceTitle: string
+    batchPrepare: string
     maintenance: {
       automaticGame: string
       automaticProfile: string
+      automaticLabel: string
+      columns: { profile: string; action: string; auto: string }
       note: string
       shared: string
       prepareOnce: string
@@ -203,6 +219,10 @@ export interface CompanionWords {
     mobileWebUi: {
       title: string
       detail: string
+      offDetail: string
+      runningDetail: string
+      openQr: string
+      close: string
       starting: string
       unavailable: string
       noAddress: string
@@ -259,7 +279,7 @@ export interface CompanionWords {
     copy: string
     copied: { title: string; text: string }
   }
-  /** Customize: the player's own wallpapers and app icons. `{n}`: a count; `{names}`: names, listed. */
+  /** Customize: the player's own wallpapers and app icons. `{n}`: a count; `{total}`: total slots; `{names}`: names, listed. */
   customize: {
     title: string
     sub: string
@@ -307,6 +327,23 @@ export interface CompanionWords {
     failed: string
     banners: { updating: { title: string; text: string }; updated: { title: string; text: string } }
     finish: { title: string; text: string; button: string }
+  }
+  /** Preferences: language, window/tray options, performance, GPU, and coach speakers. */
+  preferences: {
+    title: string
+    sub: string
+    appGroup: string
+    perfGroup: string
+    coachOffValue: string
+    coachOffDetail: string
+  }
+  /** Games & Support: game installation/uninstallation and diagnostics/about tabs. */
+  support: {
+    title: string
+    sub: string
+    tabs: { install: string; about: string }
+    helpGroup: string
+    openDiagnostics: string
   }
   /** Options: companion window startup and system tray behavior. */
   options: {
@@ -366,7 +403,7 @@ export interface TutorialWords {
   finish: string
 }
 
-export type SectionId = 'screen' | 'controls' | 'customize' | 'accounts' | 'map' | 'options' | 'setup' | 'about'
+export type SectionId = 'overview' | 'cabin' | 'map' | 'accounts' | 'preferences' | 'support'
 
 const WORDS: Record<string, CompanionWords> = Object.fromEntries(
   Object.entries(import.meta.glob<CompanionWords>('./[a-z][a-z]_[a-z][a-z].ts', { eager: true, import: 'words' })).map(

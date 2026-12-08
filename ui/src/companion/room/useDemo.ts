@@ -26,6 +26,8 @@ export interface DemoOptions {
   gameRunning?: boolean
   /** Whether the caller unmounts the preview iframe while hibernating (default: true). */
   canHibernate?: boolean
+  /** Whether the preview screen is currently shown in the layout (default: true). */
+  active?: boolean
 }
 
 /**
@@ -66,7 +68,7 @@ export function useDemo(options: DemoOptions = {}): {
   send(command: DemoCommand): void
   locate(target: string): Promise<Rect | null>
 } {
-  const { gameRunning = false, canHibernate = true } = options
+  const { gameRunning = false, canHibernate = true, active = true } = options
   const frame = useRef<HTMLIFrameElement>(null)
   const [ready, setReady] = useState(false)
   const [hibernating, setHibernating] = useState(false)
@@ -111,7 +113,7 @@ export function useDemo(options: DemoOptions = {}): {
       const action = nextHibernateAction({
         canHibernate,
         hibernating,
-        hidden: document.visibilityState === 'hidden',
+        hidden: !active || document.visibilityState === 'hidden',
         away,
         gameRunning,
       })
@@ -132,7 +134,7 @@ export function useDemo(options: DemoOptions = {}): {
       document.removeEventListener('visibilitychange', syncHibernation)
       window.removeEventListener('focus', syncHibernation)
     }
-  }, [away, canHibernate, gameRunning, hibernating])
+  }, [active, away, canHibernate, gameRunning, hibernating])
 
   // Re-send `away` whenever a freshly mounted demo iframe finishes loading.
   useEffect(() => {
@@ -142,11 +144,11 @@ export function useDemo(options: DemoOptions = {}): {
   // In front or not: the page marked, and the demo told. Asked each second while visible
   // (no event fires when the window comes up behind another); paused completely while hidden in the tray.
   useEffect(() => {
-    let active = true
+    let mounted = true
     let held: boolean | null = null
     let asking: number | undefined
     const applyAway = (nextAway: boolean) => {
-      if (!active || nextAway === held) return
+      if (!mounted || nextAway === held) return
       held = nextAway
       setAway(nextAway)
       document.documentElement.toggleAttribute('data-away', nextAway)
@@ -154,7 +156,7 @@ export function useDemo(options: DemoOptions = {}): {
       call('room_held', { held: nextAway }).catch((error: unknown) => console.error('Not logged', error))
     }
     const follow = () => {
-      if (document.visibilityState !== 'visible') {
+      if (!active || document.visibilityState !== 'visible') {
         if (asking !== undefined) {
           window.clearInterval(asking)
           asking = undefined
@@ -172,14 +174,14 @@ export function useDemo(options: DemoOptions = {}): {
     window.addEventListener('blur', follow)
     document.addEventListener('visibilitychange', follow)
     return () => {
-      active = false
+      mounted = false
       if (asking !== undefined) window.clearInterval(asking)
       window.removeEventListener('focus', follow)
       window.removeEventListener('blur', follow)
       document.removeEventListener('visibilitychange', follow)
       document.documentElement.removeAttribute('data-away')
     }
-  }, [send])
+  }, [active, send])
   const locate = useCallback(
     (target: string) =>
       new Promise<Rect | null>((resolve) => {
