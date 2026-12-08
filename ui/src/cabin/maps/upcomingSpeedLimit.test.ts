@@ -1,7 +1,27 @@
-import { createElement } from 'react'
+import { createElement, useSyncExternalStore } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import type { StateCreator, StoreApi } from 'zustand/vanilla'
+import { createStore } from 'zustand/vanilla'
 import { shallow } from 'zustand/vanilla/shallow'
+
+vi.mock('zustand', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('zustand')>()
+  const useStore = <T, U = T>(api: StoreApi<T>, selector: (state: T) => U = (s) => s as unknown as U): U =>
+    useSyncExternalStore(
+      api.subscribe,
+      () => selector(api.getState()),
+      () => selector(api.getState()),
+    )
+  const createImpl = <T>(createState: StateCreator<T, [], []>) => {
+    const api = createStore(createState)
+    const useBoundStore = <U = T>(selector?: (state: T) => U) => useStore(api, selector)
+    return Object.assign(useBoundStore, api)
+  }
+  const create = (<T>(createState?: StateCreator<T, [], []>) =>
+    createState ? createImpl(createState) : createImpl) as typeof actual.create
+  return { ...actual, create, useStore }
+})
 import type { SpeedLimitChange, Telemetry } from '../../shared/host'
 import { useLive } from '../state/store'
 import { strings as zhStrings } from '../state/strings/zh_cn'
