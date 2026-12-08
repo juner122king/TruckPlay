@@ -450,7 +450,8 @@ export function startClusterBridgeSync(options?: {
     }
   }
 
-  const syncEnabled = (enabled: boolean) => {
+  const syncEnabled = () => {
+    const enabled = useCabin.getState().clusterSettings.enabled || Boolean(useLive.getState().clusterStatus?.active)
     if (enabled && !stopListeners) {
       stopListeners = attachBridgeSubscriptions()
     } else if (!enabled && stopListeners) {
@@ -459,15 +460,21 @@ export function startClusterBridgeSync(options?: {
     }
   }
 
-  syncEnabled(useCabin.getState().clusterSettings.enabled)
+  syncEnabled()
   const unsubSettings = useCabin.subscribe((s, prev) => {
     if (s.clusterSettings.enabled !== prev.clusterSettings.enabled) {
-      syncEnabled(s.clusterSettings.enabled)
+      syncEnabled()
+    }
+  })
+  const unsubLive = useLive.subscribe((s, prev) => {
+    if (Boolean(s.clusterStatus?.active) !== Boolean(prev.clusterStatus?.active)) {
+      syncEnabled()
     }
   })
 
   return () => {
     unsubSettings()
+    unsubLive()
     stopListeners?.()
     stopListeners = null
   }

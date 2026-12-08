@@ -208,6 +208,7 @@ export interface ClusterProfile {
 
 export interface ClusterStatus {
   drawing: boolean
+  active?: boolean
   fps: number
   supported: boolean | null
   activeDesign: ClusterDesign

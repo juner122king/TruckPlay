@@ -102,6 +102,7 @@ pub enum MobileWebUiStatus {
     Off,
     Running {
         pairing_url: Option<String>,
+        cluster_pairing_url: Option<String>,
     },
     Error {
         message: String,
@@ -427,6 +428,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut mobile_enabled = false;
     let mut lan: Option<lan::Lan> = None;
     let mut tap = None;
+    let mut cluster_tap = None;
+    let mut last_cluster_mobile_at: Option<Instant> = None;
     let mut remote_pointer: Option<Pointer> = None;
     let mut remote_session = 0;
     let mut remote_place = page_place;
@@ -647,6 +650,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
         cluster_host.flush(&bridge, now);
+        if let Some(tap) = &cluster_tap {
+            cluster_host.mirror(tap, now);
+        }
         let cluster_events = cluster_host.take_events();
         if cluster_events.ready {
             let cur_settings = config.settings.get_arc();
@@ -701,10 +707,28 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
             last_cluster_feed_mode = Some((cur_settings.cluster.active_design, cur_settings.cluster.center_content));
         }
-        if cluster_events.cycle || cluster_events.cycle_prev {
+        let mut cycle_steps: i32 = 0;
+        if cluster_events.cycle {
+            cycle_steps += 1;
+        }
+        if cluster_events.cycle_prev {
+            cycle_steps -= 1;
+        }
+        if let Some(server) = &lan {
+            for _ in 0..lan::Lan::max_cluster_command_batch() {
+                match server.next_cluster_command() {
+                    Some(lan::ClusterCommand::Next) => cycle_steps += 1,
+                    Some(lan::ClusterCommand::Prev) => cycle_steps -= 1,
+                    None => break,
+                }
+            }
+        }
+        if cycle_steps != 0 {
             let mut settings = config.settings.get();
-            settings.cluster.active_design =
-                if cluster_events.cycle_prev { settings.cluster.prev_design() } else { settings.cluster.next_design() };
+            for _ in 0..cycle_steps.unsigned_abs() {
+                settings.cluster.active_design =
+                    if cycle_steps > 0 { settings.cluster.next_design() } else { settings.cluster.prev_design() };
+            }
             status.cluster_active_design = settings.cluster.active_design;
             config.settings.set(settings.clone());
             (config.on_settings)(&settings);
@@ -926,6 +950,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 if pipeline.is_some() {
                     host.frame_generation.store(0, Ordering::Release);
                     tap = None;
+                    cluster_tap = None;
                     pipeline = None;
                     log!("capture pipeline paused (idle: no game, dev window, or LAN)");
                 }
@@ -937,6 +962,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 if needs_rebuild {
                     host.frame_generation.store(0, Ordering::Release);
                     tap = None;
+                    cluster_tap = None;
                     pipeline = None;
                     generation_counter = generation_counter.wrapping_add(1);
                     let generation = ((std::process::id() & 0x00ff_ffff) << 8) | (generation_counter & 0xff);
@@ -1010,7 +1036,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     let label = format!("{} {}", t.brand.as_str(), t.name.as_str()).trim().to_owned();
                     (!label.is_empty()).then_some(label)
                 });
-                let cstatus = cluster_status_message(&status);
+                let cstatus = cluster_status_message(&status, cluster_host.is_running());
                 if last_cluster_status_msg.as_deref() != Some(cstatus.as_str()) {
                     let _ = webview.post_raw(&cstatus);
                     last_cluster_status_msg = Some(cstatus);
@@ -1098,18 +1124,27 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 }
                 last_frames = frames;
             }
-            // Manage the Digital Instrument Cluster lazy lifecycle (spawns only when enabled and on a full-LCD vehicle
-            // or in dev cluster preview mode; hibernates cleanly otherwise).
+            // Manage the Digital Instrument Cluster lazy lifecycle (spawns when enabled for a full-LCD vehicle,
+            // in dev cluster preview mode, or while a LAN mobile viewer is watching; hibernates cleanly otherwise).
             let cluster_enabled = cur_settings.cluster.enabled;
             host.cluster_enabled.store(u32::from(cluster_enabled), Ordering::Release);
             cluster_host.ensure_layouts(status.game, now);
             let cluster_supported_now = bridge.bridge().plugin.cluster_supported.load(Ordering::Acquire)
                 == westplay_shared::cluster::CLUSTER_SUPPORTED;
-            let want_cluster =
+            let cluster_in_game =
                 cluster_enabled && ((game_running && cluster_supported_now) || cluster_host.dev_window_wanted());
-            cluster_host.sync_lifecycle(
+            let cluster_mobile = lan.as_ref().is_some_and(lan::Lan::has_cluster_viewers);
+            if cluster_mobile {
+                last_cluster_mobile_at = Some(now);
+            }
+            let cluster_mobile_grace =
+                last_cluster_mobile_at.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(5));
+            let want_cluster = cluster_in_game || cluster_mobile;
+            let hibernate_immediately = !cluster_enabled && !cluster_mobile_grace;
+            let was_cluster_running = cluster_host.is_running();
+            let started_cluster = cluster_host.sync_lifecycle(
                 want_cluster,
-                !cluster_enabled,
+                hibernate_immediately,
                 &stage,
                 &webview,
                 &config.content,
@@ -1119,6 +1154,27 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 &bridge,
                 effective_lite,
             );
+            if started_cluster {
+                let cluster_slot = bridge.bridge().plugin.cluster_layout.load(Ordering::Acquire);
+                let aspect = cluster_host.apply_layout(
+                    cluster_slot,
+                    last_truck.as_ref().map_or("", |t| t.id.as_str()),
+                    cluster_in_game,
+                );
+                if let Some(server) = &lan {
+                    server.set_cluster_aspect(aspect);
+                }
+            }
+            if !cluster_host.is_running() {
+                cluster_tap = None;
+            }
+            if cluster_host.is_running() != was_cluster_running {
+                let cstatus = cluster_status_message(&status, cluster_host.is_running());
+                if last_cluster_status_msg.as_deref() != Some(cstatus.as_str()) {
+                    let _ = webview.post_raw(&cstatus);
+                    last_cluster_status_msg = Some(cstatus);
+                }
+            }
         }
 
         let customize_version = config.customize_changed.load(Ordering::Acquire);
@@ -1145,14 +1201,19 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     match lan::Lan::start(config.width, config.height) {
                         Ok(server) => {
                             let pairing_url = server.pairing_url();
+                            let cluster_pairing_url = server.cluster_pairing_url();
+                            if cluster_host.is_running() {
+                                server.set_cluster_aspect(cluster_host.current_aspect());
+                            }
                             lan = Some(server);
-                            MobileWebUiStatus::Running { pairing_url }
+                            MobileWebUiStatus::Running { pairing_url, cluster_pairing_url }
                         }
                         Err(error) => MobileWebUiStatus::Error { message: error.to_string() },
                     }
                 } else {
                     lan = None;
                     tap = None;
+                    cluster_tap = None;
                     MobileWebUiStatus::Off
                 };
                 (config.on_status)(&status);
@@ -1205,26 +1266,45 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
         if let Some(server) = &lan {
-            let error = if !server.running() {
+            let mut error = if !server.running() {
                 Some("The LAN listener stopped.".into())
-            } else if tap.as_ref().is_some_and(lan::Tap::failed) {
+            } else if tap.as_ref().is_some_and(lan::Tap::failed) || cluster_tap.as_ref().is_some_and(lan::Tap::failed) {
                 Some("The LAN capture worker stopped.".into())
-            } else if let Some(pipeline) = &pipeline
-                && tap.is_none()
-            {
-                match lan::Tap::new(&pipeline.gpu, config.width, config.height, server.shared()) {
-                    Ok(created) => {
-                        tap = Some(created);
-                        None
-                    }
-                    Err(error) => Some(format!("LAN capture: {error}")),
-                }
             } else {
                 None
             };
+            if error.is_none()
+                && let Some(pipeline) = &pipeline
+            {
+                if tap.is_none() && server.has_cabin_viewers() {
+                    match lan::Tap::new(
+                        &pipeline.gpu,
+                        config.width,
+                        config.height,
+                        lan::TapConfig::CABIN,
+                        server.cabin_shared(),
+                    ) {
+                        Ok(created) => tap = Some(created),
+                        Err(e) => error = Some(format!("LAN capture: {e}")),
+                    }
+                }
+                if error.is_none() && cluster_host.is_running() && cluster_tap.is_none() {
+                    match lan::Tap::new(
+                        &pipeline.gpu,
+                        westplay_shared::cluster::CLUSTER_WIDTH,
+                        westplay_shared::cluster::CLUSTER_HEIGHT,
+                        lan::TapConfig::CLUSTER,
+                        server.cluster_shared(),
+                    ) {
+                        Ok(created) => cluster_tap = Some(created),
+                        Err(e) => error = Some(format!("LAN cluster capture: {e}")),
+                    }
+                }
+            }
             if let Some(message) = error {
                 lan = None;
                 tap = None;
+                cluster_tap = None;
                 status.mobile_web_ui = MobileWebUiStatus::Error { message };
                 (config.on_status)(&status);
             }
@@ -1505,7 +1585,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         let _ = webview.post_raw(&message);
                     }
                     let _ = webview.post_raw(&settings_message(&config.settings.get_arc(), effective_lite));
-                    let _ = webview.post_raw(&cluster_status_message(&status));
+                    let _ = webview.post_raw(&cluster_status_message(&status, cluster_host.is_running()));
                     if let Some(message) = &customize_message {
                         let _ = webview.post_raw(message);
                     }
@@ -2936,7 +3016,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
 
-        if now.saturating_duration_since(last_telemetry_post) >= Duration::from_millis(50) {
+        if now.saturating_duration_since(last_telemetry_post) >= TELEMETRY_POST_EVERY {
             last_telemetry_post = now;
             let plugin = &bridge.bridge().plugin;
             // A write the game never finished (it crashed in the middle) reads as nothing: nothing to send. A
@@ -3019,7 +3099,19 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
             let cluster_slot = plugin.cluster_layout.load(Ordering::Acquire);
             if cluster_host.is_running() {
-                cluster_host.apply_layout(cluster_slot, last_truck.as_ref().map_or("", |t| t.id.as_str()));
+                let cluster_in_game_now = cur_settings.cluster.enabled
+                    && ((game_running
+                        && plugin.cluster_supported.load(Ordering::Acquire)
+                            == westplay_shared::cluster::CLUSTER_SUPPORTED)
+                        || cluster_host.dev_window_wanted());
+                let aspect = cluster_host.apply_layout(
+                    cluster_slot,
+                    last_truck.as_ref().map_or("", |t| t.id.as_str()),
+                    cluster_in_game_now,
+                );
+                if let Some(server) = &lan {
+                    server.set_cluster_aspect(aspect);
+                }
             }
             let layout = plugin.screen_layout.load(Ordering::Acquire);
             if last_layout != Some(layout) {
@@ -3056,7 +3148,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             if let Some(due) = cluster_host.next_deadline() {
                 deadline = deadline.min(due);
             }
-            deadline = deadline.min(last_telemetry_post + Duration::from_millis(50));
+            deadline = deadline.min(last_telemetry_post + TELEMETRY_POST_EVERY);
             deadline = deadline.min(last_check + Duration::from_millis(200));
             let remaining = deadline.saturating_duration_since(Instant::now());
             (remaining.as_millis() as u32).clamp(1, 16)
@@ -3494,6 +3586,9 @@ fn has_module(pid: u32, names: &[&str]) -> bool {
     }
 }
 
+/// How often telemetry, truck, and cluster layout changes may go to the cabin and cluster pages (~60 Hz).
+const TELEMETRY_POST_EVERY: Duration = Duration::from_millis(16);
+
 /// How often the players around the player under TruckersMP may go to the page.
 const NEARBY_POST_EVERY: Duration = Duration::from_millis(33);
 
@@ -3589,6 +3684,7 @@ struct ClusterStatusPayload<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     drawing: bool,
+    active: bool,
     fps: u64,
     supported: Option<bool>,
     active_design: settings::ClusterDesign,
@@ -3596,10 +3692,11 @@ struct ClusterStatusPayload<'a> {
 }
 
 /// `{"type":"clusterStatus", ...}`: live cluster diagnostics sent to the in-cabin Cluster app.
-fn cluster_status_message(status: &Status) -> String {
+fn cluster_status_message(status: &Status, active: bool) -> String {
     serde_json::to_string(&ClusterStatusPayload {
         kind: "clusterStatus",
         drawing: status.cluster_drawing,
+        active,
         fps: status.cluster_fps,
         supported: status.cluster_supported,
         active_design: status.cluster_active_design,

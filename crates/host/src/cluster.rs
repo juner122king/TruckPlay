@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use westplay_setup::game::Kind;
 use westplay_shared::BridgeMapping;
 use westplay_shared::cluster::{
-    CLUSTER_HEIGHT, CLUSTER_WIDTH, ClusterLayoutMeta, cluster_layouts_file, cluster_page_place, cluster_texture_name,
-    quirks_for_vehicle,
+    CLUSTER_HEIGHT, CLUSTER_WIDTH, ClusterLayoutMeta, SafeInsets, cluster_layouts_file, cluster_page_place,
+    cluster_texture_name, quirks_for_vehicle,
 };
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
@@ -129,6 +129,7 @@ struct ClusterCapture {
     bridge: Arc<BridgeMapping>,
     clean: ID3D11Texture2D,
     has_clean: Cell<bool>,
+    clean_seq: Cell<u64>,
     dimmer: Option<Dimmer>,
     light: Cell<f32>,
     drawn_light: Cell<f32>,
@@ -178,6 +179,7 @@ impl ClusterCapture {
             bridge,
             clean,
             has_clean: Cell::new(false),
+            clean_seq: Cell::new(0),
             dimmer,
             light: Cell::new(1.0),
             drawn_light: Cell::new(1.0),
@@ -252,6 +254,14 @@ impl ClusterCapture {
         self.drawn_light.set(self.light.get());
     }
 
+    /// Samples the latest clean cluster frame directly when LAN viewers are attached (no DXGI KeyedMutex contention).
+    fn mirror(&self, tap: &crate::lan::Tap, now: Instant) {
+        let seq = self.clean_seq.get();
+        if !self.broken() && self.has_clean.get() && seq != 0 {
+            tap.try_capture(&self.context, &self.clean, seq, now);
+        }
+    }
+
     fn publish(&self, frame: &ID3D11Texture2D) -> Lock {
         // SAFETY: `frame` and `self.clean` are live textures on the same device; `region` is clamped to both.
         unsafe {
@@ -268,6 +278,7 @@ impl ClusterCapture {
             self.context.CopySubresourceRegion(&self.clean, 0, 0, 0, 0, frame, 0, Some(&region));
         }
         self.has_clean.set(true);
+        self.clean_seq.set(self.clean_seq.get().wrapping_add(1));
         self.compose()
     }
 
@@ -350,6 +361,8 @@ pub struct ClusterHost {
     last_frames: u64,
     last_slot: u32,
     last_truck_id: String,
+    last_in_game_active: bool,
+    current_aspect: f64,
     profile_message: Option<String>,
     dev_window_wanted: bool,
 }
@@ -366,6 +379,8 @@ impl Default for ClusterHost {
             last_frames: 0,
             last_slot: 0,
             last_truck_id: String::new(),
+            last_in_game_active: false,
+            current_aspect: f64::from(CLUSTER_WIDTH) / f64::from(CLUSTER_HEIGHT),
             profile_message: None,
             dev_window_wanted: dev_window_enabled(),
         }
@@ -573,7 +588,18 @@ impl ClusterHost {
         if self.running.take().is_some() {
             log!("cluster: pipeline hibernated");
         }
+        self.profile_message = None;
         self.last_frames = 0;
+    }
+
+    pub fn mirror(&self, tap: &crate::lan::Tap, now: Instant) {
+        if let Some(running) = &self.running {
+            running.capture.mirror(tap, now);
+        }
+    }
+
+    pub fn current_aspect(&self) -> f64 {
+        self.current_aspect
     }
 
     /// Returns when the next queued cluster frame becomes due, if any.
@@ -619,24 +645,45 @@ impl ClusterHost {
         running.capture.set_light(light);
     }
 
-    /// Updates stage aspect ratio & sends `clusterProfile` to `cluster.html` whenever slot or vehicle changes.
-    pub fn apply_layout(&mut self, slot: u32, truck_id: &str) {
-        if slot == self.last_slot && truck_id == self.last_truck_id && self.profile_message.is_some() {
-            return;
+    /// Updates stage aspect ratio & sends `clusterProfile` to `cluster.html` whenever slot, vehicle, or display mode changes.
+    /// Returns the active display aspect ratio (`width / height`).
+    pub fn apply_layout(&mut self, slot: u32, truck_id: &str, in_game_active: bool) -> f64 {
+        if slot == self.last_slot
+            && truck_id == self.last_truck_id
+            && in_game_active == self.last_in_game_active
+            && self.profile_message.is_some()
+        {
+            return self.current_aspect;
         }
         self.last_slot = slot;
         self.last_truck_id = truck_id.to_owned();
+        self.last_in_game_active = in_game_active;
 
-        let meta = slot.checked_sub(1).and_then(|idx| self.layouts.iter().find(|m| m.slot == idx));
         let quirks = quirks_for_vehicle(truck_id);
-        let aspect = meta
-            .map(|m| m.aspect_ratio)
-            .or(quirks.aspect_override)
-            .unwrap_or(CLUSTER_WIDTH as f64 / CLUSTER_HEIGHT as f64);
-        let insets = meta.map_or(quirks.safe_insets, |m| m.safe_insets);
-        let physical_blinkers = meta.map_or(quirks.has_physical_blinkers, |m| m.has_physical_blinkers);
-        let electric = meta.map_or(quirks.is_electric, |m| m.is_electric || quirks.is_electric);
+        let (slot_out, aspect, insets, physical_blinkers, electric, page_count) = if in_game_active {
+            let meta = slot.checked_sub(1).and_then(|idx| self.layouts.iter().find(|m| m.slot == idx));
+            let aspect = meta
+                .map(|m| m.aspect_ratio)
+                .or(quirks.aspect_override)
+                .unwrap_or(f64::from(CLUSTER_WIDTH) / f64::from(CLUSTER_HEIGHT));
+            let insets = meta.map_or(quirks.safe_insets, |m| m.safe_insets);
+            let physical_blinkers = meta.map_or(quirks.has_physical_blinkers, |m| m.has_physical_blinkers);
+            let electric = meta.map_or(quirks.is_electric, |m| m.is_electric || quirks.is_electric);
+            (slot.checked_sub(1), aspect, insets, physical_blinkers, electric, meta.map_or(1, |m| m.page_count))
+        } else {
+            // Mobile-only mode (analog truck, in-game cluster disabled, or game closed): render a clean
+            // unclipped 1600x600 canvas with on-screen turn signals while preserving EV drivetrain detection.
+            (
+                None,
+                f64::from(CLUSTER_WIDTH) / f64::from(CLUSTER_HEIGHT),
+                SafeInsets::default(),
+                false,
+                quirks.is_electric,
+                1,
+            )
+        };
         let place = cluster_page_place(aspect);
+        self.current_aspect = aspect;
 
         if let Some(running) = &mut self.running
             && running.page_place != place
@@ -645,22 +692,23 @@ impl ClusterHost {
             let _ = running.stage.set_page_place(place);
             let _ = running.webview.place(0.0, 0.0, place.width, place.height);
             log!(
-                "cluster: laid out {}x{} (aspect {:.2}) for {}",
+                "cluster: laid out {}x{} (aspect {:.2}, {}) for {}",
                 place.width,
                 place.height,
                 aspect,
+                if in_game_active { "in-game" } else { "mobile-only" },
                 if truck_id.is_empty() { "default" } else { truck_id }
             );
         }
 
         let msg = serde_json::json!({
             "type": "clusterProfile",
-            "slot": slot.checked_sub(1),
+            "slot": slot_out,
             "vehicleId": truck_id,
             "aspect": aspect,
             "width": place.width,
             "height": place.height,
-            "pageCount": meta.map_or(1, |m| m.page_count),
+            "pageCount": page_count,
             "insets": insets,
             "physicalBlinkers": physical_blinkers,
             "electric": electric,
@@ -668,6 +716,7 @@ impl ClusterHost {
         .to_string();
         self.post_json(&msg);
         self.profile_message = Some(msg);
+        aspect
     }
 
     pub fn post_json(&self, json: &str) {

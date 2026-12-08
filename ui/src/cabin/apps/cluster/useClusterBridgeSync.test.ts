@@ -106,7 +106,7 @@ describe('startClusterBridgeSync', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     useCabin.setState({ clusterSettings: { ...DEFAULT_CLUSTER_SETTINGS, enabled: false } })
-    useLive.setState({ telemetry: null, route: null, routeNext: 0 })
+    useLive.setState({ telemetry: null, route: null, routeNext: 0, clusterStatus: null })
   })
 
   afterEach(() => {
@@ -178,12 +178,51 @@ describe('startClusterBridgeSync', () => {
 
     stop()
   })
+
+  it('syncs clusterMedia and clusterNav when host clusterStatus.active is true even with in-game cluster disabled', () => {
+    const posted: Array<{ type: string; data?: unknown }> = []
+    const stop = startClusterBridgeSync({
+      inHost: () => true,
+      post: (msg) => posted.push(msg as { type: string; data?: unknown }),
+    })
+    expect(posted).toHaveLength(0)
+
+    useLive.setState({
+      clusterStatus: {
+        drawing: false,
+        active: true,
+        fps: 30,
+        supported: false,
+        activeDesign: 'dials',
+        vehicle: null,
+      },
+    })
+    expect(posted.some((m) => m.type === 'clusterMedia')).toBe(true)
+    expect(posted.some((m) => m.type === 'clusterNav')).toBe(true)
+
+    const countBeforeDeactivate = posted.length
+    useLive.setState({
+      clusterStatus: {
+        drawing: false,
+        active: false,
+        fps: 0,
+        supported: false,
+        activeDesign: 'dials',
+        vehicle: null,
+      },
+    })
+    useLive.setState({ telemetry: makeTelemetry({ navigationDistance: 5000 }) })
+    vi.advanceTimersByTime(500)
+    expect(posted).toHaveLength(countBeforeDeactivate)
+
+    stop()
+  })
 })
 
 describe('cluster audio-only media sync and timeline anchoring', () => {
   beforeEach(() => {
     useCabin.setState({ clusterSettings: { ...DEFAULT_CLUSTER_SETTINGS, enabled: false } })
-    useLive.setState({ telemetry: null, route: null, routeNext: 0 })
+    useLive.setState({ telemetry: null, route: null, routeNext: 0, clusterStatus: null })
     useAppleMusic.setState({ playback: null })
     useNetease.setState({ playback: null })
     useQqmusic.setState({ playback: null })

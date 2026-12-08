@@ -166,7 +166,11 @@ function status(): HostStatus {
   const live = gameState === 'live'
   return {
     mobileWebUi: settings.mobileWebUi
-      ? { state: 'running', pairingUrl: 'http://192.168.1.50:8765/?token=preview' }
+      ? {
+          state: 'running',
+          pairingUrl: 'http://192.168.1.50:8765/?token=preview',
+          clusterPairingUrl: 'http://192.168.1.50:8765/cluster?token=preview',
+        }
       : { state: 'off' },
     webviewVersion: '141.0.3537.71',
     adapter: gameState === 'off' ? null : ADAPTERS[0].name,

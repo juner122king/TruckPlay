@@ -206,12 +206,16 @@ export interface CompanionWords {
       starting: string
       unavailable: string
       noAddress: string
+      targets: { cabin: string; cluster: string }
       qrHint: string
+      qrHintCluster: string
       qrLabel: string
+      qrLabelCluster: string
       copied: string
       copy: string
       link: string
       keepPrivate: string
+      dualDeviceHint: string
     }
     title: string
     sub: string

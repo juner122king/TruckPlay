@@ -942,6 +942,7 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
         useLive.setState({
           clusterStatus: {
             drawing: message.drawing,
+            active: message.active,
             fps: message.fps,
             supported: message.supported,
             activeDesign: message.activeDesign,

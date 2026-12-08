@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::io::{self, Read, Write};
+use std::mem::ManuallyDrop;
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -15,21 +16,95 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_USAGE_STAGING, ID3D11DeviceContext, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
-use windows::core::Result as WinResult;
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGR,
+    IWICBitmapSource, IWICImagingFactory, WICBitmapEncoderNoCache, WICBitmapInterpolationModeLinear,
+};
+use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, GetHGlobalFromStream, PROPBAG2};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IStream,
+    STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
+};
+use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_R4};
+use windows::core::{Interface as _, PWSTR, Result as WinResult, w};
+
+use westplay_shared::cluster::{CLUSTER_HEIGHT, CLUSTER_WIDTH};
 
 use crate::gpu::Gpu;
 
 const PORT: u16 = 8765;
-const FPS_INTERVAL: Duration = Duration::from_micros(33_333);
-const FPS_JITTER: Duration = Duration::from_micros(6_000);
-const JPEG_QUALITY: u8 = 75;
+const FPS_INTERVAL: Duration = Duration::from_micros(16_667);
+const FPS_JITTER: Duration = Duration::from_micros(3_000);
+const CABIN_JPEG_QUALITY: u8 = 75;
+const CLUSTER_JPEG_QUALITY: u8 = 80;
 const READBACK_TIMEOUT: Duration = Duration::from_millis(100);
 const READBACK_RETRY: Duration = Duration::from_millis(2);
 const FRAME_WIDTH: u32 = 1280;
 const FRAME_HEIGHT: u32 = 720;
 const MAX_VIEWERS: usize = 3;
-const MAX_CLIENTS: usize = 12;
+const MAX_CLIENTS: usize = 20;
 const MAX_TOUCH_BATCH: usize = 64;
+const MAX_CLUSTER_COMMAND_BATCH: usize = 16;
+
+#[derive(Clone, Copy, Debug)]
+pub struct TapConfig {
+    pub target_width: u32,
+    pub target_height: u32,
+    pub jpeg_quality: u8,
+    pub label: &'static str,
+}
+
+impl TapConfig {
+    pub const CABIN: Self = Self {
+        target_width: FRAME_WIDTH,
+        target_height: FRAME_HEIGHT,
+        jpeg_quality: CABIN_JPEG_QUALITY,
+        label: "cabin",
+    };
+
+    pub const CLUSTER: Self = Self {
+        target_width: CLUSTER_WIDTH,
+        target_height: CLUSTER_HEIGHT,
+        jpeg_quality: CLUSTER_JPEG_QUALITY,
+        label: "cluster",
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClusterCommand {
+    Next,
+    Prev,
+}
+
+pub struct ClusterMeta {
+    seq: AtomicU64,
+    aspect_bits: AtomicU64,
+}
+
+impl ClusterMeta {
+    fn new(aspect: f64) -> Self {
+        let normalized = normalize_aspect(aspect);
+        Self { seq: AtomicU64::new(1), aspect_bits: AtomicU64::new(normalized.to_bits()) }
+    }
+
+    pub fn set_aspect(&self, aspect: f64) {
+        let next = normalize_aspect(aspect);
+        let current = f64::from_bits(self.aspect_bits.load(Ordering::Acquire));
+        if (current - next).abs() > 0.0005 {
+            self.aspect_bits.store(next.to_bits(), Ordering::Release);
+            self.seq.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    pub fn snapshot(&self) -> (u64, f64) {
+        (self.seq.load(Ordering::Acquire), f64::from_bits(self.aspect_bits.load(Ordering::Acquire)))
+    }
+}
+
+fn normalize_aspect(aspect: f64) -> f64 {
+    if aspect.is_finite() { aspect.clamp(1.25, 3.6) } else { f64::from(CLUSTER_WIDTH) / f64::from(CLUSTER_HEIGHT) }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -82,12 +157,29 @@ impl Shared {
 }
 
 pub struct Lan {
-    shared: Arc<Shared>,
+    cabin: Arc<Shared>,
+    cluster: Arc<Shared>,
+    cluster_meta: Arc<ClusterMeta>,
     touches: Receiver<Touch>,
+    cluster_commands: Receiver<ClusterCommand>,
     session: Arc<AtomicU64>,
     token: String,
     port: u16,
     listener_thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[derive(Clone)]
+struct ServerContext {
+    cabin: Arc<Shared>,
+    cluster: Arc<Shared>,
+    cluster_meta: Arc<ClusterMeta>,
+    touches: SyncSender<Touch>,
+    cluster_commands: SyncSender<ClusterCommand>,
+    token: String,
+    session: Arc<AtomicU64>,
+    controller: Arc<AtomicBool>,
+    width: u32,
+    height: u32,
 }
 
 impl Lan {
@@ -103,24 +195,41 @@ impl Lan {
         getrandom::fill(&mut random)
             .map_err(|e| io::Error::other(format!("LAN pairing token generation failed: {e}")))?;
         let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
-        let shared = Arc::new(Shared {
+        let cabin = Arc::new(Shared {
             viewers: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
             picture: Mutex::new(Picture::default()),
             picture_ready: Condvar::new(),
         });
+        let cluster = Arc::new(Shared {
+            viewers: AtomicUsize::new(0),
+            closed: AtomicBool::new(false),
+            picture: Mutex::new(Picture::default()),
+            picture_ready: Condvar::new(),
+        });
+        let cluster_meta = Arc::new(ClusterMeta::new(f64::from(CLUSTER_WIDTH) / f64::from(CLUSTER_HEIGHT)));
         let (tx, touches) = mpsc::sync_channel(128);
+        let (cluster_tx, cluster_commands) = mpsc::sync_channel(32);
         let session = Arc::new(AtomicU64::new(0));
         let controller = Arc::new(AtomicBool::new(false));
-        let server_shared = shared.clone();
-        let server_session = session.clone();
-        let server_token = token.clone();
+        let ctx = ServerContext {
+            cabin: cabin.clone(),
+            cluster: cluster.clone(),
+            cluster_meta: cluster_meta.clone(),
+            touches: tx,
+            cluster_commands: cluster_tx,
+            token: token.clone(),
+            session: session.clone(),
+            controller,
+            width,
+            height,
+        };
         let listener_thread = std::thread::Builder::new().name("westplay-lan-http".into()).spawn(move || {
             let mut clients = Vec::<(TcpStream, std::thread::JoinHandle<()>)>::new();
-            while !server_shared.closed.load(Ordering::Acquire) {
+            while !ctx.cabin.closed.load(Ordering::Acquire) && !ctx.cluster.closed.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((stream, addr)) => {
-                        if server_shared.closed.load(Ordering::Acquire) {
+                        if ctx.cabin.closed.load(Ordering::Acquire) {
                             break;
                         }
                         clients.retain(|(_, worker)| !worker.is_finished());
@@ -128,14 +237,10 @@ impl Lan {
                             continue;
                         }
                         let Ok(socket) = stream.try_clone() else { continue };
-                        let hub = server_shared.clone();
-                        let tx = tx.clone();
-                        let token = server_token.clone();
-                        let session = server_session.clone();
-                        let controller = controller.clone();
+                        let client_ctx = ctx.clone();
                         if let Ok(worker) =
                             std::thread::Builder::new().name("westplay-lan-client".into()).spawn(move || {
-                                let _ = serve(stream, hub, tx, token, session, controller, width, height);
+                                let _ = serve(stream, client_ctx);
                             })
                         {
                             clients.push((socket, worker));
@@ -143,7 +248,7 @@ impl Lan {
                     }
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) => {
-                        if !server_shared.closed.load(Ordering::Acquire) {
+                        if !ctx.cabin.closed.load(Ordering::Acquire) {
                             crate::log!("Mobile WebUI listener stopped: {e}");
                         }
                         break;
@@ -151,7 +256,8 @@ impl Lan {
                 }
             }
             drop(listener);
-            server_shared.close();
+            ctx.cabin.close();
+            ctx.cluster.close();
             for (socket, _) in &clients {
                 let _ = socket.shutdown(Shutdown::Both);
             }
@@ -159,24 +265,55 @@ impl Lan {
                 let _ = worker.join();
             }
         })?;
-        Ok(Self { shared, touches, session, token, port, listener_thread: Some(listener_thread) })
+        Ok(Self {
+            cabin,
+            cluster,
+            cluster_meta,
+            touches,
+            cluster_commands,
+            session,
+            token,
+            port,
+            listener_thread: Some(listener_thread),
+        })
     }
 
     pub fn running(&self) -> bool {
-        !self.shared.closed.load(Ordering::Acquire)
+        !self.cabin.closed.load(Ordering::Acquire)
+            && !self.cluster.closed.load(Ordering::Acquire)
             && self.listener_thread.as_ref().is_some_and(|worker| !worker.is_finished())
     }
 
     pub fn has_viewers(&self) -> bool {
-        self.shared.has_viewers()
+        self.cabin.has_viewers() || self.cluster.has_viewers()
+    }
+
+    pub fn has_cabin_viewers(&self) -> bool {
+        self.cabin.has_viewers()
+    }
+
+    pub fn has_cluster_viewers(&self) -> bool {
+        self.cluster.has_viewers()
     }
 
     pub fn pairing_url(&self) -> Option<String> {
         lan_address().map(|ip| format!("http://{ip}:{}/?token={}", self.port, self.token))
     }
 
-    pub fn shared(&self) -> Arc<Shared> {
-        self.shared.clone()
+    pub fn cluster_pairing_url(&self) -> Option<String> {
+        lan_address().map(|ip| format!("http://{ip}:{}/cluster?token={}", self.port, self.token))
+    }
+
+    pub fn cabin_shared(&self) -> Arc<Shared> {
+        self.cabin.clone()
+    }
+
+    pub fn cluster_shared(&self) -> Arc<Shared> {
+        self.cluster.clone()
+    }
+
+    pub fn set_cluster_aspect(&self, aspect: f64) {
+        self.cluster_meta.set_aspect(aspect);
     }
 
     pub fn session(&self) -> u64 {
@@ -188,14 +325,23 @@ impl Lan {
         self.touches.try_recv().ok()
     }
 
+    pub fn next_cluster_command(&self) -> Option<ClusterCommand> {
+        self.cluster_commands.try_recv().ok()
+    }
+
     pub const fn max_touch_batch() -> usize {
         MAX_TOUCH_BATCH
+    }
+
+    pub const fn max_cluster_command_batch() -> usize {
+        MAX_CLUSTER_COMMAND_BATCH
     }
 }
 
 impl Drop for Lan {
     fn drop(&mut self) {
-        self.shared.close();
+        self.cabin.close();
+        self.cluster.close();
         // Wake the blocking `accept()` immediately via a loopback connect so shutdown never waits.
         let wake = SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port);
         let _ = TcpStream::connect_timeout(&wake.into(), Duration::from_millis(200));
@@ -397,18 +543,8 @@ impl Drop for Controller {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn serve(
-    mut stream: TcpStream,
-    shared: Arc<Shared>,
-    touches: SyncSender<Touch>,
-    token: String,
-    session: Arc<AtomicU64>,
-    controller: Arc<AtomicBool>,
-    width: u32,
-    height: u32,
-) -> io::Result<()> {
-    if shared.closed.load(Ordering::Acquire) {
+fn serve(mut stream: TcpStream, ctx: ServerContext) -> io::Result<()> {
+    if ctx.cabin.closed.load(Ordering::Acquire) {
         return Ok(());
     }
     // Winsock inherits the listener's nonblocking mode. Each client has its own thread
@@ -430,26 +566,34 @@ fn serve(
         return respond(&mut stream, "405 Method Not Allowed", "text/plain", b"GET required");
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let paired = query.split('&').any(|part| part.strip_prefix("token=") == Some(token.as_str()));
+    let paired = query.split('&').any(|part| part.strip_prefix("token=") == Some(ctx.token.as_str()));
     if !paired {
         return respond(&mut stream, "403 Forbidden", "text/plain", b"Pairing token required");
     }
     match path {
-        "/" => {
+        "/" | "/cluster" => {
+            let initial_mode = if path == "/cluster" { "cluster" } else { "cabin" };
+            let (_, aspect) = ctx.cluster_meta.snapshot();
             let html = include_str!("lan.html")
-                .replace("__SOURCE_WIDTH__", &width.to_string())
-                .replace("__SOURCE_HEIGHT__", &height.to_string());
+                .replace("__INITIAL_MODE__", initial_mode)
+                .replace("__SOURCE_WIDTH__", &ctx.width.to_string())
+                .replace("__SOURCE_HEIGHT__", &ctx.height.to_string())
+                .replace("__CLUSTER_WIDTH__", &CLUSTER_WIDTH.to_string())
+                .replace("__CLUSTER_HEIGHT__", &CLUSTER_HEIGHT.to_string())
+                .replace("__CLUSTER_ASPECT__", &format!("{aspect:.6}"));
             respond(&mut stream, "200 OK", "text/html; charset=utf-8", html.as_bytes())
         }
-        "/stream" => mjpeg(&mut stream, shared),
+        "/stream" => mjpeg(&mut stream, ctx.cabin),
+        "/cluster/stream" => mjpeg(&mut stream, ctx.cluster),
         "/ws" => {
-            if controller.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            if ctx.controller.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
                 return respond(&mut stream, "409 Conflict", "text/plain", b"Another controller is connected");
             }
-            let _guard = Controller(controller, session.clone());
-            let id = session.fetch_add(1, Ordering::AcqRel) + 1;
-            websocket(&mut stream, &request, touches, id, shared)
+            let _guard = Controller(ctx.controller, ctx.session.clone());
+            let id = ctx.session.fetch_add(1, Ordering::AcqRel) + 1;
+            websocket_cabin(&mut stream, &request, ctx.touches, id, ctx.cabin)
         }
+        "/cluster/ws" => websocket_cluster(&mut stream, &request, ctx.cluster_commands, ctx.cluster_meta, ctx.cluster),
         _ => respond(&mut stream, "404 Not Found", "text/plain", b"Not found"),
     }
 }
@@ -537,13 +681,7 @@ fn header<'a>(request: &'a str, key: &str) -> Option<&'a str> {
         .map(|(_, value)| value.trim())
 }
 
-fn websocket(
-    stream: &mut TcpStream,
-    request: &str,
-    tx: SyncSender<Touch>,
-    id: u64,
-    shared: Arc<Shared>,
-) -> io::Result<()> {
+fn accept_websocket(stream: &mut TcpStream, request: &str) -> io::Result<bool> {
     let host = header(request, "Host").unwrap_or_default();
     let origin = header(request, "Origin").unwrap_or_default();
     let key = header(request, "Sec-WebSocket-Key").unwrap_or_default();
@@ -556,55 +694,93 @@ fn websocket(
             .ok()
             .is_none_or(|value| value.len() != 16)
     {
-        return respond(stream, "403 Forbidden", "text/plain", b"Invalid WebSocket handshake");
+        respond(stream, "403 Forbidden", "text/plain", b"Invalid WebSocket handshake")?;
+        return Ok(false);
     }
     let accept = websocket_accept(key);
     write!(
         stream,
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
     )?;
+    Ok(true)
+}
+
+enum WsFrame {
+    Text(Vec<u8>),
+    Ping(Vec<u8>),
+    Close,
+    Timeout,
+}
+
+fn read_ws_frame(stream: &mut TcpStream) -> io::Result<Option<WsFrame>> {
+    let mut head = [0u8; 2];
+    match stream.read_exact(&mut head[..1]) {
+        Ok(()) => {}
+        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+            return Ok(Some(WsFrame::Timeout));
+        }
+        Err(e) => return Err(e),
+    }
+    stream.read_exact(&mut head[1..])?;
+    // Browser-originated WS messages are FIN + masked. No fragmentation or large frames accepted.
+    if head[0] & 0xf0 != 0x80 || head[1] & 0x80 == 0 {
+        return Ok(None);
+    }
+    let opcode = head[0] & 0x0f;
+    let len = (head[1] & 0x7f) as usize;
+    if len > 125 {
+        return Ok(None);
+    }
+    let mut mask = [0u8; 4];
+    stream.read_exact(&mut mask)?;
+    let mut message = vec![0u8; len];
+    stream.read_exact(&mut message)?;
+    for (i, b) in message.iter_mut().enumerate() {
+        *b ^= mask[i % 4];
+    }
+    match opcode {
+        8 => Ok(Some(WsFrame::Close)),
+        9 => Ok(Some(WsFrame::Ping(message))),
+        1 => Ok(Some(WsFrame::Text(message))),
+        _ => Ok(None),
+    }
+}
+
+fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result<()> {
+    debug_assert!(payload.len() <= 125);
+    stream.write_all(&[0x80 | (opcode & 0x0f), payload.len() as u8])?;
+    stream.write_all(payload)
+}
+
+fn websocket_cabin(
+    stream: &mut TcpStream,
+    request: &str,
+    tx: SyncSender<Touch>,
+    id: u64,
+    shared: Arc<Shared>,
+) -> io::Result<()> {
+    if !accept_websocket(stream, request)? {
+        return Ok(());
+    }
     stream.set_read_timeout(Some(Duration::from_secs(1)))?;
     let mut last_seen = Instant::now();
     loop {
         if shared.closed.load(Ordering::Acquire) {
             return Ok(());
         }
-        let mut head = [0u8; 2];
-        match stream.read_exact(&mut head[..1]) {
-            Ok(()) => {}
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+        match read_ws_frame(stream)? {
+            None | Some(WsFrame::Close) => return Ok(()),
+            Some(WsFrame::Timeout) => {
                 if last_seen.elapsed() > Duration::from_secs(3) {
                     return Ok(());
                 }
-                continue;
             }
-            Err(e) => return Err(e),
-        }
-        stream.read_exact(&mut head[1..])?;
-        // Browser-originated WS messages are FIN + masked. No fragmentation or large frames accepted.
-        if head[0] & 0xf0 != 0x80 || head[1] & 0x80 == 0 {
-            return Ok(());
-        }
-        let opcode = head[0] & 0x0f;
-        let len = (head[1] & 0x7f) as usize;
-        if len > 125 {
-            return Ok(());
-        }
-        let mut mask = [0u8; 4];
-        stream.read_exact(&mut mask)?;
-        let mut message = vec![0u8; len];
-        stream.read_exact(&mut message)?;
-        for (i, b) in message.iter_mut().enumerate() {
-            *b ^= mask[i % 4];
-        }
-        last_seen = Instant::now();
-        match opcode {
-            8 => return Ok(()),
-            9 => {
-                stream.write_all(&[0x8a, len as u8])?;
-                stream.write_all(&message)?;
+            Some(WsFrame::Ping(message)) => {
+                last_seen = Instant::now();
+                write_ws_frame(stream, 0x0a, &message)?;
             }
-            1 => {
+            Some(WsFrame::Text(message)) => {
+                last_seen = Instant::now();
                 if let Some(touch) = parse_touch(&message, id) {
                     // Move events are lossy under contention. The session epoch always cancels on disconnect.
                     if touch.phase == Phase::Move {
@@ -615,8 +791,71 @@ fn websocket(
                     }
                 }
             }
-            _ => return Ok(()),
         }
+    }
+}
+
+fn send_cluster_meta(stream: &mut TcpStream, aspect: f64) -> io::Result<()> {
+    let payload = format!(r#"{{"type":"clusterMeta","aspect":{aspect:.6}}}"#);
+    write_ws_frame(stream, 0x01, payload.as_bytes())
+}
+
+fn websocket_cluster(
+    stream: &mut TcpStream,
+    request: &str,
+    tx: SyncSender<ClusterCommand>,
+    meta: Arc<ClusterMeta>,
+    shared: Arc<Shared>,
+) -> io::Result<()> {
+    if !accept_websocket(stream, request)? {
+        return Ok(());
+    }
+    let (mut last_seq, aspect) = meta.snapshot();
+    send_cluster_meta(stream, aspect)?;
+    stream.set_read_timeout(Some(Duration::from_millis(200)))?;
+    let mut last_seen = Instant::now();
+    loop {
+        if shared.closed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let (seq, aspect) = meta.snapshot();
+        if seq != last_seq {
+            last_seq = seq;
+            send_cluster_meta(stream, aspect)?;
+        }
+        match read_ws_frame(stream)? {
+            None | Some(WsFrame::Close) => return Ok(()),
+            Some(WsFrame::Timeout) => {
+                if last_seen.elapsed() > Duration::from_secs(4) {
+                    return Ok(());
+                }
+            }
+            Some(WsFrame::Ping(message)) => {
+                last_seen = Instant::now();
+                write_ws_frame(stream, 0x0a, &message)?;
+            }
+            Some(WsFrame::Text(message)) => {
+                last_seen = Instant::now();
+                if let Some(cmd) = parse_cluster_command(&message) {
+                    let _ = tx.try_send(cmd);
+                }
+            }
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct WireCommand {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+fn parse_cluster_command(bytes: &[u8]) -> Option<ClusterCommand> {
+    let msg: WireCommand = serde_json::from_slice(bytes).ok()?;
+    match msg.kind.as_str() {
+        "clusterCycle" => Some(ClusterCommand::Next),
+        "clusterCyclePrev" => Some(ClusterCommand::Prev),
+        _ => None,
     }
 }
 
@@ -740,7 +979,7 @@ pub struct Tap {
 }
 
 impl Tap {
-    pub fn new(gpu: &Gpu, width: u32, height: u32, shared: Arc<Shared>) -> WinResult<Self> {
+    pub fn new(gpu: &Gpu, width: u32, height: u32, config: TapConfig, shared: Arc<Shared>) -> WinResult<Self> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -764,7 +1003,7 @@ impl Tap {
         let worker_free_tx = free_tx.clone();
         let (frames, frame_rx) = mpsc::sync_channel(1);
         let (raw_tx, raw_rx) = mpsc::sync_channel::<Vec<u8>>(1);
-        // Double-buffered BGRA scratch pool shared between readback and JPEG encoder (eliminates 3.68MB alloc/frame).
+        // Double-buffered BGRA scratch pool shared between readback and JPEG encoder.
         let (bgra_free_tx, bgra_free_rx) = mpsc::sync_channel::<Vec<u8>>(2);
         let buf_len = width as usize * height as usize * 4;
         for _ in 0..2 {
@@ -773,8 +1012,9 @@ impl Tap {
         let context = gpu.context.clone();
         let read_hub = shared.clone();
         let read_recycle_tx = bgra_free_tx.clone();
+        let read_label = config.label;
         let read_worker = std::thread::Builder::new()
-            .name("westplay-lan-read".into())
+            .name(format!("westplay-lan-read-{read_label}"))
             .spawn(move || {
                 while let Ok(texture) = frame_rx.recv() {
                     let mut bgra = bgra_free_rx.try_recv().unwrap_or_default();
@@ -790,7 +1030,7 @@ impl Tap {
                         }
                         Err(e) if e.code() != DXGI_ERROR_WAS_STILL_DRAWING => {
                             let _ = read_recycle_tx.try_send(bgra);
-                            crate::log!("LAN mirror staging readback failed: {e}");
+                            crate::log!("LAN mirror ({read_label}) staging readback failed: {e}");
                             break;
                         }
                         _ => {
@@ -801,10 +1041,23 @@ impl Tap {
             })
             .map_err(|_| windows::core::Error::empty())?;
         let encode_hub = shared.clone();
+        let jpeg_label = config.label;
+        let target_width = config.target_width;
+        let target_height = config.target_height;
+        let jpeg_quality = config.jpeg_quality;
         let jpeg_worker = std::thread::Builder::new()
-            .name("westplay-lan-jpeg".into())
+            .name(format!("westplay-lan-jpeg-{jpeg_label}"))
             .spawn(move || {
+                let _com = ComApartment::init();
+                let mut wic = match WicJpegEncoder::new() {
+                    Ok(encoder) => Some(encoder),
+                    Err(e) => {
+                        crate::log!("LAN mirror ({jpeg_label}) WIC JPEG init failed, falling back to CPU encoder: {e}");
+                        None
+                    }
+                };
                 let mut rgb = Vec::new();
+                let mut wic_logged_fallback = false;
                 let mut stat_start = Instant::now();
                 let mut stat_frames = 0u64;
                 let mut stat_encode = Duration::ZERO;
@@ -817,13 +1070,42 @@ impl Tap {
                         continue;
                     }
                     let t0 = Instant::now();
-                    scale_bgra_into(&bgra, width, height, FRAME_WIDTH, FRAME_HEIGHT, &mut rgb);
-                    let _ = bgra_free_tx.try_send(bgra);
                     let mut jpeg = Vec::with_capacity(128 * 1024);
-                    if JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY)
-                        .encode(&rgb, FRAME_WIDTH, FRAME_HEIGHT, image::ExtendedColorType::Rgb8)
-                        .is_ok()
-                    {
+                    let wic_ok = match wic.as_mut() {
+                        Some(encoder) => match encoder.encode(
+                            &bgra,
+                            width,
+                            height,
+                            target_width,
+                            target_height,
+                            jpeg_quality,
+                            &mut jpeg,
+                        ) {
+                            Ok(()) => true,
+                            Err(e) => {
+                                if !wic_logged_fallback {
+                                    wic_logged_fallback = true;
+                                    crate::log!(
+                                        "LAN mirror ({jpeg_label}) WIC JPEG encode failed, using CPU fallback: {e}"
+                                    );
+                                }
+                                jpeg.clear();
+                                false
+                            }
+                        },
+                        None => false,
+                    };
+                    let encoded = if wic_ok {
+                        let _ = bgra_free_tx.try_send(bgra);
+                        true
+                    } else {
+                        scale_bgra_into(&bgra, width, height, target_width, target_height, &mut rgb);
+                        let _ = bgra_free_tx.try_send(bgra);
+                        JpegEncoder::new_with_quality(&mut jpeg, jpeg_quality)
+                            .encode(&rgb, target_width, target_height, image::ExtendedColorType::Rgb8)
+                            .is_ok()
+                    };
+                    if encoded {
                         stat_encode += t0.elapsed();
                         stat_frames += 1;
                         encode_hub.publish(jpeg);
@@ -832,7 +1114,9 @@ impl Tap {
                             let secs = elapsed.as_secs_f64();
                             let fps = stat_frames as f64 / secs;
                             let avg_ms = stat_encode.as_secs_f64() * 1000.0 / stat_frames as f64;
-                            crate::log!("LAN mirror: {fps:.1} fps encoded ({stat_frames} frames in {secs:.1}s, avg {avg_ms:.1}ms/frame)");
+                            crate::log!(
+                                "LAN mirror ({jpeg_label}): {fps:.1} fps encoded ({stat_frames} frames in {secs:.1}s, avg {avg_ms:.1}ms/frame)"
+                            );
                             stat_start = Instant::now();
                             stat_frames = 0;
                             stat_encode = Duration::ZERO;
@@ -934,6 +1218,149 @@ fn readback(
     Ok(false)
 }
 
+struct ComApartment(bool);
+
+impl ComApartment {
+    fn init() -> Self {
+        // SAFETY: Initializes COM MTA on the dedicated JPEG worker thread; balanced in `Drop`.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Self(hr.is_ok())
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: Matches the successful `CoInitializeEx` call on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Native Windows WIC JPEG encoder consuming BGRA staging frames directly with zero pixel-swizzle loop.
+struct WicJpegEncoder {
+    factory: IWICImagingFactory,
+    stream: IStream,
+    letterbox: Vec<u8>,
+}
+
+impl WicJpegEncoder {
+    fn new() -> WinResult<Self> {
+        // SAFETY: COM is initialized on the worker thread; `CLSID_WICImagingFactory` is an in-proc WIC factory.
+        let factory: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
+        // SAFETY: Allocates an auto-growing HGLOBAL-backed `IStream` owned by the stream object.
+        let stream = unsafe { CreateStreamOnHGlobal(Default::default(), true)? };
+        Ok(Self { factory, stream, letterbox: Vec::new() })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode(
+        &mut self,
+        bgra: &[u8],
+        sw: u32,
+        sh: u32,
+        tw: u32,
+        th: u32,
+        quality: u8,
+        out: &mut Vec<u8>,
+    ) -> WinResult<()> {
+        if sw == 0 || sh == 0 || tw == 0 || th == 0 {
+            return Err(windows::core::Error::empty());
+        }
+        let needed_src = sw as usize * sh as usize * 4;
+        if bgra.len() < needed_src {
+            return Err(windows::core::Error::empty());
+        }
+
+        // SAFETY: All WIC COM calls operate on this worker thread's objects and valid bounded slices.
+        unsafe {
+            self.stream.SetSize(0)?;
+            self.stream.Seek(0, STREAM_SEEK_SET, None)?;
+
+            let src_bitmap = self.factory.CreateBitmapFromMemory(
+                sw,
+                sh,
+                &GUID_WICPixelFormat32bppBGR,
+                sw * 4,
+                &bgra[..needed_src],
+            )?;
+            let source: IWICBitmapSource = if sw == tw && sh == th {
+                src_bitmap.cast()?
+            } else {
+                let (dw, dh, ox, oy) = letterbox_rect(sw, sh, tw, th);
+                let scaler = self.factory.CreateBitmapScaler()?;
+                scaler.Initialize(&src_bitmap, dw, dh, WICBitmapInterpolationModeLinear)?;
+                if dw == tw && dh == th {
+                    scaler.cast()?
+                } else {
+                    let needed_dst = tw as usize * th as usize * 4;
+                    if self.letterbox.len() != needed_dst {
+                        self.letterbox.resize(needed_dst, 0);
+                    } else {
+                        self.letterbox.fill(0);
+                    }
+                    let offset = (oy as usize * tw as usize + ox as usize) * 4;
+                    scaler.CopyPixels(std::ptr::null(), tw * 4, &mut self.letterbox[offset..])?;
+                    self.factory
+                        .CreateBitmapFromMemory(tw, th, &GUID_WICPixelFormat32bppBGR, tw * 4, &self.letterbox)?
+                        .cast()?
+                }
+            };
+
+            let encoder = self.factory.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())?;
+            encoder.Initialize(&self.stream, WICBitmapEncoderNoCache)?;
+
+            let mut frame = None;
+            let mut props = None;
+            encoder.CreateNewFrame(&mut frame, &mut props)?;
+            let frame = frame.ok_or_else(windows::core::Error::empty)?;
+            if let Some(bag) = &props {
+                let prop = PROPBAG2 { pstrName: PWSTR(w!("ImageQuality").as_ptr() as *mut u16), ..Default::default() };
+                let value = VARIANT {
+                    Anonymous: VARIANT_0 {
+                        Anonymous: ManuallyDrop::new(VARIANT_0_0 {
+                            vt: VT_R4,
+                            wReserved1: 0,
+                            wReserved2: 0,
+                            wReserved3: 0,
+                            Anonymous: VARIANT_0_0_0 { fltVal: (f32::from(quality) / 100.0).clamp(0.05, 1.0) },
+                        }),
+                    },
+                };
+                bag.Write(1, &prop, &value)?;
+            }
+            frame.Initialize(props.as_ref())?;
+            frame.SetSize(tw, th)?;
+            let mut pixel_format = GUID_WICPixelFormat24bppBGR;
+            frame.SetPixelFormat(&mut pixel_format)?;
+            frame.WriteSource(&source, std::ptr::null())?;
+            frame.Commit()?;
+            encoder.Commit()?;
+
+            let mut stat = STATSTG::default();
+            self.stream.Stat(&mut stat, STATFLAG_NONAME)?;
+            let len = usize::try_from(stat.cbSize).map_err(|_| windows::core::Error::empty())?;
+            let hglobal = GetHGlobalFromStream(&self.stream)?;
+            let ptr = GlobalLock(hglobal) as *const u8;
+            if ptr.is_null() {
+                return Err(windows::core::Error::empty());
+            }
+            out.clear();
+            out.extend_from_slice(std::slice::from_raw_parts(ptr, len));
+            let _ = GlobalUnlock(hglobal);
+            Ok(())
+        }
+    }
+}
+
+fn letterbox_rect(sw: u32, sh: u32, tw: u32, th: u32) -> (u32, u32, u32, u32) {
+    let scale = (tw as f64 / sw as f64).min(th as f64 / sh as f64);
+    let dw = (sw as f64 * scale).round().clamp(1.0, tw as f64) as u32;
+    let dh = (sh as f64 * scale).round().clamp(1.0, th as f64) as u32;
+    (dw, dh, (tw - dw) / 2, (th - dh) / 2)
+}
+
 /// Letterbox if the producer is not 16:9. Alpha is composited onto black for JPEG.
 fn scale_bgra_into(source: &[u8], sw: u32, sh: u32, tw: u32, th: u32, out: &mut Vec<u8>) {
     let needed = tw as usize * th as usize * 3;
@@ -951,11 +1378,7 @@ fn scale_bgra_into(source: &[u8], sw: u32, sh: u32, tw: u32, th: u32, out: &mut 
         return;
     }
     out.fill(0);
-    let scale = (tw as f64 / sw as f64).min(th as f64 / sh as f64);
-    let dw = (sw as f64 * scale).round().clamp(1.0, tw as f64) as u32;
-    let dh = (sh as f64 * scale).round().clamp(1.0, th as f64) as u32;
-    let ox = (tw - dw) / 2;
-    let oy = (th - dh) / 2;
+    let (dw, dh, ox, oy) = letterbox_rect(sw, sh, tw, th);
     for y in 0..dh {
         for x in 0..dw {
             let sx = (x as u64 * sw as u64 / dw as u64) as usize;
@@ -1005,11 +1428,23 @@ mod tests {
         let server = Lan::listen(address, 1280, 720).unwrap();
         let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, server.port);
         assert!(Lan::listen(address, 1280, 720).is_err(), "an occupied port must fail");
-        for (path, ws) in [("/", false), ("/stream?token=wrong", false), ("/ws", true)] {
+        for (path, ws) in [
+            ("/", false),
+            ("/cluster", false),
+            ("/stream?token=wrong", false),
+            ("/cluster/stream?token=wrong", false),
+            ("/ws", true),
+            ("/cluster/ws", true),
+        ] {
             assert_eq!(request(&server, path, ws).1, "HTTP/1.1 403 Forbidden\r\n");
         }
         assert_eq!(request(&server, &format!("/?token={}", server.token), false).1, "HTTP/1.1 200 OK\r\n");
+        assert_eq!(request(&server, &format!("/cluster?token={}", server.token), false).1, "HTTP/1.1 200 OK\r\n");
         assert_eq!(request(&server, &format!("/stream?token={}", server.token), false).1, "HTTP/1.1 200 OK\r\n");
+        assert_eq!(
+            request(&server, &format!("/cluster/stream?token={}", server.token), false).1,
+            "HTTP/1.1 200 OK\r\n"
+        );
         let (mut socket, status) = request(&server, &format!("/ws?token={}", server.token), true);
         assert_eq!(status, "HTTP/1.1 101 Switching Protocols\r\n");
         while {
@@ -1025,6 +1460,31 @@ mod tests {
         let touch = server.touches.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!((touch.phase, touch.x, touch.y), (Phase::Down, 0.25, 0.5));
 
+        let (mut cluster_socket, cluster_status) =
+            request(&server, &format!("/cluster/ws?token={}", server.token), true);
+        assert_eq!(cluster_status, "HTTP/1.1 101 Switching Protocols\r\n");
+        while {
+            let mut header = String::new();
+            cluster_socket.read_line(&mut header).unwrap() != 0 && header != "\r\n"
+        } {}
+        // Initial server->client clusterMeta frame arrives immediately on connect.
+        let mut meta_head = [0u8; 2];
+        cluster_socket.read_exact(&mut meta_head).unwrap();
+        assert_eq!(meta_head[0], 0x81);
+        let meta_len = (meta_head[1] & 0x7f) as usize;
+        let mut meta_body = vec![0u8; meta_len];
+        cluster_socket.read_exact(&mut meta_body).unwrap();
+        let meta_str = std::str::from_utf8(&meta_body).unwrap();
+        assert!(meta_str.contains(r#""type":"clusterMeta""#), "unexpected meta frame: {meta_str}");
+
+        let cycle_payload = br#"{"type":"clusterCycle"}"#;
+        let mut cycle_frame = vec![0x81, 0x80 | cycle_payload.len() as u8];
+        cycle_frame.extend(mask);
+        cycle_frame.extend(cycle_payload.iter().enumerate().map(|(i, byte)| byte ^ mask[i % 4]));
+        cluster_socket.get_mut().write_all(&cycle_frame).unwrap();
+        let cmd = server.cluster_commands.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(cmd, ClusterCommand::Next);
+
         let old_token = server.token.clone();
         drop(server);
         match socket.read(&mut [0; 1]) {
@@ -1035,6 +1495,10 @@ mod tests {
         let restarted = Lan::listen(address, 1280, 720).unwrap();
         assert_ne!(restarted.token, old_token);
         assert_eq!(request(&restarted, &format!("/ws?token={old_token}"), true).1, "HTTP/1.1 403 Forbidden\r\n");
+        assert_eq!(
+            request(&restarted, &format!("/cluster/ws?token={old_token}"), true).1,
+            "HTTP/1.1 403 Forbidden\r\n"
+        );
     }
 
     #[test]
@@ -1124,7 +1588,7 @@ mod tests {
     }
 
     #[test]
-    fn capture_schedule_holds_30fps_on_jittery_60hz_stream() {
+    fn capture_schedule_holds_60fps_on_jittery_60hz_stream() {
         let start = Instant::now();
         let mut schedule = CaptureSchedule::new(start);
         let mut captured = 0u32;
@@ -1138,19 +1602,69 @@ mod tests {
                 captured += 1;
             }
         }
-        assert!((29..=30).contains(&captured), "expected ~30 fps on 60Hz jittery stream, got {captured}");
+        assert!((59..=60).contains(&captured), "expected ~60 fps on 60Hz jittery stream, got {captured}");
 
-        // A ~35 Hz stream (28.5 ms interval) must not drop down to ~17 fps.
-        let mut s35 = CaptureSchedule::new(start);
-        let mut c35 = 0u32;
-        for i in 0..35u32 {
-            let now = start + Duration::from_micros(28_571 * u64::from(i));
+        // A ~120 Hz stream (8.333 ms interval) must cap cleanly at ~60 fps instead of bursting above limit.
+        let mut s120 = CaptureSchedule::new(start);
+        let mut c120 = 0u32;
+        for i in 0..120u32 {
+            let now = start + Duration::from_micros(8_333 * u64::from(i));
             let seq = u64::from(i) + 1;
-            if s35.ready(true, false, seq, now) {
-                s35.sent(seq, now);
-                c35 += 1;
+            if s120.ready(true, false, seq, now) {
+                s120.sent(seq, now);
+                c120 += 1;
             }
         }
-        assert!((29..=31).contains(&c35), "expected ~30 fps on 35Hz stream, got {c35}");
+        assert!((59..=61).contains(&c120), "expected ~60 fps cap on 120Hz stream, got {c120}");
+    }
+
+    #[test]
+    fn cluster_meta_and_commands_work_cleanly() {
+        let meta = ClusterMeta::new(2.40);
+        let (seq1, a1) = meta.snapshot();
+        assert_eq!(seq1, 1);
+        assert!((a1 - 2.40).abs() < 1e-6);
+
+        // No-op update does not bump sequence.
+        meta.set_aspect(2.4001);
+        assert_eq!(meta.snapshot().0, seq1);
+
+        // Meaningful aspect change bumps sequence and clamps out-of-range values.
+        meta.set_aspect(2.50);
+        let (seq2, a2) = meta.snapshot();
+        assert_eq!(seq2, 2);
+        assert!((a2 - 2.50).abs() < 1e-6);
+
+        meta.set_aspect(f64::NAN);
+        let (seq3, a3) = meta.snapshot();
+        assert_eq!(seq3, 3);
+        assert!((a3 - (f64::from(CLUSTER_WIDTH) / f64::from(CLUSTER_HEIGHT))).abs() < 1e-6);
+
+        assert_eq!(parse_cluster_command(br#"{"type":"clusterCycle"}"#), Some(ClusterCommand::Next));
+        assert_eq!(parse_cluster_command(br#"{"type":"clusterCyclePrev"}"#), Some(ClusterCommand::Prev));
+        assert_eq!(parse_cluster_command(br#"{"type":"ping"}"#), None);
+        assert_eq!(parse_cluster_command(br#"invalid"#), None);
+    }
+
+    #[test]
+    fn wic_jpeg_encoder_encodes_exact_and_letterboxed_frames() {
+        let _com = ComApartment::init();
+        let mut encoder = WicJpegEncoder::new().expect("WIC imaging factory should initialize");
+
+        // 1:1 1600x600 cluster frame
+        let bgra_cluster = vec![0x40u8; 1600 * 600 * 4];
+        let mut out = Vec::new();
+        encoder.encode(&bgra_cluster, 1600, 600, 1600, 600, CLUSTER_JPEG_QUALITY, &mut out).unwrap();
+        assert!(out.starts_with(&[0xFF, 0xD8]));
+        assert!(out.ends_with(&[0xFF, 0xD9]));
+        let decoded = image::load_from_memory(&out).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (1600, 600));
+
+        // Scaled + letterboxed 800x600 -> 1280x720 cabin frame
+        let bgra_cabin = vec![0x90u8; 800 * 600 * 4];
+        encoder.encode(&bgra_cabin, 800, 600, 1280, 720, CABIN_JPEG_QUALITY, &mut out).unwrap();
+        assert!(out.starts_with(&[0xFF, 0xD8]));
+        let decoded = image::load_from_memory(&out).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (1280, 720));
     }
 }

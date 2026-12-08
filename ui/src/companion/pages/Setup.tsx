@@ -169,13 +169,16 @@ export function Setup(props: PageProps) {
 function MobileWebUi({ status, settings: state, cw }: Pick<PageProps, 'status' | 'settings' | 'cw'>) {
   const { settings, update, error } = state
   const w = cw.setup.mobileWebUi
+  const [target, setTarget] = useState<'cabin' | 'cluster'>('cabin')
   const [copiedUrl, setCopiedUrl] = useState('')
   const [copyFailedUrl, setCopyFailedUrl] = useState('')
   if (!settings) return null
   const enabled = settings.mobileWebUi
   const service = status?.mobileWebUi
   const running = enabled && service?.state === 'running'
-  const url = running ? service.pairingUrl : null
+  const cabinUrl = running ? service.pairingUrl : null
+  const clusterUrl = running ? (service.clusterPairingUrl ?? null) : null
+  const url = target === 'cluster' ? (clusterUrl ?? cabinUrl) : cabinUrl
   const busy = enabled && (!service || service.state === 'off')
   return (
     <Group place={4}>
@@ -196,7 +199,26 @@ function MobileWebUi({ status, settings: state, cw }: Pick<PageProps, 'status' |
       {running && !url && <Note>{w.noAddress}</Note>}
       {url && (
         <>
-          <PairingQr url={url} hint={w.qrHint} label={w.qrLabel} />
+          <div className="ob-row cp-lan-target">
+            <div className="cz-segments cp-lan-segments" role="radiogroup" aria-label={w.title}>
+              {(['cabin', 'cluster'] as const).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={target === option}
+                  onClick={() => setTarget(option)}
+                >
+                  {w.targets[option]}
+                </button>
+              ))}
+            </div>
+          </div>
+          <PairingQr
+            url={url}
+            hint={target === 'cluster' ? w.qrHintCluster : w.qrHint}
+            label={target === 'cluster' ? w.qrLabelCluster : w.qrLabel}
+          />
           <Row
             title={url}
             detail={w.copy}
@@ -214,7 +236,11 @@ function MobileWebUi({ status, settings: state, cw }: Pick<PageProps, 'status' |
           )}
         </>
       )}
-      {url && <Note>{copiedUrl === url ? w.copied : w.keepPrivate}</Note>}
+      {url && (
+        <Note>
+          {copiedUrl === url ? w.copied : w.keepPrivate} {w.dualDeviceHint}
+        </Note>
+      )}
       {error && <Note tone="bad">{error}</Note>}
     </Group>
   )

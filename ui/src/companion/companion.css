@@ -971,6 +971,19 @@ button {
 
 /* ---------- Mobile WebUI QR code ---------- */
 
+.cp-lan-target {
+  justify-content: center;
+  padding: 10px 14px;
+}
+
+.cp-lan-segments {
+  width: 100%;
+}
+
+.cp-lan-segments button {
+  flex: 1;
+}
+
 .cp-lan-qr {
   flex-direction: column;
   align-items: center;

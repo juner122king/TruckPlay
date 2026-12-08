@@ -6,43 +6,86 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="theme-color" content="#090b0e">
+<meta name="theme-color" content="#000000">
 <meta name="referrer" content="no-referrer">
 <title>TruckPlay · LAN Mirror</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
-  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #090b0e; }
+  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #000; }
   body { font: 14px system-ui, -apple-system, sans-serif; color: #e8ecf0; overscroll-behavior: none; }
-  #stage { position: fixed; inset: 0; width: 100dvw; height: 100dvh; overflow: hidden; background: #090b0e; }
+  #stage { position: fixed; inset: 0; width: 100dvw; height: 100dvh; overflow: hidden; background: #000; }
   html[data-rotated="1"] #stage {
     left: 50%; top: 50%; right: auto; bottom: auto;
     width: 100dvh; height: 100dvw;
     transform: translate(-50%, -50%) rotate(90deg);
     transform-origin: center center;
   }
-  #viewer { position: absolute; inset: 0; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #viewer {
+    position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+  }
   #mirror { width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; -webkit-user-drag: none; }
   #status {
     position: absolute; left: max(12px, env(safe-area-inset-left, 0px)); top: max(10px, env(safe-area-inset-top, 0px));
-    padding: 6px 11px; background: rgba(0, 0, 0, .74); border-radius: 7px; pointer-events: none; font-size: 12px;
+    padding: 6px 11px; background: rgba(0, 0, 0, .74); border-radius: 8px; pointer-events: none; font-size: 12px;
+    z-index: 3;
   }
-  #fs-btn {
-    position: absolute; right: max(12px, env(safe-area-inset-right, 0px)); top: max(10px, env(safe-area-inset-top, 0px));
-    min-inline-size: 44px; min-block-size: 44px; padding: 8px 14px;
-    border: 1px solid rgba(255, 255, 255, .24); border-radius: 999px;
-    background: rgba(12, 15, 20, .72); color: #f3f6f9; font: inherit; font-size: 13px; font-weight: 600;
-    backdrop-filter: blur(8px); cursor: pointer; touch-action: manipulation;
+  #toast {
+    position: absolute; left: 50%; bottom: max(16px, env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%); padding: 7px 14px; border-radius: 999px;
+    background: rgba(18, 22, 29, .82); border: 1px solid rgba(255, 255, 255, .18);
+    backdrop-filter: blur(10px); color: #f3f6f9; font-size: 12.5px; font-weight: 600;
+    pointer-events: none; z-index: 4;
+  }
+  #toolbar {
+    position: absolute; top: max(10px, env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 6px; padding: 4px;
+    border-radius: 999px; border: 1px solid rgba(255, 255, 255, .18);
+    background: rgba(14, 18, 24, .76); backdrop-filter: blur(12px);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .42); z-index: 5;
+  }
+  .seg-group {
+    display: flex; align-items: center; gap: 2px; padding: 2px;
+    border-radius: 999px; background: rgba(255, 255, 255, .08);
+  }
+  .pill-btn {
+    min-inline-size: 44px; min-block-size: 34px; padding: 6px 12px;
+    border: 0; border-radius: 999px; background: transparent; color: #c4cdd8;
+    font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap;
+    cursor: pointer; touch-action: manipulation; transition: background .16s ease, color .16s ease;
+  }
+  .pill-btn[aria-pressed="true"] {
+    background: rgba(255, 255, 255, .22); color: #fff;
+  }
+  .pill-action {
+    border: 1px solid rgba(255, 255, 255, .16); background: rgba(255, 255, 255, .08); color: #eef2f6;
+  }
+  #fs-handle {
+    position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+    width: 96px; height: 28px; padding: 0; border: 0; background: transparent;
+    display: grid; place-items: start center; padding-top: max(6px, env(safe-area-inset-top, 0px));
+    cursor: pointer; touch-action: manipulation; z-index: 5;
+  }
+  #fs-handle::before {
+    content: ""; width: 42px; height: 4px; border-radius: 999px;
+    background: rgba(255, 255, 255, .36); box-shadow: 0 1px 4px rgba(0, 0, 0, .6);
   }
   #enter-gate {
-    position: absolute; inset: 0; display: grid; place-items: center;
+    position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
     padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
-    background: rgba(9, 11, 14, .78); backdrop-filter: blur(8px);
+    background: rgba(9, 11, 14, .82); backdrop-filter: blur(10px); z-index: 6;
   }
-  #enter-gate[hidden], #fs-btn[hidden], #status[hidden] { display: none; }
+  #enter-gate[hidden], #toolbar[hidden], #fs-handle[hidden], #status[hidden], #toast[hidden], .pill-btn[hidden] {
+    display: none;
+  }
+  #gate-switch {
+    padding: 3px; border: 1px solid rgba(255, 255, 255, .16); background: rgba(255, 255, 255, .08);
+  }
+  #gate-switch .pill-btn { min-block-size: 38px; padding: 7px 16px; font-size: 13px; }
   #enter-btn {
     display: flex; flex-direction: column; align-items: center; gap: 6px;
-    min-inline-size: 220px; min-block-size: 56px; padding: 18px 26px;
+    min-inline-size: 236px; min-block-size: 56px; padding: 18px 26px;
     border: 1px solid rgba(255, 255, 255, .26); border-radius: 18px;
     background: rgba(25, 31, 40, .92); color: #f5f7fa; font: inherit; text-align: center;
     cursor: pointer; touch-action: manipulation;
@@ -53,35 +96,89 @@
 </head>
 <body>
 <div id="stage">
-  <div id="viewer"><img id="mirror" alt="TruckPlay live cabin screen" draggable="false"></div>
+  <div id="viewer"><img id="mirror" alt="TruckPlay live screen" draggable="false"></div>
   <div id="status" role="status" aria-live="polite">正在连接…</div>
-  <button id="fs-btn" type="button" aria-label="进入全屏横屏" hidden>全屏横屏</button>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <div id="toolbar" hidden>
+    <div class="seg-group" role="group" aria-label="画面模式">
+      <button id="mode-cabin-btn" class="pill-btn" type="button" aria-pressed="false">中控屏</button>
+      <button id="mode-cluster-btn" class="pill-btn" type="button" aria-pressed="false">数字仪表盘</button>
+    </div>
+    <button id="fit-btn" class="pill-btn pill-action" type="button" hidden>完整</button>
+    <button id="fs-btn" class="pill-btn pill-action" type="button" hidden>全屏</button>
+  </div>
+  <button id="fs-handle" type="button" aria-label="展开顶部工具栏" hidden></button>
   <div id="enter-gate" hidden>
+    <div id="gate-switch" class="seg-group" role="group" aria-label="选择连接画面">
+      <button id="gate-cabin-btn" class="pill-btn" type="button" aria-pressed="false">中控屏</button>
+      <button id="gate-cluster-btn" class="pill-btn" type="button" aria-pressed="false">数字仪表盘</button>
+    </div>
     <button id="enter-btn" type="button">
-      <strong>点击进入全屏横屏车机</strong>
-      <span>自动隐藏浏览器栏并锁定横屏操作</span>
+      <strong id="enter-title">点击进入全屏横屏车机</strong>
+      <span id="enter-sub">自动隐藏浏览器栏并锁定横屏操作</span>
     </button>
   </div>
 </div>
 <script>
 'use strict';
+const INITIAL_MODE = '__INITIAL_MODE__' === 'cluster' ? 'cluster' : 'cabin';
 const SOURCE_WIDTH = __SOURCE_WIDTH__;
 const SOURCE_HEIGHT = __SOURCE_HEIGHT__;
 const VIDEO_WIDTH = 1280;
 const VIDEO_HEIGHT = 720;
+const CLUSTER_WIDTH = __CLUSTER_WIDTH__;
+const CLUSTER_HEIGHT = __CLUSTER_HEIGHT__;
+const INITIAL_CLUSTER_ASPECT = Number('__CLUSTER_ASPECT__') || (CLUSTER_WIDTH / CLUSTER_HEIGHT);
 const token = new URLSearchParams(location.search).get('token') || '';
+
 const root = document.documentElement;
 const viewer = document.getElementById('viewer');
 const mirror = document.getElementById('mirror');
 const status = document.getElementById('status');
+const toast = document.getElementById('toast');
+const toolbar = document.getElementById('toolbar');
+const fsHandle = document.getElementById('fs-handle');
 const fsBtn = document.getElementById('fs-btn');
+const fitBtn = document.getElementById('fit-btn');
+const modeCabinBtn = document.getElementById('mode-cabin-btn');
+const modeClusterBtn = document.getElementById('mode-cluster-btn');
+const gateCabinBtn = document.getElementById('gate-cabin-btn');
+const gateClusterBtn = document.getElementById('gate-cluster-btn');
 const enterGate = document.getElementById('enter-gate');
 const enterBtn = document.getElementById('enter-btn');
+const enterTitle = document.getElementById('enter-title');
+const enterSub = document.getElementById('enter-sub');
+
+let mode = INITIAL_MODE;
+let clusterAspect = clampAspect(INITIAL_CLUSTER_ASPECT);
+let clusterFit = loadClusterFit();
 let socket = null;
+let socketSerial = 0;
 let activePointer = null;
+let clusterSwipeStart = null;
 let lastMove = 0;
 let wakeLock = null;
+let toolbarOpen = false;
+let toolbarTimer = null;
+let statusTimer = null;
+let toastTimer = null;
+let heartbeatTimer = null;
 
+function clampAspect(val) {
+  return Number.isFinite(val) ? Math.max(1.25, Math.min(3.6, val)) : (CLUSTER_WIDTH / CLUSTER_HEIGHT);
+}
+function loadClusterFit() {
+  try {
+    return localStorage.getItem('truckplay_lan_cluster_fit') === 'cover' ? 'cover' : 'contain';
+  } catch {
+    return 'contain';
+  }
+}
+function saveClusterFit(fit) {
+  try {
+    localStorage.setItem('truckplay_lan_cluster_fit', fit);
+  } catch {}
+}
 function isRotated() {
   return root.dataset?.rotated === '1';
 }
@@ -91,19 +188,101 @@ function supportsFullscreen() {
 function isFullscreen() {
   return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
 }
-function syncFullscreenUi() {
-  if (!fsBtn) return;
-  fsBtn.hidden = !token || !supportsFullscreen() || isFullscreen() || !enterGate?.hidden;
+function showStatus(text, autoHideMs = 0) {
+  clearTimeout(statusTimer);
+  status.hidden = false;
+  status.textContent = text;
+  if (autoHideMs > 0) {
+    statusTimer = setTimeout(() => { status.hidden = true; }, autoHideMs);
+  }
+}
+function showToast(text) {
+  clearTimeout(toastTimer);
+  toast.textContent = text;
+  toast.hidden = false;
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 950);
+}
+function scheduleToolbarAutoHide() {
+  clearTimeout(toolbarTimer);
+  if (!isFullscreen() || !toolbarOpen) return;
+  toolbarTimer = setTimeout(() => {
+    toolbarOpen = false;
+    syncUi();
+  }, 3000);
+}
+function openToolbarInFullscreen() {
+  toolbarOpen = true;
+  syncUi();
+  scheduleToolbarAutoHide();
+}
+function syncUi() {
+  const isCluster = mode === 'cluster';
+  document.title = isCluster ? 'TruckPlay · 数字仪表盘' : 'TruckPlay · 中控屏';
+  modeCabinBtn.setAttribute('aria-pressed', String(!isCluster));
+  modeClusterBtn.setAttribute('aria-pressed', String(isCluster));
+  gateCabinBtn.setAttribute('aria-pressed', String(!isCluster));
+  gateClusterBtn.setAttribute('aria-pressed', String(isCluster));
+  enterTitle.textContent = isCluster ? '点击进入全屏横屏仪表盘' : '点击进入全屏横屏车机';
+  enterSub.textContent = isCluster ? '左右滑动画面切换视图 · 顶部细条可随时切回中控' : '自动隐藏浏览器栏并锁定横屏操作';
+  fitBtn.hidden = !isCluster;
+  fitBtn.textContent = clusterFit === 'cover' ? '铺满' : '完整';
+  fitBtn.setAttribute('aria-pressed', String(clusterFit === 'cover'));
+  const canFs = supportsFullscreen();
+  const fs = isFullscreen();
+  fsBtn.hidden = !canFs;
+  fsBtn.textContent = fs ? '退出全屏' : '全屏';
+  const gateOpen = Boolean(enterGate && !enterGate.hidden);
+  if (!token || gateOpen) {
+    toolbar.hidden = true;
+    fsHandle.hidden = true;
+    return;
+  }
+  if (!fs) {
+    toolbarOpen = false;
+    clearTimeout(toolbarTimer);
+    toolbar.hidden = false;
+    fsHandle.hidden = true;
+  } else {
+    toolbar.hidden = !toolbarOpen;
+    fsHandle.hidden = toolbarOpen;
+  }
+}
+
+function viewerMetrics() {
+  const box = viewer.getBoundingClientRect();
+  const rotated = isRotated();
+  return {
+    box,
+    rotated,
+    width: rotated ? box.height : box.width,
+    height: rotated ? box.width : box.height
+  };
+}
+function updateMirrorLayout() {
+  if (mode === 'cabin') {
+    mirror.style.width = '';
+    mirror.style.height = '';
+    mirror.style.objectFit = 'contain';
+    return;
+  }
+  const { width, height } = viewerMetrics();
+  if (!(width > 0 && height > 0)) return;
+  const scale = clusterFit === 'cover'
+    ? Math.max(width / clusterAspect, height)
+    : Math.min(width / clusterAspect, height);
+  mirror.style.width = Math.round(clusterAspect * scale) + 'px';
+  mirror.style.height = Math.round(scale) + 'px';
+  mirror.style.objectFit = 'fill';
 }
 function updateOrientation() {
   const rotated = window.innerHeight > window.innerWidth;
   const prev = isRotated();
   if (root.dataset) root.dataset.rotated = rotated ? '1' : '0';
-  if (prev !== rotated && activePointer !== null) {
-    activePointer = null;
-    send('cancel');
+  if (prev !== rotated) {
+    cancelActivePointer();
   }
-  syncFullscreenUi();
+  updateMirrorLayout();
+  syncUi();
 }
 async function keepAwake() {
   try {
@@ -134,19 +313,22 @@ async function enterFullscreenAndLandscape() {
     }
   } catch {}
   void keepAwake();
+  toolbarOpen = false;
   updateOrientation();
 }
-
-function viewerMetrics() {
-  const box = viewer.getBoundingClientRect();
-  const rotated = isRotated();
-  return {
-    box,
-    rotated,
-    width: rotated ? box.height : box.width,
-    height: rotated ? box.width : box.height
-  };
+async function toggleFullscreen() {
+  if (isFullscreen()) {
+    try {
+      if (typeof document.exitFullscreen === 'function') await document.exitFullscreen();
+      else if (typeof document.webkitExitFullscreen === 'function') document.webkitExitFullscreen();
+    } catch {}
+    toolbarOpen = false;
+    syncUi();
+  } else {
+    await enterFullscreenAndLandscape();
+  }
 }
+
 function contentRect() {
   const { width, height } = viewerMetrics();
   const imageScale = Math.min(width / VIDEO_WIDTH, height / VIDEO_HEIGHT);
@@ -181,8 +363,30 @@ function send(type, point = { x: 0, y: 0 }) {
   if (socket?.readyState !== WebSocket.OPEN) return;
   socket.send(JSON.stringify({ type, ...point }));
 }
+function sendCommand(type) {
+  if (socket?.readyState !== WebSocket.OPEN) return;
+  socket.send(JSON.stringify({ type }));
+}
+function cancelActivePointer() {
+  if (activePointer !== null && mode === 'cabin') {
+    activePointer = null;
+    send('cancel');
+  } else {
+    activePointer = null;
+  }
+  clusterSwipeStart = null;
+}
+
 function start(event) {
   if (activePointer !== null || event.button !== 0) return;
+  if (mode === 'cluster') {
+    const { box, rotated } = viewerMetrics();
+    activePointer = event.pointerId;
+    clusterSwipeStart = localPoint(event, box, rotated);
+    viewer.setPointerCapture(event.pointerId);
+    event.preventDefault();
+    return;
+  }
   const point = coordinates(event);
   if (!point || point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1) return;
   activePointer = event.pointerId;
@@ -193,6 +397,10 @@ function start(event) {
 }
 function move(event) {
   if (activePointer !== event.pointerId) return;
+  if (mode === 'cluster') {
+    event.preventDefault();
+    return;
+  }
   const time = performance.now();
   if (time - lastMove < 16) return;
   lastMove = time;
@@ -202,6 +410,29 @@ function move(event) {
 }
 function end(event, cancel = false) {
   if (activePointer !== event.pointerId) return;
+  if (mode === 'cluster') {
+    const startPt = clusterSwipeStart;
+    activePointer = null;
+    clusterSwipeStart = null;
+    if (viewer.hasPointerCapture(event.pointerId)) viewer.releasePointerCapture(event.pointerId);
+    if (!cancel && startPt) {
+      const { box, rotated } = viewerMetrics();
+      const endPt = localPoint(event, box, rotated);
+      const dx = endPt.x - startPt.x;
+      const dy = endPt.y - startPt.y;
+      if (Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+        if (dx < 0) {
+          sendCommand('clusterCycle');
+          showToast('下一视图');
+        } else {
+          sendCommand('clusterCyclePrev');
+          showToast('上一视图');
+        }
+      }
+    }
+    event.preventDefault();
+    return;
+  }
   const point = coordinates(event);
   activePointer = null;
   if (viewer.hasPointerCapture(event.pointerId)) viewer.releasePointerCapture(event.pointerId);
@@ -211,13 +442,89 @@ function end(event, cancel = false) {
   event.preventDefault();
 }
 
-for (const control of [enterGate, enterBtn, fsBtn]) {
+function connectMode() {
+  if (!token) return;
+  cancelActivePointer();
+  const serial = ++socketSerial;
+  if (socket) {
+    try { socket.close(); } catch {}
+    socket = null;
+  }
+  clearInterval(heartbeatTimer);
+  const streamPath = mode === 'cluster' ? '/cluster/stream' : '/stream';
+  const wsPath = mode === 'cluster' ? '/cluster/ws' : '/ws';
+  showStatus(mode === 'cluster' ? '正在连接数字仪表盘…' : '正在连接中控屏…');
+  mirror.src = streamPath + '?token=' + encodeURIComponent(token);
+  updateMirrorLayout();
+
+  const ws = new WebSocket('ws://' + location.host + wsPath + '?token=' + encodeURIComponent(token));
+  socket = ws;
+  ws.onopen = () => {
+    if (serial !== socketSerial) return;
+    showStatus(mode === 'cluster' ? '已连接 · 数字仪表盘' : '已连接 · TruckPlay 镜像', 1800);
+  };
+  ws.onmessage = event => {
+    if (serial !== socketSerial || typeof event.data !== 'string') return;
+    try {
+      const msg = JSON.parse(event.data);
+      if (msg?.type === 'clusterMeta' && typeof msg.aspect === 'number') {
+        clusterAspect = clampAspect(msg.aspect);
+        updateMirrorLayout();
+      }
+    } catch {}
+  };
+  ws.onclose = () => {
+    if (serial !== socketSerial) return;
+    activePointer = null;
+    clusterSwipeStart = null;
+    showStatus(mode === 'cabin' ? '触控连接已断开（可刷新或切换）' : '控制连接已断开，请刷新页面');
+  };
+  ws.onerror = () => {
+    if (serial !== socketSerial) return;
+    showStatus('连接失败：检查电脑防火墙与配对地址');
+  };
+  heartbeatTimer = setInterval(() => {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'ping' }));
+    }
+  }, 1000);
+}
+
+function switchMode(nextMode) {
+  if (nextMode !== 'cabin' && nextMode !== 'cluster') return;
+  if (nextMode === mode) {
+    scheduleToolbarAutoHide();
+    return;
+  }
+  mode = nextMode;
+  try {
+    const nextPath = (mode === 'cluster' ? '/cluster' : '/') + (token ? '?token=' + encodeURIComponent(token) : '');
+    history.replaceState(null, '', nextPath);
+  } catch {}
+  syncUi();
+  scheduleToolbarAutoHide();
+  if (token) connectMode();
+}
+
+for (const control of [enterGate, enterBtn, toolbar, fsHandle]) {
   if (!control) continue;
   control.addEventListener('pointerdown', event => event.stopPropagation());
   control.addEventListener('pointerup', event => event.stopPropagation());
 }
-enterGate?.addEventListener('click', () => { void enterFullscreenAndLandscape(); });
-fsBtn?.addEventListener('click', () => { void enterFullscreenAndLandscape(); });
+enterBtn?.addEventListener('click', () => { void enterFullscreenAndLandscape(); });
+fsBtn?.addEventListener('click', () => { scheduleToolbarAutoHide(); void toggleFullscreen(); });
+fsHandle?.addEventListener('click', () => { openToolbarInFullscreen(); });
+modeCabinBtn?.addEventListener('click', () => switchMode('cabin'));
+modeClusterBtn?.addEventListener('click', () => switchMode('cluster'));
+gateCabinBtn?.addEventListener('click', () => switchMode('cabin'));
+gateClusterBtn?.addEventListener('click', () => switchMode('cluster'));
+fitBtn?.addEventListener('click', () => {
+  clusterFit = clusterFit === 'cover' ? 'contain' : 'cover';
+  saveClusterFit(clusterFit);
+  updateMirrorLayout();
+  syncUi();
+  scheduleToolbarAutoHide();
+});
 
 viewer.addEventListener('pointerdown', start);
 viewer.addEventListener('pointermove', move);
@@ -229,29 +536,21 @@ window.addEventListener('resize', updateOrientation);
 window.addEventListener('orientationchange', updateOrientation);
 document.addEventListener('fullscreenchange', updateOrientation);
 document.addEventListener('webkitfullscreenchange', updateOrientation);
-window.addEventListener('blur', () => {
-  if (activePointer !== null) { activePointer = null; send('cancel'); }
-});
+window.addEventListener('blur', cancelActivePointer);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && activePointer !== null) { activePointer = null; send('cancel'); }
+  if (document.hidden) cancelActivePointer();
   if (!document.hidden && isFullscreen()) { void keepAwake(); }
 });
 
 updateOrientation();
 if (!token) {
-  status.textContent = '缺少配对令牌，请从 Companion 复制完整配对链接';
+  showStatus('缺少配对令牌，请从 Companion 复制完整配对链接');
 } else {
   if (supportsFullscreen() && !isFullscreen() && enterGate) {
     enterGate.hidden = false;
   }
-  syncFullscreenUi();
-  mirror.src = '/stream?token=' + encodeURIComponent(token);
-  socket = new WebSocket('ws://' + location.host + '/ws?token=' + encodeURIComponent(token));
-  socket.onopen = () => { status.textContent = '已连接 · TruckPlay 镜像'; setTimeout(() => { if (socket.readyState === WebSocket.OPEN) status.hidden = true; }, 1800); };
-  socket.onclose = () => { activePointer = null; status.hidden = false; status.textContent = '触控连接已断开，请刷新页面'; };
-  socket.onerror = () => { status.hidden = false; status.textContent = '连接失败：检查电脑防火墙与配对地址'; };
-  // The server releases held buttons if these heartbeats stop for 3 seconds.
-  setInterval(() => { if (socket.readyState === WebSocket.OPEN) send('ping'); }, 1000);
+  syncUi();
+  connectMode();
 }
 </script>
 </body>
