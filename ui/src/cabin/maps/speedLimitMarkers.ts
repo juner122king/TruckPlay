@@ -1,6 +1,7 @@
 import maplibregl from 'maplibre-gl'
 import { useLive } from '../state/store'
 import { CORRIDOR_MIN_ZOOM, isPointInsideViewport, removeUnusedMarkers, type ViewportSize } from './corridor'
+import { pointOnRouteSpan } from './guidanceDistance'
 import { toLngLat } from './projection'
 import {
   SPEED_LIMIT_MARKER_MAX_M,
@@ -88,6 +89,8 @@ export function createSpeedLimitMarkerPool(): SpeedLimitMarkerPool {
   return { markers, elements }
 }
 
+const BADGE_DYNAMIC_CLASSES = ['dir-down', 'dir-up', 'overspeed', 'american', 'three-digits'] as const
+
 function setDirectionClass(
   el: HTMLElement,
   direction: SpeedLimitDirection,
@@ -95,6 +98,15 @@ function setDirectionClass(
   american: boolean,
   limit: number,
 ) {
+  // Preserve MapLibre's marker classes (`maplibregl-marker`, `maplibregl-marker-anchor-*`) so positioning and z-index stay intact.
+  if (el.classList) {
+    el.classList.remove(...BADGE_DYNAMIC_CLASSES)
+    el.classList.add('speed-limit-badge', direction === 'down' ? 'dir-down' : 'dir-up')
+    if (overspeed) el.classList.add('overspeed')
+    if (american) el.classList.add('american')
+    if (limit >= 100) el.classList.add('three-digits')
+    return
+  }
   const cls = [
     'speed-limit-badge',
     direction === 'down' ? 'dir-down' : 'dir-up',
@@ -154,7 +166,9 @@ export function syncSpeedLimitMarkers(
 
   for (let i = 0; i < candidates.length && used < MAX_MARKERS; i++) {
     const item = candidates[i]
-    const { x, z } = item.change
+    const routePoint = pointOnRouteSpan(route, item.change.span, item.change.t)
+    const x = routePoint ? routePoint[0] : item.change.x
+    const z = routePoint ? routePoint[1] : item.change.z
     if (!Number.isFinite(x) || !Number.isFinite(z)) continue
     const lngLat = toLngLat(x, z)
     if (!isPointInsideViewport(map, lngLat, 50, viewport)) continue

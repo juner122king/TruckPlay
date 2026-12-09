@@ -284,3 +284,32 @@ export function physicalGuidanceFor(state: GuidanceState): Guidance | null {
     ? guidanceOf(distances.distances, state.route.maneuvers, state.routeNext, distances.distanceLeft)
     : null
 }
+
+/**
+ * Evaluates a point along the drawn (path- and shift-adjusted) route polyline for `span` at
+ * normalized arc-length `t` in `[0, 1]`. Returns `null` when route geometry is unavailable.
+ */
+export function pointOnRouteSpan(route: GuidanceRoute | null, span: number, t: number): Point | null {
+  if (!route || !Number.isInteger(span) || !Number.isFinite(t)) return null
+  const geometry = cachedOf(route).geometry
+  if (!geometry || span < 0 || span >= geometry.spans.length) return null
+  const line = geometry.spans[span]
+  const rem = geometry.remaining[span]
+  if (line.length === 0) return null
+  if (line.length === 1 || t <= 0) return line[0]
+  if (t >= 1) return line[line.length - 1]
+  const total = rem[0]
+  if (!(total > 0)) return line[0]
+  const targetRem = total * (1 - t)
+  for (let i = 0; i < line.length - 1; i++) {
+    const startRem = rem[i]
+    const endRem = rem[i + 1]
+    if (targetRem <= startRem && targetRem >= endRem) {
+      const segLen = startRem - endRem
+      if (!(segLen > 0)) return line[i]
+      const u = (startRem - targetRem) / segLen
+      return [line[i][0] + (line[i + 1][0] - line[i][0]) * u, line[i][1] + (line[i + 1][1] - line[i][1]) * u]
+    }
+  }
+  return line[line.length - 1]
+}

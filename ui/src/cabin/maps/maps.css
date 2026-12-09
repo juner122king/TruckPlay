@@ -2012,7 +2012,9 @@
 
 .speed-limit-badge {
   --limit-accent: #ff9f0a;
+  display: inline-flex;
   pointer-events: none;
+  user-select: none;
   z-index: 3;
 }
 
@@ -2121,6 +2123,111 @@
   height: 21px;
   min-width: 22px;
   padding: 0 3px;
+}
+
+/* Full-screen navigation map only (.map-navigation): enlarge on-map markers uniformly to 42px height while
+   keeping Dashboard small-tile markers compact. */
+.map-navigation :is(.traffic-light-pin, .speed-camera-pin, .speed-limit-pin) {
+  height: 42px;
+  border-radius: 14px;
+}
+
+.map-navigation :is(.traffic-light-pin, .speed-camera-pin, .speed-limit-pin)::after {
+  bottom: -6px;
+  width: 10px;
+  height: 10px;
+}
+
+.map-navigation
+  :is(
+    .traffic-light-badge.urgent .traffic-light-pin,
+    .speed-camera-badge.overspeed .speed-camera-pin,
+    .speed-limit-badge.overspeed .speed-limit-pin
+  )::before {
+  border-radius: 15px;
+}
+
+.map-navigation .traffic-light-pin {
+  gap: 7px;
+  padding: 4px 11px 5px 6px;
+}
+
+.map-navigation .traffic-light-badge.no-timer .traffic-light-pin {
+  padding: 5px 7px;
+}
+
+.map-navigation .traffic-light-housing {
+  width: 17px;
+  height: 30px;
+  padding: 2.5px;
+  border-radius: 8.5px;
+}
+
+.map-navigation .traffic-lamp {
+  width: 7px;
+  height: 7px;
+}
+
+.map-navigation .traffic-light-timer-box {
+  min-width: 22px;
+}
+
+.map-navigation .traffic-light-timer {
+  font-size: 22px;
+}
+
+.map-navigation .traffic-light-progress {
+  left: 9px;
+  right: 9px;
+  height: 2.5px;
+}
+
+.map-navigation .speed-camera-pin {
+  gap: 6px;
+  padding: 4px 11px 5px 9px;
+}
+
+.map-navigation .speed-camera-badge.no-limit .speed-camera-pin {
+  padding: 4px 10px 5px;
+}
+
+.map-navigation .speed-camera-icon {
+  width: 24px;
+  height: 24px;
+}
+
+.map-navigation .speed-camera-limit {
+  font-size: 19px;
+}
+
+.map-navigation .speed-limit-pin {
+  gap: 5px;
+  padding: 4px 8px 4px 6px;
+}
+
+.map-navigation .speed-limit-pin-dir {
+  width: 16px;
+  height: 16px;
+}
+
+.map-navigation .speed-limit-pin-sign {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 3px;
+  border-width: 3px;
+  font-size: 14.5px;
+}
+
+.map-navigation .speed-limit-badge.three-digits .speed-limit-pin-sign {
+  font-size: 12px;
+}
+
+.map-navigation .speed-limit-badge.american .speed-limit-pin-sign {
+  border-radius: 5px;
+  border-width: 2px;
+  height: 27px;
+  min-width: 28px;
+  padding: 0 4px;
 }
 
 .appearance-light .free-drive-signal .traffic-pill.traffic-red {
@@ -4033,6 +4140,69 @@
   background: transparent;
   border-color: transparent;
   padding: 3px 9px 4px 7px;
+}
+
+/* Full-screen navigation HUD alert pills: +20% scale while Dashboard compact pills remain untouched. */
+.map-navigation .nav-alert-pill {
+  padding: 6px 7px;
+}
+
+.map-navigation .free-drive-signal {
+  padding: 6px;
+}
+
+.map-navigation :is(.nav-alert-pill, .free-drive-signal) .speed-limit-pill {
+  gap: 7px;
+  padding: 4px 11px 4px 9px;
+}
+
+.map-navigation :is(.nav-alert-pill, .free-drive-signal) .speed-camera-pill {
+  gap: 7px;
+  padding: 4px 11px 5px 9px;
+}
+
+.map-navigation .speed-limit-pill-dir {
+  width: 17px;
+  height: 17px;
+}
+
+.map-navigation .speed-limit-pill-sign {
+  min-width: 29px;
+  height: 29px;
+  padding: 0 3.5px;
+  border-width: 3px;
+  font-size: 14px;
+}
+
+.map-navigation .speed-limit-pill-sign.three-digits {
+  font-size: 12px;
+}
+
+.map-navigation .speed-limit-pill-sign.american {
+  border-radius: 6px;
+  border-width: 2px;
+  min-width: 28px;
+  height: 26px;
+  padding: 0 5px;
+}
+
+.map-navigation :is(.speed-limit-pill-label, .speed-camera-pill-label) {
+  font-size: clamp(14.5px, calc(16.5px * var(--text-scale, 1)), 21px);
+}
+
+.map-navigation :is(.speed-limit-pill-distance, .speed-camera-pill-distance) {
+  font-size: clamp(14px, calc(16px * var(--text-scale, 1)), 21px);
+}
+
+.map-navigation .speed-camera-pill-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.map-navigation .speed-camera-pill-limit {
+  min-width: 24px;
+  padding: 2.5px 7px;
+  font-size: clamp(14px, calc(16px * var(--text-scale, 1)), 20px);
 }
 
 .appearance-light .nav-alert-pill .speed-limit-pill {
