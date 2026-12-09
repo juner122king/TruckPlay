@@ -3,6 +3,11 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.4.2 (2026-12-09)
+- **数字仪表盘新增发动机制动挡位指示**：数字仪表盘顶部警示栏现可实时显示发动机制动（缸内制动）启用状态与当前挡位，制动状态一目了然。
+- **地图限速标记位置修复与全屏提示放大**：修正导航沿途限速标记在地图上的定位偏移，并放大全屏导航界面中的限速与测速等安全提示卡片，行车查看更醒目。
+- Added real-time engine brake stage indication to the Digital Instrument Cluster warning strip, fixed speed limit marker positioning along navigation routes, and enlarged safety alerts in full-screen navigation mode for clearer visibility while driving.
+
 ## 1.4.1 (2026-12-08)
 - **桌面伴侣界面全面重组与自适应布局**：将桌面端设置窗口重新梳理为六大清晰板块（状态总览、外观与控制、地图、媒体账号、通用与性能、游戏与支持），放大默认窗口尺寸并支持窄屏自适应排布；新增手机远程连接专属弹窗，扫码配对更直观便捷。
 - **手机局域网数字仪表盘投屏与独立连接**：手机远程连接（Mobile WebUI）新增「数字仪表盘」独立投屏连接，支持同时用两台移动设备分别扫码查看中控屏与全液晶数字仪表盘，并支持手机端流畅高帧率显示与触控/手势切换视图。
