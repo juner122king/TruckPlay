@@ -82,6 +82,8 @@ export interface Telemetry {
   retarderLevel?: number
   retarderSteps?: number
   motorBrake?: boolean
+  motorBrakeLevel?: number
+  motorBrakeSteps?: number
   effectiveThrottle?: number
   effectiveBrake?: number
   hazardWarning?: boolean

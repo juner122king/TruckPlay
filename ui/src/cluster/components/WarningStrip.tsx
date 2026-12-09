@@ -44,6 +44,8 @@ function readWarningFlags(state: ClusterState) {
       beam: 0,
       retarderLevel: 0,
       motorBrake: false,
+      motorBrakeLevel: 0,
+      motorBrakeSteps: 0,
       differentialLock: false,
       liftAxleIndicator: false,
       trailerLiftAxleIndicator: false,
@@ -74,6 +76,8 @@ function readWarningFlags(state: ClusterState) {
     beam,
     retarderLevel: t.retarderLevel ?? 0,
     motorBrake: Boolean(t.motorBrake),
+    motorBrakeLevel: t.motorBrakeLevel ?? 0,
+    motorBrakeSteps: t.motorBrakeSteps ?? 0,
     differentialLock: Boolean(t.differentialLock),
     liftAxleIndicator: Boolean(t.liftAxleIndicator),
     trailerLiftAxleIndicator: Boolean(t.trailerLiftAxleIndicator),
@@ -89,7 +93,7 @@ function readWarningFlags(state: ClusterState) {
   }
 }
 
-function areWarningPropsEqual(prev: Props, next: Props): boolean {
+export function areWarningPropsEqual(prev: Props, next: Props): boolean {
   const a = readWarningFlags(prev.state)
   const b = readWarningFlags(next.state)
   return (
@@ -101,6 +105,8 @@ function areWarningPropsEqual(prev: Props, next: Props): boolean {
     a.beam === b.beam &&
     a.retarderLevel === b.retarderLevel &&
     a.motorBrake === b.motorBrake &&
+    a.motorBrakeLevel === b.motorBrakeLevel &&
+    a.motorBrakeSteps === b.motorBrakeSteps &&
     a.differentialLock === b.differentialLock &&
     a.liftAxleIndicator === b.liftAxleIndicator &&
     a.trailerLiftAxleIndicator === b.trailerLiftAxleIndicator &&
@@ -122,6 +128,8 @@ export const WarningStrip = memo(function WarningStrip({ state }: Props) {
   if (f.empty) {
     return <div className="cl-warning-strip" />
   }
+
+  const showMotorBrakeStage = f.motorBrakeLevel > 0 && f.motorBrakeSteps > 1
 
   return (
     <div className="cl-warning-strip">
@@ -156,8 +164,12 @@ export const WarningStrip = memo(function WarningStrip({ state }: Props) {
             </span>
           )}
           {f.motorBrake && (
-            <span className="cl-lamp cl-lamp-amber" title="Engine Brake">
+            <span
+              className="cl-lamp cl-lamp-amber"
+              title={showMotorBrakeStage ? `Engine Brake ${f.motorBrakeLevel}` : 'Engine Brake'}
+            >
               <EngineBrakeGlyph className="cl-lamp-svg" />
+              {showMotorBrakeStage && <span className="cl-lamp-num">{f.motorBrakeLevel}</span>}
             </span>
           )}
           {f.differentialLock && (

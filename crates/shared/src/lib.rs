@@ -31,7 +31,7 @@ pub fn bridge_name() -> String {
     format!("Local\\WestPlay.Bridge.v{BRIDGE_VERSION}")
 }
 pub const BRIDGE_MAGIC: u32 = u32::from_le_bytes(*b"WPB7");
-pub const BRIDGE_VERSION: u32 = 36;
+pub const BRIDGE_VERSION: u32 = 37;
 
 /// Size of the app's frames, and the base size of the screen textures in the mod (`westplay_setup::game_mod`
 /// builds them from these).
@@ -1015,10 +1015,12 @@ pub struct Telemetry {
     pub forward_gears: u32,
     /// Transmission shifter mode: 0 = automatic/arcade, 1 = sequential, 2 = h-shifter.
     pub shifter_type: u8,
-    /// Retarder active step and total step count, plus engine brake state.
+    /// Retarder active step and total step count, plus engine brake state, active step, and total step count.
     pub retarder_level: u32,
     pub retarder_steps: u32,
     pub motor_brake: bool,
+    pub motor_brake_level: u32,
+    pub motor_brake_steps: u32,
     /// Effective simulated throttle and brake pedal values (`0..=1`).
     pub effective_throttle: f32,
     pub effective_brake: f32,

@@ -85,6 +85,7 @@ struct TelemetryState {
     trailer_length: f32,
     truck_id: FixedStr<64>,
     native_camera_truck: bool,
+    motor_brake_sdk: bool,
 }
 
 impl TelemetryState {
@@ -115,6 +116,7 @@ static STATE: LazyLock<Mutex<TelemetryState>> = LazyLock::new(|| {
         trailer_length: 0.0,
         truck_id: FixedStr::default(),
         native_camera_truck: false,
+        motor_brake_sdk: false,
     })
 });
 
@@ -350,6 +352,15 @@ unsafe fn on_game_event(event: u32, info: *const c_void) {
                     state.snapshot.camera_x = camera_x;
                     state.snapshot.camera_y = camera_y;
                     state.snapshot.camera_z = camera_z;
+                    if let Some(mb) = crate::motor_brake::read() {
+                        state.snapshot.motor_brake = state.motor_brake_sdk || mb.active;
+                        state.snapshot.motor_brake_level = mb.level;
+                        state.snapshot.motor_brake_steps = mb.steps;
+                    } else {
+                        state.snapshot.motor_brake = state.motor_brake_sdk;
+                        state.snapshot.motor_brake_level = 0;
+                        state.snapshot.motor_brake_steps = 0;
+                    }
                     bridge.plugin.telemetry.write(&state.snapshot);
                 }
                 let electrics = state.snapshot.electric_enabled;
@@ -783,7 +794,10 @@ unsafe fn on_channel_value(value: *const ScsValue, context: *mut c_void) {
             Field::BatteryVoltageWarning => s.battery_voltage_warning = value.bool(),
             Field::Odometer => s.odometer = value.float(),
             Field::RetarderLevel => s.retarder_level = value.u32(),
-            Field::MotorBrake => s.motor_brake = value.bool(),
+            Field::MotorBrake => {
+                state.motor_brake_sdk = value.bool();
+                state.snapshot.motor_brake = state.motor_brake_sdk;
+            }
             Field::EffectiveThrottle => s.effective_throttle = value.float(),
             Field::EffectiveBrake => s.effective_brake = value.float(),
             Field::HazardWarning => s.hazard_warning = value.bool(),
@@ -880,7 +894,12 @@ fn reset(state: &mut TelemetryState, field: Field) {
         Field::BatteryVoltageWarning => s.battery_voltage_warning = d.battery_voltage_warning,
         Field::Odometer => s.odometer = d.odometer,
         Field::RetarderLevel => s.retarder_level = d.retarder_level,
-        Field::MotorBrake => s.motor_brake = d.motor_brake,
+        Field::MotorBrake => {
+            state.motor_brake_sdk = d.motor_brake;
+            state.snapshot.motor_brake = d.motor_brake;
+            state.snapshot.motor_brake_level = d.motor_brake_level;
+            state.snapshot.motor_brake_steps = d.motor_brake_steps;
+        }
         Field::EffectiveThrottle => s.effective_throttle = d.effective_throttle,
         Field::EffectiveBrake => s.effective_brake = d.effective_brake,
         Field::HazardWarning => s.hazard_warning = d.hazard_warning,

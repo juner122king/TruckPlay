@@ -16,6 +16,7 @@ mod keybinds;
 mod keyboard;
 mod log;
 mod mod_mount;
+mod motor_brake;
 mod navigation;
 mod screens;
 mod scs;
@@ -86,6 +87,7 @@ unsafe fn init(version: u32, params: *const TelemetryInitParamsV100) -> i32 {
 
         telemetry::register(params);
         camera::locate();
+        motor_brake::locate();
         traffic::locate();
         // WestPlay's screen mod, before the game mounts the profile's mods.
         mod_mount::mount(&game_id);
