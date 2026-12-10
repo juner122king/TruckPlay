@@ -3,6 +3,10 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.4.3 (2026-12-10)
+- **导航左上角指引卡片与车道图标优化**：重新梳理导航界面左上角转向指引卡片的布局，并优化车道指引图标，路口转向与车道信息更清晰易读。
+- Refined the top-left navigation guidance card layout and lane guidance icons for clearer turn and lane information.
+
 ## 1.4.2 (2026-12-09)
 - **数字仪表盘新增发动机制动挡位指示**：数字仪表盘顶部警示栏现可实时显示发动机制动（缸内制动）启用状态与当前挡位，制动状态一目了然。
 - **地图限速标记位置修复与全屏提示放大**：修正导航沿途限速标记在地图上的定位偏移，并放大全屏导航界面中的限速与测速等安全提示卡片，行车查看更醒目。
