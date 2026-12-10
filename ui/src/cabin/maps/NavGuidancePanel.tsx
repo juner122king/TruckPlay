@@ -51,10 +51,13 @@ export interface NavGuidancePanelViewProps {
 
 /**
  * Pure presentation for the standalone Maps app's unified top-left navigation HUD:
- * 1. Frosted slate-teal main card (maneuver + distance + inline "then" / trip summary with +1 day /
- *    fuel range forecast + Exit button / flush bottom route progress bar with vehicle marker).
- * 2. Detached floating lane guidance bar directly underneath when lane hints are active.
- * 3. Lightweight fixed speed-camera warning pill when approaching a camera (traffic lights stay map-only).
+ * 1. Compact two-zone frosted slate-teal main card:
+ *    - Upper primary guidance zone: maneuver glyph well + distance/instruction + inline "then" pill.
+ *    - Lower tinted trip zone: full-bleed next-stop strip (when waypoints exist), edge-aligned
+ *      trip metrics (distance · time | ETA +day), concise fuel forecast + Exit/On-job action,
+ *      and flush bottom route progress bar with vehicle marker.
+ * 2. Detached adaptive-width floating lane guidance bar directly underneath when lane hints are active.
+ * 3. Lightweight speed-limit / speed-camera warning pills when approaching alerts.
  */
 export function NavGuidancePanelView({
   shown,
@@ -78,7 +81,7 @@ export function NavGuidancePanelView({
   if (!shown && !trip) return null
 
   const progress = Math.max(0, Math.min(100, trip?.progressPercent ?? 0))
-  const markerLeft = `clamp(10px, ${progress}%, calc(100% - 10px))`
+  const markerLeft = `clamp(7px, ${progress}%, calc(100% - 7px))`
   const activeStep =
     shown ?? (trip ? { key: 'route-fallback', step: FALLBACK_STEP, distance: trip.distance, then: null } : null)
   const stopTitleFor = (step: Step) =>
@@ -94,8 +97,8 @@ export function NavGuidancePanelView({
             : text.apps.maps
         }
       >
-        <div className="nav-main-body">
-          {activeStep && (
+        {activeStep && (
+          <div className="nav-primary-zone">
             <div className="nav-maneuver-row">
               <div className="nav-step-stack">
                 {leaving && (
@@ -113,88 +116,97 @@ export function NavGuidancePanelView({
                   aria-label={`${text.nav.thenShort} ${instructionFor(activeStep.then, text, stopTitleFor(activeStep.then))}`}
                 >
                   <span className="nav-then-label">{text.nav.thenShort}</span>
-                  <ManeuverGlyph step={activeStep.then} size={22} />
+                  <ManeuverGlyph step={activeStep.then} size={19} />
                 </div>
               )}
             </div>
-          )}
+          </div>
+        )}
 
-          {waypoints && !closing && <NextStopStrip waypoints={waypoints} text={text} onOpenOverview={onOpenOverview} />}
+        {(trip || (waypoints && !closing)) && (
+          <div className="nav-trip-zone">
+            {waypoints && !closing && (
+              <NextStopStrip waypoints={waypoints} text={text} onOpenOverview={onOpenOverview} />
+            )}
 
-          {trip && (
-            <>
-              <div className={`nav-trip-metrics${waypoints ? ' has-waypoints' : ''}`}>
-                {waypoints && (
-                  <span className="nav-dest-flag" role="img" aria-label={text.destination} title={text.destination}>
-                    <DestFlagMiniGlyph />
+            {trip && (
+              <div className="nav-trip-footer">
+                <div className={`nav-trip-metrics${waypoints ? ' has-waypoints' : ''}`}>
+                  <span className="nav-trip-primary">
+                    {waypoints && (
+                      <span className="nav-dest-flag" role="img" aria-label={text.destination} title={text.destination}>
+                        <DestFlagMiniGlyph />
+                      </span>
+                    )}
+                    <span className="nav-metric nav-metric-distance">{trip.distance}</span>
+                    <span className="nav-metric-dot" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="nav-metric nav-metric-time">{trip.totalTime}</span>
                   </span>
-                )}
-                <span className="nav-metric nav-metric-distance">{trip.distance}</span>
-                <span className="nav-metric nav-metric-time">{trip.totalTime}</span>
-                <span className={`nav-metric nav-metric-eta${trip.arrivalDayDelta > 0 ? ' is-cross-day' : ''}`}>
-                  <span className="nav-eta-time">{trip.arrival}</span>
-                  {trip.arrivalDayDelta > 0 && <sup className="nav-day-delta">+{trip.arrivalDayDelta}</sup>}
-                  <span className="nav-eta-suffix">{text.arrival}</span>
-                </span>
+                  <span className={`nav-metric nav-metric-eta${trip.arrivalDayDelta > 0 ? ' is-cross-day' : ''}`}>
+                    <span className="nav-eta-time">{trip.arrival}</span>
+                    {trip.arrivalDayDelta > 0 && <sup className="nav-day-delta">+{trip.arrivalDayDelta}</sup>}
+                    <span className="nav-eta-suffix">{text.arrival}</span>
+                  </span>
+                </div>
+
+                <div
+                  className="nav-progress-bar"
+                  role="progressbar"
+                  aria-valuenow={progress}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label={text.arrival}
+                >
+                  <div className="nav-progress-track" aria-hidden="true">
+                    <div className="nav-progress-done" style={{ width: `${progress}%` }} />
+                    <div className="nav-progress-remaining" />
+                  </div>
+                  {waypoints?.progressStops.map((stop) => (
+                    <span
+                      key={stop.number}
+                      className={`nav-progress-stop${stop.isNext ? ' is-next' : ''}`}
+                      style={{ left: `clamp(6px, ${stop.percent}%, calc(100% - 6px))` }}
+                      aria-hidden="true"
+                    />
+                  ))}
+                  <span className="nav-progress-marker" style={{ left: markerLeft }} aria-hidden="true">
+                    <svg viewBox="0 0 16 16">
+                      <path d="M5.2 4.2 12.2 8 5.2 11.8 7 8Z" fill="currentColor" />
+                    </svg>
+                  </span>
+                </div>
+
+                <div className="nav-status-row">
+                  <FuelRangeCallout trip={trip} busyFuel={busyFuel} text={text} onQuickFuel={onQuickFuel} />
+
+                  {trip.onJob ? (
+                    <button
+                      type="button"
+                      className="nav-exit-btn is-locked"
+                      aria-disabled="true"
+                      title={text.destinations.jobLocked}
+                      onClick={onLockedExit}
+                    >
+                      <LockMiniGlyph />
+                      <span>{text.nav.onJobShort}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="nav-exit-btn"
+                      aria-disabled={endingRoute || undefined}
+                      onClick={() => {
+                        if (!endingRoute) onEndRoute?.()
+                      }}
+                    >
+                      {text.nav.exit}
+                    </button>
+                  )}
+                </div>
               </div>
-
-              <div className="nav-status-row">
-                <FuelRangeCallout trip={trip} busyFuel={busyFuel} text={text} onQuickFuel={onQuickFuel} />
-
-                {trip.onJob ? (
-                  <button
-                    type="button"
-                    className="nav-exit-btn is-locked"
-                    aria-disabled="true"
-                    title={text.destinations.jobLocked}
-                    onClick={onLockedExit}
-                  >
-                    <LockMiniGlyph />
-                    <span>{text.nav.onJobShort}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="nav-exit-btn"
-                    aria-disabled={endingRoute || undefined}
-                    onClick={() => {
-                      if (!endingRoute) onEndRoute?.()
-                    }}
-                  >
-                    {text.nav.exit}
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-
-        {trip && (
-          <div
-            className="nav-progress-bar"
-            role="progressbar"
-            aria-valuenow={progress}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label={text.arrival}
-          >
-            <div className="nav-progress-track" aria-hidden="true">
-              <div className="nav-progress-done" style={{ width: `${progress}%` }} />
-              <div className="nav-progress-remaining" />
-            </div>
-            {waypoints?.progressStops.map((stop) => (
-              <span
-                key={stop.number}
-                className={`nav-progress-stop${stop.isNext ? ' is-next' : ''}`}
-                style={{ left: `clamp(8px, ${stop.percent}%, calc(100% - 8px))` }}
-                aria-hidden="true"
-              />
-            ))}
-            <span className="nav-progress-marker" style={{ left: markerLeft }} aria-hidden="true">
-              <svg viewBox="0 0 16 16">
-                <path d="M5.2 4.2 12.2 8 5.2 11.8 7 8Z" fill="currentColor" />
-              </svg>
-            </span>
+            )}
           </div>
         )}
       </article>
@@ -238,7 +250,7 @@ function ManeuverRowContent({
   return (
     <>
       <div className="nav-maneuver-icon" data-now={isNow || undefined} data-stop={isStop || undefined}>
-        <ManeuverGlyph step={shown.step} size={52} />
+        <ManeuverGlyph step={shown.step} size={36} />
       </div>
       <div className="nav-maneuver-copy">
         <div className="nav-distance-line" data-now={isNow || undefined}>
@@ -318,7 +330,7 @@ function FuelRangeCallout({
           if (!busyFuel) onQuickFuel?.()
         }}
       >
-        <FuelGaugeGlyph />
+        <FuelPumpGlyph />
         <span className="nav-fuel-text">
           {busyFuel ? text.destinations.quickStops.searching : text.nav.fuelInsufficient}
         </span>
@@ -335,7 +347,7 @@ function FuelRangeCallout({
           if (!busyFuel) onQuickFuel?.()
         }}
       >
-        <FuelGaugeGlyph />
+        <FuelPumpGlyph />
         <span className="nav-fuel-text">
           {busyFuel ? text.destinations.quickStops.searching : text.nav.fuelLow(trip.fuelRemainingText)}
         </span>
@@ -345,7 +357,7 @@ function FuelRangeCallout({
   if (trip.fuelStatus === 'ok' && trip.fuelRemainingText) {
     return (
       <span className="nav-fuel-info fuel-ok">
-        <FuelGaugeGlyph />
+        <FuelPumpGlyph />
         <span className="nav-fuel-text">{text.nav.fuelRemaining(trip.fuelRemainingText)}</span>
       </span>
     )
@@ -508,12 +520,12 @@ function DestFlagMiniGlyph() {
   )
 }
 
-function FuelGaugeGlyph() {
+function FuelPumpGlyph() {
   return (
     <svg className="nav-fuel-icon" viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="2.5" y="6.5" width="16.5" height="11" rx="2.4" />
-      <path d="M19 10h1.6a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H19" />
-      <rect className="nav-fuel-bar" x="5.2" y="9.2" width="7.2" height="5.6" rx="1" />
+      <path d="M5 20V6.5A2.5 2.5 0 0 1 7.5 4h5A2.5 2.5 0 0 1 15 6.5V20M3.5 20h13" />
+      <path d="M7.5 8h5v4h-5z" />
+      <path d="M15 9.5h1.5a2 2 0 0 1 2 2v4a1.5 1.5 0 0 0 3 0v-5l-2.5-2.5" />
     </svg>
   )
 }

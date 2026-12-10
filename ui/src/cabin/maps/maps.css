@@ -2321,7 +2321,7 @@
 
 .lane-guidance-lane {
   position: relative;
-  color: rgb(220 246 244 / 0.46);
+  color: #dcf6f4;
   padding: 3px 6px 6px;
   flex: 0 1 52px;
   min-width: 28px;
@@ -2343,13 +2343,30 @@
 .lane-guidance-lane svg {
   display: block;
   width: 100%;
-  max-width: 38px;
-  height: 32px;
+  max-width: 36px;
+  height: 30px;
   margin: auto;
+  opacity: 0.44;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2.7;
+  stroke-width: 4.2;
   stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: opacity 180ms var(--motion-ease);
+}
+
+.lane-arrow-stem {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 4.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lane-arrow-head {
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 1.4;
   stroke-linejoin: round;
 }
 
@@ -2360,6 +2377,7 @@
 }
 
 .lane-guidance-lane.recommended svg {
+  opacity: 1;
   stroke-width: 4.2;
   filter: drop-shadow(0 1px 4px rgb(0 0 0 / 0.28));
 }
@@ -3494,11 +3512,12 @@
   zoom: var(--nav-ui-scale, 1);
   left: var(--nav-inset-left, var(--content-left));
   top: var(--nav-inset-edge, calc(var(--edge) + var(--nav-corner-inset, 8px)));
-  width: var(--nav-left-card-width, 416px);
-  max-width: var(--nav-left-card-width, 416px);
+  width: var(--nav-left-card-width, 348px);
+  max-width: var(--nav-left-card-width, 348px);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 7px;
   pointer-events: auto;
   animation: guidance-open var(--motion-spring-duration) var(--motion-ease) both;
 }
@@ -3514,7 +3533,7 @@
   flex-direction: column;
   width: 100%;
   container-type: inline-size;
-  border-radius: 18px;
+  border-radius: 17px;
   color: var(--nav-ink);
   background: var(--nav-glass-bg);
   border: 1px solid var(--nav-glass-border);
@@ -3525,18 +3544,17 @@
   font-variant-numeric: tabular-nums;
 }
 
-.nav-main-body {
+.nav-primary-zone {
   display: flex;
   flex-direction: column;
-  gap: 11px;
-  padding: 15px 17px 13px;
+  padding: 12px 14px 11px;
 }
 
 .nav-maneuver-row {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -3551,7 +3569,7 @@
   grid-area: 1 / 1;
   display: flex;
   align-items: center;
-  gap: 13px;
+  gap: 11px;
   min-width: 0;
 }
 
@@ -3567,19 +3585,35 @@
   flex: none;
   display: grid;
   place-items: center;
-  width: 54px;
-  height: 54px;
+  width: 48px;
+  height: 48px;
+  border-radius: 13px;
+  background: var(--nav-glyph-well);
+  border: 1px solid var(--nav-glyph-well-border);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.16),
+    0 3px 10px rgb(0 10 18 / 0.12);
   color: var(--nav-ink);
-  transition: color 200ms var(--motion-ease);
+  transition:
+    color 200ms var(--motion-ease),
+    background-color 200ms var(--motion-ease),
+    border-color 200ms var(--motion-ease),
+    box-shadow 200ms var(--motion-ease);
 }
 
 .nav-maneuver-icon[data-now='true'] {
   color: var(--nav-accent);
-  filter: drop-shadow(0 0 10px rgb(24 209 149 / 0.45));
+  background: var(--nav-accent-soft);
+  border-color: color-mix(in oklab, var(--nav-accent) 55%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.24),
+    0 3px 14px color-mix(in oklab, var(--nav-accent) 30%, transparent);
 }
 
 .nav-maneuver-icon[data-stop='true'] {
   color: var(--nav-accent);
+  background: var(--nav-accent-soft);
+  border-color: color-mix(in oklab, var(--nav-accent) 44%, transparent);
 }
 
 .nav-maneuver-copy {
@@ -3593,19 +3627,19 @@
 .nav-distance-line {
   display: flex;
   align-items: baseline;
-  gap: 5px;
-  line-height: 1.05;
+  gap: 4px;
+  line-height: 1.04;
   flex-wrap: wrap;
 }
 
 .nav-distance-value {
-  font-size: clamp(28px, calc(36px * var(--text-scale, 1)), 46px);
+  font-size: clamp(25px, calc(31px * var(--text-scale, 1)), 39px);
   font-weight: 780;
   letter-spacing: -0.025em;
 }
 
 .nav-distance-unit {
-  font-size: clamp(15px, calc(18px * var(--text-scale, 1)), 23px);
+  font-size: clamp(13.5px, calc(16px * var(--text-scale, 1)), 20px);
   font-weight: 620;
   color: var(--nav-ink-dim);
 }
@@ -3615,9 +3649,9 @@
 }
 
 .nav-instruction-line {
-  font-size: clamp(15px, calc(17.5px * var(--text-scale, 1)), 23px);
+  font-size: clamp(14px, calc(16px * var(--text-scale, 1)), 20px);
   font-weight: 620;
-  line-height: 1.24;
+  line-height: 1.22;
   color: var(--nav-ink);
   overflow-wrap: break-word;
   text-wrap: pretty;
@@ -3627,13 +3661,14 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
-  margin-top: 2px;
-  border-radius: 10px;
+  gap: 3px;
+  padding: 3px 7px;
+  margin-top: 1px;
+  border-radius: 9px;
   background: var(--nav-glass-btn);
+  border: 1px solid var(--nav-zone-divider);
   color: var(--nav-ink);
-  font-size: clamp(13px, calc(14.5px * var(--text-scale, 1)), 18px);
+  font-size: clamp(12px, calc(13px * var(--text-scale, 1)), 16px);
   font-weight: 640;
   white-space: nowrap;
 }
@@ -3646,51 +3681,57 @@
   color: var(--nav-ink-dim);
 }
 
-/* Next intermediate waypoint strip inside .nav-main-card */
+/* Lower tinted trip zone (next waypoint strip + edge-aligned trip metrics + inset progress + fuel & exit) */
+.nav-trip-zone {
+  display: flex;
+  flex-direction: column;
+  background: var(--nav-trip-surface);
+  border-top: 1px solid var(--nav-zone-divider);
+  border-radius: 0 0 16px 16px;
+}
+
+/* Full-bleed next intermediate waypoint band at top of .nav-trip-zone */
 .nav-main-card .nav-next-stop {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 4px;
+  gap: 3px;
   width: 100%;
   min-width: 0;
-  padding: 7px 10px;
-  border-radius: 12px;
-  background: rgb(16 185 129 / 0.12);
-  border: 1px solid rgb(52 211 153 / 0.24);
+  padding: 6px 14px;
+  border-radius: 0;
+  background: rgb(16 185 129 / 0.11);
+  border: 0;
+  border-bottom: 1px solid var(--nav-zone-divider);
   color: var(--nav-ink);
   text-align: left;
   transition:
     background-color 160ms var(--motion-ease),
-    border-color 160ms var(--motion-ease),
-    box-shadow 180ms var(--motion-ease),
-    scale 140ms var(--motion-ease);
+    border-color 160ms var(--motion-ease);
 }
 
 .nav-main-card .nav-next-stop:active {
-  scale: 0.985;
+  background: rgb(16 185 129 / 0.24);
 }
 
 .nav-main-card .nav-next-stop.is-approaching {
   background: rgb(16 185 129 / 0.2);
-  border-color: rgb(52 211 153 / 0.5);
-  box-shadow: 0 0 0 1px rgb(52 211 153 / 0.16);
+  border-bottom-color: rgb(52 211 153 / 0.36);
 }
 
 .appearance-light .nav-main-card .nav-next-stop {
-  background: rgb(14 166 116 / 0.1);
-  border-color: rgb(14 166 116 / 0.26);
+  background: rgb(14 166 116 / 0.09);
 }
 
 .appearance-light .nav-main-card .nav-next-stop.is-approaching {
   background: rgb(14 166 116 / 0.17);
-  border-color: rgb(14 166 116 / 0.48);
+  border-bottom-color: rgb(14 166 116 / 0.34);
 }
 
 .nav-next-stop-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -3698,12 +3739,12 @@
   flex: none;
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: #0ea674;
   color: #ffffff;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 780;
   line-height: 1;
 }
@@ -3714,18 +3755,18 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: clamp(13px, calc(14px * var(--text-scale, 1)), 16.5px);
+  font-size: clamp(12.5px, calc(13.5px * var(--text-scale, 1)), 16px);
   font-weight: 660;
   line-height: 1.2;
 }
 
 .nav-next-stop-more {
   flex: none;
-  padding: 1px 6px;
+  padding: 1px 5px;
   border-radius: 999px;
   background: rgb(255 255 255 / 0.12);
   color: var(--nav-ink-dim);
-  font-size: clamp(11px, calc(11.5px * var(--text-scale, 1)), 13px);
+  font-size: clamp(10.5px, calc(11px * var(--text-scale, 1)), 12.5px);
   font-weight: 660;
   white-space: nowrap;
 }
@@ -3737,9 +3778,9 @@
 .nav-next-stop-metrics {
   display: inline-flex;
   align-items: baseline;
-  gap: 5px;
+  gap: 4px;
   flex: none;
-  font-size: clamp(12.5px, calc(13.5px * var(--text-scale, 1)), 15.5px);
+  font-size: clamp(12px, calc(12.5px * var(--text-scale, 1)), 14.5px);
   font-weight: 640;
   line-height: 1.2;
   color: var(--nav-ink-dim);
@@ -3759,35 +3800,56 @@
 .nav-next-stop-eta {
   display: inline-flex;
   align-items: baseline;
-  gap: 4px;
+  gap: 3px;
 }
 
 .nav-next-stop-dot {
   opacity: 0.55;
 }
 
-@container (min-width: 340px) {
+@container (min-width: 310px) {
   .nav-main-card .nav-next-stop {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
   }
+}
+
+.nav-trip-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 14px 10px;
 }
 
 .nav-trip-metrics {
   display: flex;
   align-items: baseline;
-  justify-content: center;
+  justify-content: space-between;
   flex-wrap: nowrap;
-  gap: clamp(10px, 3.6cqi, 18px);
+  gap: 10px;
   min-width: 0;
   overflow: hidden;
-  font-size: min(clamp(16px, calc(16.5px * var(--text-scale, 1)), 20px), 5.1cqi);
+  font-size: min(clamp(14.5px, calc(15.5px * var(--text-scale, 1)), 19px), 4.9cqi);
   font-weight: 680;
-  line-height: 1.24;
+  line-height: 1.22;
   color: var(--nav-ink);
   white-space: nowrap;
+}
+
+.nav-trip-primary {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.nav-metric-dot {
+  flex: none;
+  color: var(--nav-ink-dim);
+  opacity: 0.55;
 }
 
 .nav-dest-flag {
@@ -3803,8 +3865,8 @@
 }
 
 .nav-dest-flag svg {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
 }
 
 .nav-metric {
@@ -3850,7 +3912,7 @@
 
 .nav-eta-suffix {
   margin-left: 3px;
-  font-size: 0.88em;
+  font-size: 0.86em;
   font-weight: 560;
   color: var(--nav-ink-dim);
 }
@@ -3867,7 +3929,7 @@
   flex-wrap: nowrap;
   gap: 8px;
   min-width: 0;
-  min-height: 38px;
+  min-height: 30px;
 }
 
 .nav-fuel-spacer {
@@ -3882,10 +3944,10 @@
   max-width: 100%;
   overflow: hidden;
   gap: 5px;
-  min-block-size: 36px;
-  padding: 4px 8px 4px 2px;
-  border-radius: 10px;
-  font-size: clamp(13px, calc(14px * var(--text-scale, 1)), 16.5px);
+  min-block-size: 28px;
+  padding: 3px 6px 3px 0;
+  border-radius: 9px;
+  font-size: clamp(12.5px, calc(13.5px * var(--text-scale, 1)), 16px);
   font-weight: 660;
   line-height: 1.2;
   text-align: left;
@@ -3906,17 +3968,20 @@
 
 .nav-main-card .nav-fuel-info.fuel-low {
   color: var(--nav-range-low);
+  padding-inline: 7px;
+  background: rgb(255 159 10 / 0.14);
+  border: 1px solid rgb(255 159 10 / 0.3);
 }
 
 .nav-main-card .nav-fuel-info.fuel-danger {
   color: var(--nav-range-danger);
-  padding-inline: 8px;
+  padding-inline: 7px;
   background: rgb(255 107 97 / 0.16);
   border: 1px solid rgb(255 107 97 / 0.34);
 }
 
 .nav-main-card .nav-fuel-info.is-action {
-  min-block-size: 38px;
+  min-block-size: 30px;
 }
 
 .nav-main-card .nav-fuel-info.is-action:active {
@@ -3925,18 +3990,13 @@
 
 .nav-fuel-icon {
   flex: none;
-  width: 19px;
-  height: 19px;
+  width: 16px;
+  height: 16px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.9;
+  stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-
-.nav-fuel-icon .nav-fuel-bar {
-  fill: currentColor;
-  stroke: none;
 }
 
 .nav-main-card .nav-exit-btn {
@@ -3944,15 +4004,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  min-inline-size: 64px;
-  min-block-size: 38px;
-  padding: 0 13px;
-  border-radius: 11px;
+  gap: 4px;
+  min-inline-size: 56px;
+  min-block-size: 30px;
+  padding: 0 11px;
+  border-radius: 9px;
   background: var(--nav-glass-btn);
   border: 1px solid var(--nav-glass-border);
   color: var(--nav-ink);
-  font-size: clamp(13px, calc(14px * var(--text-scale, 1)), 16.5px);
+  font-size: clamp(12.5px, calc(13.5px * var(--text-scale, 1)), 15.5px);
   font-weight: 660;
   white-space: nowrap;
   transition:
@@ -3971,8 +4031,8 @@
 }
 
 .nav-main-card .nav-exit-btn svg {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -3980,63 +4040,66 @@
   stroke-linejoin: round;
 }
 
-/* Integrated bottom-edge route progress bar ("光柱图") */
+/* Inset route progress bar integrated inside .nav-trip-footer */
 .nav-progress-bar {
   position: relative;
+  display: flex;
+  align-items: center;
   width: 100%;
-  height: 6px;
+  height: 12px;
+  margin-block: -2px;
 }
 
 .nav-progress-track {
   display: flex;
   align-items: stretch;
   width: 100%;
-  height: 100%;
-  border-radius: 0 0 18px 18px;
+  height: 4.5px;
+  border-radius: 999px;
   overflow: hidden;
-  background: rgb(255 255 255 / 0.12);
+  background: rgb(255 255 255 / 0.14);
+}
+
+.appearance-light .nav-progress-track {
+  background: rgb(15 52 62 / 0.12);
 }
 
 .nav-progress-done {
   flex: none;
-  background: #edf6f8;
+  background: rgb(228 246 250 / 0.28);
   transition: width 320ms var(--motion-ease);
 }
 
 .appearance-light .nav-progress-done {
-  background: #9eb6be;
+  background: rgb(15 52 62 / 0.2);
 }
 
 .nav-progress-remaining {
   flex: 1;
-  background: linear-gradient(90deg, #1ae098 0%, #2af0a8 100%);
-}
-
-.appearance-light .nav-progress-remaining {
-  background: linear-gradient(90deg, #0eb57b 0%, #18cc8c 100%);
+  background: linear-gradient(90deg, var(--nav-accent-strong) 0%, var(--nav-accent) 100%);
 }
 
 .nav-progress-stop {
   position: absolute;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: #0ea674;
   border: 1.5px solid #ffffff;
-  box-shadow: 0 1px 4px rgb(0 0 0 / 0.35);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
   pointer-events: none;
   z-index: 1;
 }
 
 .nav-progress-stop.is-next {
-  width: 10px;
-  height: 10px;
-  border-width: 2px;
+  width: 8.5px;
+  height: 8.5px;
+  border-width: 1.5px;
   box-shadow:
-    0 0 0 2px rgb(16 185 129 / 0.34),
-    0 1px 5px rgb(0 0 0 / 0.4);
+    0 0 0 2px rgb(16 185 129 / 0.3),
+    0 1px 4px rgb(0 0 0 / 0.35);
 }
 
 .nav-progress-marker {
@@ -4044,32 +4107,33 @@
   top: 50%;
   transform: translate(-50%, -50%);
   z-index: 2;
-  width: 18px;
-  height: 18px;
+  width: 13px;
+  height: 13px;
   border-radius: 50%;
   display: grid;
   place-items: center;
   color: #ffffff;
   background: radial-gradient(circle at 40% 35%, #55c4ff 0%, #0f84f7 100%);
-  border: 2px solid #ffffff;
+  border: 1.5px solid #ffffff;
   box-shadow:
-    0 0 0 3px rgb(15 132 247 / 0.28),
-    0 2px 6px rgb(0 0 0 / 0.4);
+    0 0 0 2.5px rgb(15 132 247 / 0.24),
+    0 1px 4px rgb(0 0 0 / 0.35);
   transition: left 320ms var(--motion-ease);
   pointer-events: none;
 }
 
 .nav-progress-marker svg {
-  width: 10px;
-  height: 10px;
-  margin-left: 1px;
+  width: 7.5px;
+  height: 7.5px;
+  margin-left: 0.5px;
 }
 
-/* 2. Detached Floating Lane Guidance Bar */
+/* 2. Detached Floating Lane Guidance Bar (adaptive width capped to main card) */
 .nav-lane-card {
-  width: 100%;
-  padding: 9px 14px;
-  border-radius: 16px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 6px 8px;
+  border-radius: 14px;
   color: var(--nav-ink);
   background: var(--nav-glass-bg);
   border: 1px solid var(--nav-glass-border);
@@ -4090,9 +4154,11 @@
 }
 
 .nav-lane-card .lane-guidance-lane {
-  color: color-mix(in srgb, var(--nav-ink) 38%, transparent);
-  flex: 0 1 56px;
-  padding: 3px 6px 5px;
+  color: var(--nav-ink);
+  width: 42px;
+  flex: 0 1 42px;
+  min-width: 28px;
+  padding: 3px 4px 5px;
 }
 
 .nav-lane-card .lane-guidance-lane + .lane-guidance-lane::before {
@@ -4100,14 +4166,19 @@
 }
 
 .nav-lane-card .lane-guidance-lane svg {
-  height: 36px;
-  max-width: 40px;
+  opacity: 0.38;
+  height: 30px;
+  max-width: 32px;
 }
 
 .nav-lane-card .lane-guidance-lane.recommended {
   color: var(--nav-ink);
   background: var(--nav-accent-soft);
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--nav-accent) 45%, transparent);
+}
+
+.nav-lane-card .lane-guidance-lane.recommended svg {
+  opacity: 1;
 }
 
 .nav-lane-card .lane-recommended-mark {
@@ -4971,7 +5042,6 @@
 @media (hover: hover) {
   .nav-main-card .nav-next-stop:hover {
     background: rgb(16 185 129 / 0.18);
-    border-color: rgb(52 211 153 / 0.42);
   }
   .appearance-light .nav-main-card .nav-next-stop:hover {
     background: rgb(14 166 116 / 0.16);
@@ -5006,63 +5076,77 @@
     gap: 6px;
   }
   .nav-main-card {
-    border-radius: 15px;
+    border-radius: 14px;
   }
-  .nav-main-body {
-    gap: 7px;
-    padding: 11px 13px 10px;
+  .nav-primary-zone {
+    padding: 9px 11px 8px;
   }
   .nav-maneuver-icon {
-    width: 44px;
-    height: 44px;
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
   }
   .nav-maneuver-icon .maneuver-glyph {
-    width: 42px;
-    height: 42px;
+    width: 30px;
+    height: 30px;
   }
   .nav-distance-value {
-    font-size: clamp(23px, calc(28px * var(--text-scale, 1)), 34px);
+    font-size: clamp(21px, calc(26px * var(--text-scale, 1)), 32px);
   }
   .nav-distance-unit {
-    font-size: clamp(13px, calc(15px * var(--text-scale, 1)), 19px);
+    font-size: clamp(12px, calc(14px * var(--text-scale, 1)), 17px);
   }
   .nav-instruction-line {
-    font-size: clamp(13.5px, calc(15.5px * var(--text-scale, 1)), 20px);
+    font-size: clamp(13px, calc(14.5px * var(--text-scale, 1)), 18px);
   }
   .nav-main-card .nav-next-stop {
-    padding: 5px 8px;
-    border-radius: 10px;
+    padding: 5px 11px;
+  }
+  .nav-trip-zone {
+    border-radius: 0 0 13px 13px;
+  }
+  .nav-trip-footer {
+    gap: 6px;
+    padding: 7px 11px 8px;
   }
   .nav-trip-metrics {
-    font-size: min(clamp(14.5px, calc(15px * var(--text-scale, 1)), 18px), 5cqi);
-    gap: clamp(8px, 3.2cqi, 14px);
+    font-size: min(clamp(13.5px, calc(14.5px * var(--text-scale, 1)), 17px), 4.8cqi);
+    gap: 8px;
   }
   .nav-status-row {
-    min-height: 34px;
+    min-height: 28px;
   }
   .nav-main-card .nav-fuel-info {
-    font-size: clamp(11.5px, calc(12.5px * var(--text-scale, 1)), 14.5px);
-    min-block-size: 32px;
+    font-size: clamp(11.5px, calc(12.5px * var(--text-scale, 1)), 14px);
+    min-block-size: 26px;
   }
   .nav-main-card .nav-fuel-info.is-action {
-    min-block-size: 34px;
+    min-block-size: 28px;
   }
   .nav-fuel-icon {
-    width: 17px;
-    height: 17px;
+    width: 15px;
+    height: 15px;
   }
   .nav-main-card .nav-exit-btn {
-    min-inline-size: 58px;
-    min-block-size: 34px;
-    padding: 0 11px;
-    font-size: clamp(12px, calc(13px * var(--text-scale, 1)), 14.5px);
+    min-inline-size: 52px;
+    min-block-size: 28px;
+    padding: 0 9px;
+    border-radius: 8px;
+    font-size: clamp(11.5px, calc(12.5px * var(--text-scale, 1)), 14px);
+  }
+  .nav-progress-bar {
+    height: 10px;
   }
   .nav-lane-card {
-    padding: 6px 10px;
-    border-radius: 13px;
+    padding: 5px 8px;
+    border-radius: 12px;
+  }
+  .nav-lane-card .lane-guidance-lane {
+    width: 38px;
+    flex: 0 1 38px;
   }
   .nav-lane-card .lane-guidance-lane svg {
-    height: 29px;
+    height: 27px;
   }
   .nav-bottom-dock-anchor {
     bottom: var(--nav-inset-edge, calc((var(--edge) + var(--nav-corner-inset, 6px)) / var(--nav-ui-scale, 1)));
@@ -5146,7 +5230,7 @@
 @container carplay (max-height: 520px) and (min-width: 860px) {
   .nav-bottom-dock.is-expanded .nav-popover-settings {
     position: absolute;
-    left: 388px;
+    left: 344px;
     bottom: calc(100% + 10px);
     display: flex;
     flex-direction: column;

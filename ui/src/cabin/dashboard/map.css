@@ -16,7 +16,7 @@
   --nav-inset-left: calc(var(--content-left) / var(--nav-ui-scale, 1));
   --nav-inset-edge: calc((var(--edge) + var(--nav-corner-inset, 8px)) / var(--nav-ui-scale, 1));
   --nav-left-card-width: min(
-    416px,
+    348px,
     calc((100% - var(--content-left) - var(--edge) - var(--nav-corner-inset) - 210px) / var(--nav-ui-scale, 1))
   );
   --nav-glass-bg: linear-gradient(158deg, rgb(52 86 94 / 0.84) 0%, rgb(36 64 72 / 0.9) 100%);
@@ -25,6 +25,10 @@
   --nav-glass-rim: rgb(228 252 255 / 0.28);
   --nav-glass-btn: rgb(255 255 255 / 0.14);
   --nav-glass-btn-hover: rgb(255 255 255 / 0.22);
+  --nav-trip-surface: rgb(8 24 30 / 0.34);
+  --nav-zone-divider: rgb(206 246 250 / 0.14);
+  --nav-glyph-well: rgb(255 255 255 / 0.11);
+  --nav-glyph-well-border: rgb(228 252 255 / 0.18);
   --nav-accent: #18d195;
   --nav-accent-strong: #0fb880;
   --nav-accent-soft: rgb(24 209 149 / 0.22);
@@ -48,6 +52,10 @@
   --nav-glass-rim: rgb(255 255 255 / 0.95);
   --nav-glass-btn: rgb(15 55 66 / 0.08);
   --nav-glass-btn-hover: rgb(15 55 66 / 0.14);
+  --nav-trip-surface: rgb(14 54 66 / 0.055);
+  --nav-zone-divider: rgb(15 52 62 / 0.11);
+  --nav-glyph-well: rgb(15 55 66 / 0.08);
+  --nav-glyph-well-border: rgb(15 52 62 / 0.11);
   --nav-accent: #0ea674;
   --nav-accent-strong: #0b8a60;
   --nav-accent-soft: rgb(14 166 116 / 0.14);
@@ -1094,7 +1102,7 @@
   .map-tile.map-navigation {
     --nav-corner-inset: max(6px, calc((var(--panel-radius) - 24px) * var(--corner-inset)));
     --nav-left-card-width: min(
-      368px,
+      324px,
       calc((100% - var(--content-left) - var(--edge) - var(--nav-corner-inset) - 180px) / var(--nav-ui-scale, 1))
     );
   }
