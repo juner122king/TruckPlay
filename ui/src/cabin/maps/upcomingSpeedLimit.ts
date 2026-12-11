@@ -12,8 +12,80 @@ export const SPEED_LIMIT_TTC_SECONDS = 14
 export const SPEED_LIMIT_EXIT_HYSTERESIS_M = 70
 /** Slightly longer horizon (m) for drawing compact route markers on the live map. */
 export const SPEED_LIMIT_MARKER_MAX_M = 650
-export const SPEED_LIMIT_PASSED_M = -5
+export const SPEED_LIMIT_PASSED_M = -1
 export const SPEED_LIMIT_URGENT_M = 180
+/** Minimum plausible legal road speed limit (`15 km/h` metric, `10 mph` imperial). */
+export const MIN_ROAD_SPEED_KMH = 15
+export const MIN_ROAD_SPEED_MPH = 10
+/** Debounce window (ms) before accepting an unexpected telemetry speed-limit jump as the new dedup baseline. */
+export const SPEED_LIMIT_BASELINE_CONFIRM_MS = 450
+
+function minRoadSpeed(mph: boolean): number {
+  return mph ? MIN_ROAD_SPEED_MPH : MIN_ROAD_SPEED_KMH
+}
+
+export interface SpeedLimitBaselineState {
+  routeId: number | null
+  stableLimit: number
+  pendingLimit: number | null
+  pendingSinceMs: number
+}
+
+export function createSpeedLimitBaseline(): SpeedLimitBaselineState {
+  return { routeId: null, stableLimit: 0, pendingLimit: null, pendingSinceMs: 0 }
+}
+
+/**
+ * Tracks a glitch-resistant current speed-limit baseline for deduplicating upcoming alerts.
+ * - Immediately adopts `rawLimit` on route change, initial lock, or when entering `activeTargetLimit`
+ *   (0 ms hide latency once the truck enters the announced speed zone).
+ * - Holds the prior `stableLimit` for `SPEED_LIMIT_BASELINE_CONFIRM_MS` on unexpected jumps so brief
+ *   telemetry flickers across prefabs/junctions cannot falsely surface an upcoming alert matching the road limit.
+ */
+export function resolveStableSpeedLimit(
+  state: SpeedLimitBaselineState,
+  routeId: number | null,
+  rawLimit: number,
+  activeTargetLimit: number | null,
+  nowMs: number,
+): number {
+  if (state.routeId !== routeId) {
+    state.routeId = routeId
+    state.stableLimit = rawLimit > 0 ? rawLimit : 0
+    state.pendingLimit = null
+    state.pendingSinceMs = 0
+    return state.stableLimit
+  }
+  if (rawLimit <= 0) {
+    state.stableLimit = 0
+    state.pendingLimit = null
+    state.pendingSinceMs = 0
+    return 0
+  }
+  if (state.stableLimit <= 0 || Math.abs(rawLimit - state.stableLimit) <= 1) {
+    state.stableLimit = rawLimit
+    state.pendingLimit = null
+    state.pendingSinceMs = 0
+    return state.stableLimit
+  }
+  if (activeTargetLimit !== null && Math.abs(rawLimit - activeTargetLimit) <= 1) {
+    state.stableLimit = rawLimit
+    state.pendingLimit = null
+    state.pendingSinceMs = 0
+    return state.stableLimit
+  }
+  if (state.pendingLimit === null || Math.abs(rawLimit - state.pendingLimit) > 1) {
+    state.pendingLimit = rawLimit
+    state.pendingSinceMs = nowMs
+    return state.stableLimit
+  }
+  if (nowMs - state.pendingSinceMs >= SPEED_LIMIT_BASELINE_CONFIRM_MS) {
+    state.stableLimit = rawLimit
+    state.pendingLimit = null
+    state.pendingSinceMs = 0
+  }
+  return state.stableLimit
+}
 
 export type SpeedLimitDirection = 'down' | 'up'
 
@@ -70,8 +142,8 @@ export function validSpeedLimits(value: unknown, nodeCount: number): SpeedLimitC
       limitMps <= 0 ||
       typeof nativeValue !== 'number' ||
       !Number.isFinite(nativeValue) ||
-      nativeValue <= 0 ||
-      typeof nativeMph !== 'boolean'
+      typeof nativeMph !== 'boolean' ||
+      Math.round(nativeValue) < minRoadSpeed(nativeMph)
     ) {
       continue
     }
@@ -112,14 +184,16 @@ export function upcomingSpeedLimitsFor(
   maxDistanceM = SPEED_LIMIT_MARKER_MAX_M,
   previousKey: string | null = null,
   maxCount = 2,
+  baselineLimit?: number,
 ): UpcomingSpeedLimitCandidate[] {
   const changes = route?.speedLimits
   if (!route || !telemetry || !changes || changes.length === 0) return []
   if (!Number.isFinite(telemetry.navigationDistance) || telemetry.navigationDistance <= 0) return []
 
-  const currentLimit = roadSpeed(telemetry.navigationSpeedLimit, mph)
+  const rawCurrentLimit = roadSpeed(telemetry.navigationSpeedLimit, mph)
   // Deduplicate cleanly against telemetry: only alert when we have a known legal speed baseline.
-  if (currentLimit <= 0) return []
+  if (rawCurrentLimit <= 0) return []
+  const currentLimit = baselineLimit && baselineLimit > 0 ? baselineLimit : rawCurrentLimit
 
   const phys = guidanceDistancesOf({ route, routeNext, telemetry })
   const game = gameGuidanceDistancesOf({ route, routeNext, telemetry })
@@ -128,6 +202,7 @@ export function upcomingSpeedLimitsFor(
   const currentSpeed = roadSpeed(telemetry.speed, mph)
   const minSpan = Math.max(0, routeNext - 1)
   const out: UpcomingSpeedLimitCandidate[] = []
+  let lastEmittedLimit: number | null = null
 
   for (const change of changes) {
     if (change.span < minSpan) continue
@@ -140,7 +215,14 @@ export function upcomingSpeedLimitsFor(
     if (physicalDistance < SPEED_LIMIT_PASSED_M) continue
 
     const targetLimit = mph === change.nativeMph ? change.nativeValue : roadSpeed(change.limitMps, mph)
-    if (targetLimit <= 0 || Math.abs(targetLimit - currentLimit) <= 1) continue
+    if (
+      targetLimit < minRoadSpeed(mph) ||
+      Math.abs(targetLimit - rawCurrentLimit) <= 1 ||
+      Math.abs(targetLimit - currentLimit) <= 1 ||
+      (lastEmittedLimit !== null && Math.abs(targetLimit - lastEmittedLimit) <= 1)
+    ) {
+      continue
+    }
 
     const key = changeKey(change, targetLimit)
     const limitWindow = key === previousKey ? maxDistanceM + SPEED_LIMIT_EXIT_HYSTERESIS_M : maxDistanceM
@@ -160,6 +242,7 @@ export function upcomingSpeedLimitsFor(
       overspeed,
       urgent,
     })
+    lastEmittedLimit = targetLimit
     if (out.length >= maxCount) break
   }
 
@@ -177,10 +260,11 @@ export function upcomingSpeedLimitFor(
   decimal: string,
   mph: boolean,
   previousKey: string | null = null,
+  baselineLimit?: number,
 ): SpeedLimitSnapshot | null {
   if (!telemetry) return null
   const windowM = lookaheadMetres(telemetry.speed)
-  const [nearest] = upcomingSpeedLimitsFor(route, routeNext, telemetry, mph, windowM, previousKey, 1)
+  const [nearest] = upcomingSpeedLimitsFor(route, routeNext, telemetry, mph, windowM, previousKey, 1, baselineLimit)
   if (!nearest) return null
 
   return {

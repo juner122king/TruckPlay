@@ -1,10 +1,14 @@
 import maplibregl from 'maplibre-gl'
+import { roadSpeed } from '../../shared/format'
 import { useLive } from '../state/store'
 import { CORRIDOR_MIN_ZOOM, isPointInsideViewport, removeUnusedMarkers, type ViewportSize } from './corridor'
 import { pointOnRouteSpan } from './guidanceDistance'
 import { toLngLat } from './projection'
 import {
+  createSpeedLimitBaseline,
+  resolveStableSpeedLimit,
   SPEED_LIMIT_MARKER_MAX_M,
+  type SpeedLimitBaselineState,
   type SpeedLimitDirection,
   type UpcomingSpeedLimitCandidate,
   upcomingSpeedLimitsFor,
@@ -46,6 +50,7 @@ interface MarkerRenderState {
 }
 
 const poolRenderState = new WeakMap<SpeedLimitMarkerPool, MarkerRenderState[]>()
+const poolBaselineState = new WeakMap<SpeedLimitMarkerPool, SpeedLimitBaselineState>()
 
 /** Creates a reusable pool of MapLibre DOM markers for upcoming route speed-limit changes. */
 export function createSpeedLimitMarkerPool(): SpeedLimitMarkerPool {
@@ -134,6 +139,11 @@ export function syncSpeedLimitMarkers(
   const zoom = map.getZoom()
   const states = poolRenderState.get(pool) ?? []
   if (!poolRenderState.has(pool)) poolRenderState.set(pool, states)
+  let baselineState = poolBaselineState.get(pool)
+  if (!baselineState) {
+    baselineState = createSpeedLimitBaseline()
+    poolBaselineState.set(pool, baselineState)
+  }
 
   const clearFrom = (index: number) => {
     let anyConnected = pool.markers.length > index
@@ -147,14 +157,26 @@ export function syncSpeedLimitMarkers(
   }
 
   if (hidden || zoom < CORRIDOR_MIN_ZOOM || !telemetry || !route?.speedLimits?.length) {
+    if (!telemetry || !route?.speedLimits?.length) {
+      resolveStableSpeedLimit(baselineState, null, 0, null, Date.now())
+    }
     clearFrom(0)
     return
   }
 
+  const activeTargetLimit = states[0]?.connected ? states[0].limit : null
+  const baseline = resolveStableSpeedLimit(
+    baselineState,
+    route.id,
+    roadSpeed(telemetry.navigationSpeedLimit, mph),
+    activeTargetLimit,
+    Date.now(),
+  )
+
   const candidates =
     precomputed !== undefined && precomputed !== null
       ? precomputed
-      : upcomingSpeedLimitsFor(route, routeNext, telemetry, mph, SPEED_LIMIT_MARKER_MAX_M, null, MAX_MARKERS)
+      : upcomingSpeedLimitsFor(route, routeNext, telemetry, mph, SPEED_LIMIT_MARKER_MAX_M, null, MAX_MARKERS, baseline)
 
   if (candidates.length === 0) {
     clearFrom(0)

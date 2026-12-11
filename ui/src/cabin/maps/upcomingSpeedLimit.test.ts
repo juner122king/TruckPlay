@@ -29,6 +29,9 @@ import { GuidanceFooterView } from './GuidanceCard'
 import { NavGuidancePanelView } from './NavGuidancePanel'
 import { SpeedLimitPillView } from './SpeedLimitPill'
 import {
+  createSpeedLimitBaseline,
+  resolveStableSpeedLimit,
+  SPEED_LIMIT_BASELINE_CONFIRM_MS,
   type SpeedLimitRoute,
   upcomingSpeedLimitFor,
   upcomingSpeedLimitsFor,
@@ -92,6 +95,8 @@ describe('validSpeedLimits', () => {
         [99, 0.5, 0, 0, 10, 36, false], // span >= nodeCount - 1
         [0, 0.8, 0, -400, 16.67, 60, false],
         [0, 0.3, 0, -150, -5, 10, false], // negative limitMps
+        [0, 0.4, 0, -200, 4 / 3.6, 4, false], // implausible sub-15 km/h AI crawl rule
+        [0, 0.45, 0, -225, 5 * 0.44704, 5, true], // implausible sub-10 mph AI crawl rule
       ],
       3,
     )
@@ -193,6 +198,65 @@ describe('upcomingSpeedLimitFor', () => {
       [60, 'down'],
       [100, 'up'],
     ])
+  })
+
+  it('suppresses false 80 alerts during brief telemetry flickers while adopting confirmed or entered limits immediately', () => {
+    const baseline = createSpeedLimitBaseline()
+    const route = makeRoute([{ span: 0, t: 0.3, x: 0, z: -150, limitMps: 80 / 3.6, nativeValue: 80, nativeMph: false }])
+
+    // Establish 80 km/h baseline on route 1.
+    expect(resolveStableSpeedLimit(baseline, 1, 80, null, 1000)).toBe(80)
+
+    // Brief 1-2 frame flicker to 60 km/h (< 450ms): baseline holds at 80, so upcoming 80 is suppressed!
+    const flickerLimit = resolveStableSpeedLimit(baseline, 1, 60, null, 1100)
+    expect(flickerLimit).toBe(80)
+    expect(
+      upcomingSpeedLimitFor(
+        route,
+        0,
+        { ...baseTelemetry, navigationSpeedLimit: 60 / 3.6 },
+        '.',
+        false,
+        null,
+        flickerLimit,
+      ),
+    ).toBeNull()
+
+    // Once 60 km/h persists >= 450ms, baseline updates to 60 and upcoming 80 is shown normally.
+    const confirmedLimit = resolveStableSpeedLimit(baseline, 1, 60, null, 1100 + SPEED_LIMIT_BASELINE_CONFIRM_MS)
+    expect(confirmedLimit).toBe(60)
+    const snap = upcomingSpeedLimitFor(
+      route,
+      0,
+      { ...baseTelemetry, navigationSpeedLimit: 60 / 3.6 },
+      '.',
+      false,
+      null,
+      confirmedLimit,
+    )
+    expect(snap?.limit).toBe(80)
+    expect(snap?.direction).toBe('up')
+
+    // Entering the announced 80 km/h zone adopts 80 immediately (0 ms lag) and hides the alert.
+    const enteredLimit = resolveStableSpeedLimit(baseline, 1, 80, snap!.limit, 1600)
+    expect(enteredLimit).toBe(80)
+    expect(upcomingSpeedLimitFor(route, 0, baseTelemetry, '.', false, snap!.key, enteredLimit)).toBeNull()
+  })
+
+  it('deduplicates consecutive identical upcoming marker targets', () => {
+    const route = makeRoute([
+      { span: 0, t: 0.2, x: 0, z: -100, limitMps: 60 / 3.6, nativeValue: 60, nativeMph: false },
+      { span: 0, t: 0.4, x: 0, z: -200, limitMps: 60 / 3.6, nativeValue: 60, nativeMph: false },
+      { span: 0, t: 0.6, x: 0, z: -300, limitMps: 50 / 3.6, nativeValue: 50, nativeMph: false },
+    ])
+    const items = upcomingSpeedLimitsFor(route, 0, baseTelemetry, false)
+    expect(items.map((x) => x.limit)).toEqual([60, 50])
+  })
+
+  it('ignores implausibly low speed-limit entries such as 4 km/h', () => {
+    const route = makeRoute([{ span: 0, t: 0.2, x: 0, z: -100, limitMps: 4 / 3.6, nativeValue: 4, nativeMph: false }])
+    expect(upcomingSpeedLimitFor(route, 0, baseTelemetry, '.', false)).toBeNull()
+    expect(upcomingSpeedLimitsFor(route, 0, baseTelemetry, false)).toEqual([])
   })
 })
 

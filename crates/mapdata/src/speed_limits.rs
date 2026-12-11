@@ -200,6 +200,7 @@ impl SpeedLimitCatalog {
         let roadside_items = collect_roadside_rules(map, &self.sign_model_rules, &self.template_rules);
 
         let initial_country = seed_country(nodes, map, &roads);
+        let mut last_road_lane_class = self.seed_lane_class(nodes, map, &roads, initial_country);
         let mut state = LimitState { country_id: initial_country, ..Default::default() };
         let mut active_areas: HashSet<usize> = HashSet::new();
         let mut consumed_signs: HashSet<u64> = HashSet::new();
@@ -219,16 +220,19 @@ impl SpeedLimitCatalog {
                 state.no_player_limit = false;
             }
 
-            let lane_class = roads
-                .get(&(from.uid, to.uid))
-                .and_then(|&(item_idx, along)| {
-                    let ItemData::Road { look, .. } = &map.items[item_idx].data else { return None };
-                    let look_lanes = self.road_looks.get(look)?;
-                    let leftside = self.countries.get(&state.country_id).is_some_and(|c| c.leftside_traffic);
-                    let use_right = along != leftside;
-                    if use_right { look_lanes.right.or(look_lanes.left) } else { look_lanes.left.or(look_lanes.right) }
-                })
-                .unwrap_or(LaneSpeedClass::LocalRoad);
+            let lane_class = if let Some(cls) = self.road_lane_class(from.uid, to.uid, map, &roads, state.country_id) {
+                if cls != last_road_lane_class {
+                    state.explicit_limit = None;
+                    state.road_class_override = None;
+                }
+                last_road_lane_class = cls;
+                cls
+            } else {
+                // Prefab spans (interchanges, forks, toll gates, bridges) and unknown mod road looks
+                // inherit the current road class instead of dropping to `LocalRoad`; genuine prefab
+                // restrictions still apply via NavCurve traffic rules, area rules, or roadside signs.
+                last_road_lane_class
+            };
 
             // Emit baseline change at span entry (or when country/lane class shifts at t = 0).
             record_eval(&mut raw_events, self, &state, (lane_class, vehicle), (span, 0.0, &geom, 0.0));
@@ -278,6 +282,38 @@ impl SpeedLimitCatalog {
         }
 
         coalesce_changes(raw_events)
+    }
+
+    fn road_lane_class(
+        &self,
+        from_uid: u64,
+        to_uid: u64,
+        map: &Map,
+        roads: &HashMap<(u64, u64), (usize, bool)>,
+        country_id: u8,
+    ) -> Option<LaneSpeedClass> {
+        let &(item_idx, along) = roads.get(&(from_uid, to_uid))?;
+        let ItemData::Road { look, .. } = &map.items[item_idx].data else { return None };
+        let look_lanes = self.road_looks.get(look)?;
+        let leftside = self.countries.get(&country_id).is_some_and(|c| c.leftside_traffic);
+        let use_right = along != leftside;
+        if use_right { look_lanes.right.or(look_lanes.left) } else { look_lanes.left.or(look_lanes.right) }
+    }
+
+    fn seed_lane_class(
+        &self,
+        nodes: &[RouteNode],
+        map: &Map,
+        roads: &HashMap<(u64, u64), (usize, bool)>,
+        initial_country: u8,
+    ) -> LaneSpeedClass {
+        for pair in nodes.windows(2) {
+            let country = country_of_span(pair[0].uid, pair[1].uid, map, roads).unwrap_or(initial_country);
+            if let Some(cls) = self.road_lane_class(pair[0].uid, pair[1].uid, map, roads, country) {
+                return cls;
+            }
+        }
+        LaneSpeedClass::LocalRoad
     }
 }
 
@@ -365,12 +401,21 @@ impl LimitState {
         let entry = lookup_country_entry(&country.table, vehicle, lane);
         let urban = self.urban || self.urban_area;
         let national = if urban && entry.urban_limit > 0 { entry.urban_limit } else { entry.limit };
-        let mut raw = self.area_limit.or(self.explicit_limit).unwrap_or(national);
+        let min_limit = min_plausible_limit(country.imperial_units);
+        let override_limit =
+            self.area_limit.filter(|&v| v >= min_limit).or_else(|| self.explicit_limit.filter(|&v| v >= min_limit));
+        let mut raw = override_limit.unwrap_or(national);
         if entry.max_limit > 0 && raw > 0 {
             raw = raw.min(entry.max_limit);
         }
-        (raw > 0).then_some((raw, country.imperial_units))
+        (raw >= min_limit).then_some((raw, country.imperial_units))
     }
+}
+
+/// Minimum plausible legal road speed limit (`15 km/h` metric, `10 mph` imperial).
+/// Filters out AI-only crawl rules (e.g. `4`, `5`, `7` km/h at city gates/crosswalks/depots).
+fn min_plausible_limit(imperial: bool) -> u16 {
+    if imperial { 10 } else { 15 }
 }
 
 fn lookup_country_entry(
@@ -430,9 +475,9 @@ fn record_eval(
     });
 }
 
-/// Filters consecutive duplicates and micro-blips (`< 20 m`), emitting only true transitions after start.
+/// Filters consecutive duplicates and short round-trip blips (`< 35 m`), emitting only true transitions after start.
 fn coalesce_changes(events: Vec<RawLimitEvent>) -> Vec<SpeedLimitChange> {
-    const MIN_HOLD_M: f32 = 20.0;
+    const MIN_HOLD_M: f32 = 35.0;
     let mut cleaned: Vec<RawLimitEvent> = Vec::with_capacity(events.len());
     for ev in events {
         if let Some(prev) = cleaned.last()
@@ -654,7 +699,9 @@ fn expand_rule(name: &str, raw: &HashMap<String, RawRule>, seen: &mut HashSet<St
                 let speed = entry.num_params.first().copied().unwrap_or(0.0);
                 if speed <= 0.0 {
                     out.push(RuleAction::ResetLimit);
-                } else {
+                } else if speed.round() as u16 >= 10 {
+                    // Values below 10 are below both 10 mph and 15 km/h (AI crawl / barrier / crosswalk rules)
+                    // and must never overwrite the player's road speed limit.
                     let exclude = entry.num_params.get(1).copied().unwrap_or(0.0) as i32 == 1;
                     out.push(RuleAction::SetLimit {
                         value: speed.round() as u16,
@@ -1087,13 +1134,13 @@ fn collect_sign_triggers<'a>(
     consumed_signs: &mut HashSet<u64>,
     triggers: &mut Vec<(f32, TriggerKind<'a>)>,
 ) {
-    const MAX_SIGN_LATERAL_M: f32 = 16.0;
-    const MAX_SIGN_HEIGHT_DIFF_M: f32 = 10.0;
+    const MAX_SIGN_LATERAL_M: f32 = 12.0;
+    const MAX_SIGN_HEIGHT_DIFF_M: f32 = 6.5;
     // Empirically verified on ATS & ETS2 sectors: SCS places roadside signs with their local `-Z`
     // (`node_forward`) aligned with the direction of traffic they regulate (`dot >= 0.95`), while
-    // opposite-carriageway signs have `dot ≈ -1.0`. Requiring `dot >= 0.35` keeps angled ramp signs
-    // while strictly rejecting oncoming-direction signs.
-    const MIN_FACING_DOT: f32 = 0.35;
+    // opposite-carriageway signs have `dot ≈ -1.0`. Requiring `dot >= 0.65` (~49 deg) keeps curved
+    // ramp signs while rejecting parallel/angled side-road signs and oncoming-direction signs.
+    const MIN_FACING_DOT: f32 = 0.65;
 
     for sign in signs {
         if consumed_signs.contains(&sign.uid) {
@@ -1591,6 +1638,206 @@ sign_model : sign.ca65_55 {
         // Span 2: enters city_area (50) then exits city_area (60)!
         let vals: Vec<_> = changes.iter().map(|c| (c.span, c.native_value)).collect();
         assert_eq!(vals, vec![(0, 40), (1, 60), (2, 50), (2, 60)]);
+    }
+
+    #[test]
+    fn prefab_span_inherits_motorway_class_without_false_drop_and_recovery() {
+        let (_dir, files, catalog) = test_catalog();
+        let defs = crate::world::Definitions::default();
+        let mut prefabs = Prefabs::new(&files, &defs);
+        let prefabs_at = HashMap::new();
+
+        let mw_look = string_to_token("mw1").unwrap();
+        let de_flags = 1u32 << 8;
+
+        // Span 0: motorway road (z=0 -> -100)
+        // Span 1: motorway interchange prefab (z=-100 -> -200, not present in `roads`)
+        // Span 2: motorway road (z=-200 -> -300)
+        let mut nodes_map = HashMap::new();
+        nodes_map.insert(1, node(1, 0.0, 0.0, de_flags, 0.0));
+        nodes_map.insert(2, node(2, 0.0, -100.0, de_flags, 0.0));
+        nodes_map.insert(3, node(3, 0.0, -200.0, de_flags, 0.0));
+        nodes_map.insert(4, node(4, 0.0, -300.0, de_flags, 0.0));
+
+        let map = Map {
+            items: vec![road_item(100, mw_look, 1, 2, [0; 8]), road_item(102, mw_look, 3, 4, [0; 8])],
+            nodes: nodes_map,
+            road_terrain: HashMap::new(),
+            prefab_data: HashMap::new(),
+            models: Vec::new(),
+            walls: Vec::new(),
+        };
+        let route = [
+            RouteNode { uid: 1, position: [0.0, 0.0] },
+            RouteNode { uid: 2, position: [0.0, -100.0] },
+            RouteNode { uid: 3, position: [0.0, -200.0] },
+            RouteNode { uid: 4, position: [0.0, -300.0] },
+        ];
+        let juncs = HashMap::new();
+        let changes = catalog.along_route(&route, &map, &juncs, &mut prefabs, &prefabs_at, VehicleClass::Truck);
+        assert!(changes.is_empty(), "straight motorway prefab must not emit false 60->80 transitions: {changes:?}");
+    }
+
+    #[test]
+    fn ignores_parallel_exit_ramp_angled_and_overpass_signs() {
+        let (_dir, files, catalog) = test_catalog();
+        let defs = crate::world::Definitions::default();
+        let mut prefabs = Prefabs::new(&files, &defs);
+        let prefabs_at = HashMap::new();
+
+        let mw_look = string_to_token("mw1").unwrap();
+        let de_flags = 1u32 << 8;
+
+        let mut nodes_map = HashMap::new();
+        nodes_map.insert(1, node(1, 0.0, 0.0, de_flags, 0.0));
+        nodes_map.insert(2, node(2, 0.0, -200.0, de_flags, 0.0));
+        // 1) Parallel exit ramp sign 13.5m laterally away (> 12m threshold)
+        nodes_map.insert(10, node(10, 13.5, -50.0, 0, 0.0));
+        // 2) Angled side-road sign rotated 60 deg (dot = 0.5 < 0.65 threshold)
+        nodes_map.insert(11, node(11, 6.0, -100.0, 0, std::f32::consts::FRAC_PI_3));
+        // 3) Overpass sign 7.5m above the road (> 6.5m threshold)
+        nodes_map.insert(
+            12,
+            Node {
+                uid: 12,
+                position: [5.0, 7.5, -150.0],
+                rotation: [1.0, 0.0, 0.0, 0.0],
+                backward_item: 0,
+                forward_item: 0,
+                flags: 0,
+            },
+        );
+
+        let sign_item = |uid: u64, n: u64| Item {
+            uid,
+            item_type: item_type::ROAD_SIDE,
+            bounds: [0.0; 4],
+            data: ItemData::RoadSide {
+                dlc_guard: 0,
+                sign_model: string_to_token("spd40").unwrap(),
+                node: n,
+                template: None,
+            },
+        };
+        let map = Map {
+            items: vec![
+                road_item(100, mw_look, 1, 2, [0; 8]),
+                sign_item(200, 10),
+                sign_item(201, 11),
+                sign_item(202, 12),
+            ],
+            nodes: nodes_map,
+            road_terrain: HashMap::new(),
+            prefab_data: HashMap::new(),
+            models: Vec::new(),
+            walls: Vec::new(),
+        };
+        let route = [RouteNode { uid: 1, position: [0.0, 0.0] }, RouteNode { uid: 2, position: [0.0, -200.0] }];
+        let juncs = HashMap::new();
+        let changes = catalog.along_route(&route, &map, &juncs, &mut prefabs, &prefabs_at, VehicleClass::Truck);
+        assert!(changes.is_empty(), "off-road ramp/angled/overpass signs should be ignored: {changes:?}");
+    }
+
+    #[test]
+    fn clears_explicit_limit_when_entering_new_road_class() {
+        let (_dir, files, catalog) = test_catalog();
+        let defs = crate::world::Definitions::default();
+        let mut prefabs = Prefabs::new(&files, &defs);
+        let prefabs_at = HashMap::new();
+
+        let local_look = string_to_token("local1").unwrap();
+        let mw_look = string_to_token("mw1").unwrap();
+        let de_flags = 1u32 << 8;
+
+        // Span 0: local_road (60) with a 40 sign at z=-50 (no explicit ResetLimit sign before motorway)
+        // Span 1: motorway (80) — entering motorway clears stale explicit_limit=40 and restores 80
+        let mut nodes_map = HashMap::new();
+        nodes_map.insert(1, node(1, 0.0, 0.0, de_flags, 0.0));
+        nodes_map.insert(2, node(2, 0.0, -100.0, de_flags, 0.0));
+        nodes_map.insert(3, node(3, 0.0, -200.0, de_flags, 0.0));
+        nodes_map.insert(10, node(10, 5.0, -50.0, 0, 0.0));
+
+        let map = Map {
+            items: vec![
+                road_item(100, local_look, 1, 2, [0; 8]),
+                road_item(101, mw_look, 2, 3, [0; 8]),
+                Item {
+                    uid: 200,
+                    item_type: item_type::ROAD_SIDE,
+                    bounds: [0.0; 4],
+                    data: ItemData::RoadSide {
+                        dlc_guard: 0,
+                        sign_model: string_to_token("spd40").unwrap(),
+                        node: 10,
+                        template: None,
+                    },
+                },
+            ],
+            nodes: nodes_map,
+            road_terrain: HashMap::new(),
+            prefab_data: HashMap::new(),
+            models: Vec::new(),
+            walls: Vec::new(),
+        };
+        let route = [
+            RouteNode { uid: 1, position: [0.0, 0.0] },
+            RouteNode { uid: 2, position: [0.0, -100.0] },
+            RouteNode { uid: 3, position: [0.0, -200.0] },
+        ];
+        let juncs = HashMap::new();
+        let changes = catalog.along_route(&route, &map, &juncs, &mut prefabs, &prefabs_at, VehicleClass::Truck);
+        let vals: Vec<_> = changes.iter().map(|c| (c.span, c.native_value)).collect();
+        assert_eq!(vals, vec![(0, 40), (1, 80)]);
+    }
+
+    #[test]
+    fn ignores_implausible_low_city_ai_crawl_speed_rules() {
+        let (_dir, files, mut catalog) = test_catalog();
+        // Simulate city AI-only crawl rules (e.g. 4 km/h or 10 km/h in metric countries).
+        catalog.rules_by_token.insert(
+            string_to_token("ai_crawl_4").unwrap(),
+            vec![RuleAction::SetLimit { value: 4, exclude: false, targets: vec![] }],
+        );
+        catalog.rules_by_token.insert(
+            string_to_token("ai_crawl_10").unwrap(),
+            vec![RuleAction::SetLimit { value: 10, exclude: false, targets: vec![] }],
+        );
+
+        let defs = crate::world::Definitions::default();
+        let mut prefabs = Prefabs::new(&files, &defs);
+        let prefabs_at = HashMap::new();
+        let local_look = string_to_token("local1").unwrap();
+        let de_flags = 1u32 << 8;
+
+        let mut nodes_map = HashMap::new();
+        nodes_map.insert(1, node(1, 0.0, 0.0, de_flags, 0.0));
+        nodes_map.insert(2, node(2, 0.0, -100.0, de_flags, 0.0));
+        nodes_map.insert(3, node(3, 0.0, -200.0, de_flags, 0.0));
+
+        let mut crawl_4_sides = [0u64; 8];
+        crawl_4_sides[0] = string_to_token("ai_crawl_4").unwrap();
+        let mut crawl_10_sides = [0u64; 8];
+        crawl_10_sides[0] = string_to_token("ai_crawl_10").unwrap();
+
+        let map = Map {
+            items: vec![
+                road_item(100, local_look, 1, 2, crawl_4_sides),
+                road_item(101, local_look, 2, 3, crawl_10_sides),
+            ],
+            nodes: nodes_map,
+            road_terrain: HashMap::new(),
+            prefab_data: HashMap::new(),
+            models: Vec::new(),
+            walls: Vec::new(),
+        };
+        let route = [
+            RouteNode { uid: 1, position: [0.0, 0.0] },
+            RouteNode { uid: 2, position: [0.0, -100.0] },
+            RouteNode { uid: 3, position: [0.0, -200.0] },
+        ];
+        let juncs = HashMap::new();
+        let changes = catalog.along_route(&route, &map, &juncs, &mut prefabs, &prefabs_at, VehicleClass::Truck);
+        assert!(changes.is_empty(), "sub-15 km/h AI crawl rules must not emit speed limit changes: {changes:?}");
     }
 
     #[test]
