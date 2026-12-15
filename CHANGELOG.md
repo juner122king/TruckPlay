@@ -3,6 +3,10 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.4.5 (2026-12-15)
+- **Bilibili 车机版全新升级**：全面重构播放器与浏览体验，视频起播更快、画质与直播流切换更稳定；采用驾驶优先的简洁界面设计，整合首页推荐与「我的」页面，优化全屏播放控制栏、选集抽屉、倍速/清晰度调节与搜索体验。
+- Rebuilt the in-cabin **Bilibili** experience with faster, more reliable video & live-stream playback and a driving-first interface, featuring streamlined Home and Mine tabs alongside upgraded fullscreen player controls, episode drawer, quality/speed menu, and search.
+
 ## 1.4.4 (2026-12-15)
 - **导航限速提醒准确性优化**：修复当前路段与前方限速相同时仍重复弹出提示的问题，并过滤不合理的城区极低限速误报，导航限速提醒更准确、更少打扰。
 - Improved upcoming speed limit alert accuracy by preventing redundant notifications when the limit matches the current road and filtering implausible low-speed alerts in cities.
