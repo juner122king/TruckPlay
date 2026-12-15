@@ -1,0 +1,902 @@
+/* ============================================================================
+ * WestPlay Bilibili Fullscreen Player, HUD, Menus, Drawer & Ended Overlay
+ * IMPORTANT: .bili-player uses z-index: 3 so CarPlay sidebar (z-index: 4)
+ * peeks cleanly above the video player on hover.
+ * ============================================================================ */
+
+.bili-player {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  background: transparent;
+  color: #fff;
+  font-size: calc(15px * var(--bili-text-scale));
+  user-select: none;
+}
+
+.bili-player-dev-stage {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: #090b10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.bili-player-dev-blur {
+  position: absolute;
+  inset: -10%;
+  width: 120%;
+  height: 120%;
+  object-fit: cover;
+  filter: blur(32px) brightness(0.42);
+  pointer-events: none;
+}
+
+.bili-player-dev-frame {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.bili-player-dev-blank {
+  color: rgb(255 255 255 / 40%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bili-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  background: #0a0c12;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bili-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: brightness(0.68);
+}
+
+.bili-cover .bili-spinner {
+  position: relative;
+  z-index: 1;
+}
+
+/* Double-tap skip feedback */
+.bili-skip {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 7;
+  padding: 12px 18px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 68%);
+  backdrop-filter: blur(10px);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(14px * var(--bili-text-scale));
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.bili-skip.back {
+  left: 14%;
+}
+
+.bili-skip.forward {
+  right: 14%;
+}
+
+.bili-skip-arrows {
+  font-size: calc(13px * var(--bili-text-scale));
+  color: var(--bili-pink);
+}
+
+/* Top & Bottom HUD auto-hide */
+.bili-player-top,
+.bili-player-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 8;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms var(--bili-ease);
+}
+
+.bili-player.controls .bili-player-top,
+.bili-player.controls .bili-player-bottom {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.bili-player-top {
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 24px 32px;
+  background: linear-gradient(to bottom, rgb(0 0 0 / 72%), transparent);
+}
+
+.bili-player-bottom {
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 32px 24px 18px;
+  background: linear-gradient(to top, rgb(0 0 0 / 78%), transparent);
+}
+
+.bili-player .bili-glass {
+  background: rgb(22 24 30 / 62%);
+  border: 1px solid rgb(255 255 255 / 16%);
+  backdrop-filter: blur(16px);
+  color: #fff;
+}
+
+.bili-player .bili-round.big {
+  width: 50px;
+  height: 50px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.bili-player .bili-round.big.play {
+  width: 56px;
+  height: 56px;
+  background: var(--bili-pink);
+  border-color: rgb(255 255 255 / 26%);
+}
+
+.bili-player .bili-pill {
+  min-width: var(--bili-touch);
+  height: var(--bili-touch);
+  padding: 0 14px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: calc(14px * var(--bili-text-scale));
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.bili-player .bili-pill.on {
+  background: var(--bili-pink-soft);
+  border-color: var(--bili-pink-border);
+  color: #fff;
+}
+
+.bili-player-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.bili-player-title-text {
+  font-size: calc(17px * var(--bili-text-scale));
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bili-player-author-btn,
+.bili-player-author-text {
+  align-self: flex-start;
+  font-size: calc(13px * var(--bili-text-scale));
+  color: rgb(255 255 255 / 78%);
+}
+
+.bili-player-author-btn:hover {
+  color: var(--bili-pink);
+}
+
+.bili-live-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bili-live-player-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--bili-live);
+  font-size: calc(12px * var(--bili-text-scale));
+  font-weight: 700;
+  flex: none;
+}
+
+.bili-live-room-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 14%);
+  font-size: calc(12px * var(--bili-text-scale));
+  display: inline-flex;
+  gap: 4px;
+  flex: none;
+}
+
+.bili-live-meta-row {
+  display: flex;
+  align-items: center;
+}
+
+.bili-live-anchor-btn,
+.bili-live-anchor-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: rgb(255 255 255 / 82%);
+  font-size: calc(13px * var(--bili-text-scale));
+}
+
+.bili-live-anchor-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.bili-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: nowrap;
+}
+
+.bili-spacer {
+  flex: 1 1 auto;
+}
+
+.bili-pill-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bili-pink);
+  color: #fff;
+  font-size: calc(11px * var(--bili-text-scale));
+  font-weight: 700;
+}
+
+/* Progress Bar */
+.bili-bar {
+  position: relative;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.bili-bar::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 5px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 26%);
+}
+
+.bili-bar-played {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bili-pink);
+  pointer-events: none;
+}
+
+.bili-bar-dot {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 50%);
+  pointer-events: none;
+}
+
+/* Volume Control */
+.bili-volume {
+  gap: 8px;
+  padding: 0 14px 0 10px;
+}
+
+.bili-volume button {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+}
+
+.bili-volume-slider {
+  position: relative;
+  width: 78px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.bili-volume-slider::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 5px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 26%);
+}
+
+.bili-volume-level {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  background: #fff;
+}
+
+.bili-time {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Settings Menu */
+.bili-menu {
+  position: absolute;
+  right: 24px;
+  bottom: 92px;
+  z-index: 12;
+  min-width: 280px;
+  max-width: min(360px, calc(100% - 48px));
+  padding: 14px;
+  border-radius: var(--bili-radius-lg);
+  background: rgb(22 25 34 / 92%);
+  border: 1px solid rgb(255 255 255 / 16%);
+  backdrop-filter: blur(22px);
+  box-shadow: var(--bili-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.bili-menu-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bili-menu-title {
+  font-size: calc(12px * var(--bili-text-scale));
+  font-weight: 600;
+  color: rgb(255 255 255 / 62%);
+}
+
+.bili-menu-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bili-menu-items.grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.bili-menu-item {
+  min-height: 42px;
+  padding: 0 12px;
+  border-radius: var(--bili-radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: rgb(255 255 255 / 7%);
+  color: #fff;
+  font-size: calc(13px * var(--bili-text-scale));
+}
+
+.bili-menu-item.on {
+  background: var(--bili-pink);
+  font-weight: 600;
+}
+
+.bili-menu-toggle {
+  min-height: 46px;
+  padding: 0 12px;
+  border-radius: var(--bili-radius-sm);
+  background: rgb(255 255 255 / 7%);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: calc(14px * var(--bili-text-scale));
+}
+
+.bili-menu-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bili-toggle-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 16%);
+  font-size: calc(12px * var(--bili-text-scale));
+  font-weight: 600;
+}
+
+.bili-menu-toggle.on .bili-toggle-pill {
+  background: var(--bili-pink);
+}
+
+/* Ended Overlay + 5s Auto-Play Countdown */
+.bili-ended-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  background: rgb(8 10 15 / 76%);
+  backdrop-filter: blur(20px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.bili-ended-card {
+  width: min(820px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  border-radius: var(--bili-radius-lg);
+  background: rgb(24 27 36 / 86%);
+  border: 1px solid rgb(255 255 255 / 14%);
+  overflow: hidden;
+}
+
+.bili-ended-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.bili-ended-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bili-ended-status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--bili-pink);
+}
+
+.bili-ended-status-text {
+  font-size: calc(17px * var(--bili-text-scale));
+  font-weight: 700;
+}
+
+.bili-ended-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bili-btn-replay-primary,
+.bili-btn-next-part,
+.bili-btn-parts,
+.bili-btn-dismiss {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(14px * var(--bili-text-scale));
+  font-weight: 600;
+  color: #fff;
+  background: rgb(255 255 255 / 12%);
+}
+
+.bili-btn-next-part {
+  background: var(--bili-pink);
+}
+
+.bili-btn-dismiss {
+  width: 44px;
+  padding: 0;
+  justify-content: center;
+}
+
+.bili-ended-next-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--bili-radius-md);
+  background: rgb(255 255 255 / 7%);
+}
+
+.bili-ended-next-tag {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--bili-pink-soft);
+  color: var(--bili-pink);
+  font-size: calc(12px * var(--bili-text-scale));
+  font-weight: 700;
+  flex: none;
+}
+
+.bili-ended-next-label {
+  font-size: calc(14px * var(--bili-text-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bili-ended-shelf-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.bili-ended-shelf-header {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.bili-ended-shelf-title {
+  font-weight: 700;
+  font-size: calc(15px * var(--bili-text-scale));
+}
+
+.bili-ended-shelf-sub {
+  color: rgb(255 255 255 / 55%);
+  font-size: calc(12px * var(--bili-text-scale));
+}
+
+.bili-ended-shelf {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.bili-ended-video-card {
+  flex: 0 0 216px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+  color: #fff;
+  padding: 8px;
+  border-radius: var(--bili-radius-md);
+  background: rgb(255 255 255 / 6%);
+}
+
+.bili-ended-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 8%);
+}
+
+.bili-ended-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.bili-ended-video-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bili-ended-video-info .bili-title {
+  color: #fff;
+  font-size: calc(13px * var(--bili-text-scale));
+}
+
+.bili-ended-video-info .bili-sub {
+  color: rgb(255 255 255 / 65%);
+  font-size: calc(12px * var(--bili-text-scale));
+}
+
+/* Episode / Pages / Related Drawer */
+.bili-drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 14;
+  background: rgb(0 0 0 / 52%);
+  backdrop-filter: blur(6px);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.bili-drawer {
+  width: min(420px, 88%);
+  height: 100%;
+  background: rgb(20 22 30 / 94%);
+  border-left: 1px solid rgb(255 255 255 / 14%);
+  backdrop-filter: blur(22px);
+  display: flex;
+  flex-direction: column;
+}
+
+.bili-drawer-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 18px;
+  border-bottom: 1px solid rgb(255 255 255 / 12%);
+}
+
+.bili-drawer-header h3 {
+  margin: 0;
+  font-size: calc(17px * var(--bili-text-scale));
+}
+
+.bili-drawer-header .bili-round {
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bili-drawer-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.bili-drawer-section h4 {
+  margin: 0 0 10px;
+  font-size: calc(14px * var(--bili-text-scale));
+  color: rgb(255 255 255 / 72%);
+}
+
+.bili-pages-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.bili-page-chip {
+  min-height: 48px;
+  padding: 8px 10px;
+  border-radius: var(--bili-radius-sm);
+  background: rgb(255 255 255 / 7%);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+
+.bili-page-chip.active {
+  background: var(--bili-pink);
+}
+
+.bili-page-num {
+  font-weight: 700;
+  font-size: calc(12px * var(--bili-text-scale));
+  flex: none;
+}
+
+.bili-page-name {
+  font-size: calc(13px * var(--bili-text-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bili-episodes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bili-episode-row {
+  min-height: 50px;
+  padding: 8px 12px;
+  border-radius: var(--bili-radius-sm);
+  background: rgb(255 255 255 / 7%);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+}
+
+.bili-episode-row.active {
+  background: var(--bili-pink);
+}
+
+.bili-episode-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bili-episode-title {
+  font-size: calc(14px * var(--bili-text-scale));
+  font-weight: 600;
+}
+
+.bili-episode-sub {
+  font-size: calc(12px * var(--bili-text-scale));
+  color: rgb(255 255 255 / 72%);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bili-episode-badge {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 32%);
+  font-size: calc(11px * var(--bili-text-scale));
+  flex: none;
+}
+
+.bili-related-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bili-related-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px;
+  border-radius: var(--bili-radius-sm);
+  background: rgb(255 255 255 / 5%);
+  color: #fff;
+  text-align: left;
+}
+
+.bili-related-thumb {
+  position: relative;
+  width: 124px;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  flex: none;
+  background: rgb(255 255 255 / 8%);
+}
+
+.bili-related-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.bili-related-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bili-related-info .bili-title {
+  color: #fff;
+  font-size: calc(13px * var(--bili-text-scale));
+}
+
+.bili-related-info .bili-sub {
+  color: rgb(255 255 255 / 66%);
+  padding: 0;
+}
+
+/* Dashboard Widget refinements */
+.bili-widget-over {
+  font-family: inherit;
+}
+
+.bili-widget-top {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 48px;
+}
+
+.bili-widget-live {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #ff4757;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* Short Cab Screen Compaction */
+@container carplay (max-height: 520px) {
+  .bili-top {
+    padding: 8px var(--bili-pad) 4px;
+    min-height: 54px;
+  }
+
+  .bili-home-header {
+    padding: 2px var(--bili-pad) 6px;
+  }
+
+  .bili-now {
+    margin: 0 var(--bili-pad) 6px;
+    padding: 6px 10px;
+  }
+
+  .bili-now .bili-now-video {
+    width: 72px;
+    height: 40px;
+  }
+
+  .bili-player-top {
+    padding: 12px 16px 20px;
+  }
+
+  .bili-player-bottom {
+    padding: 20px 16px 12px;
+    gap: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bili-layer,
+  .bili-card,
+  .bili-player-top,
+  .bili-player-bottom {
+    transition: none;
+  }
+}

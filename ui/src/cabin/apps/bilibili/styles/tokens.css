@@ -1,0 +1,94 @@
+/* ============================================================================
+ * WestPlay Bilibili Design Tokens (CarPlay iOS 26 + Restrained Brand Accents)
+ * ============================================================================ */
+
+@property --bili-fade-top {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --bili-fade-bottom {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 20px;
+}
+
+.bilibili-app,
+.bili-player {
+  --bili-pink: #fb7299;
+  --bili-pink-strong: #ff5c8a;
+  --bili-pink-soft: rgb(251 114 153 / 15%);
+  --bili-pink-border: rgb(251 114 153 / 36%);
+  --bili-blue: #00aeec;
+  --bili-blue-soft: rgb(0 174 236 / 16%);
+  --bili-live: #ff4757;
+  --bili-live-soft: rgb(255 71 87 / 18%);
+  --bili-gold: #ffb800;
+
+  --bili-surface: var(--apple-fill-quaternary, rgb(255 255 255 / 6%));
+  --bili-surface-raised: var(--apple-card, rgb(28 28 30 / 88%));
+  --bili-surface-hover: var(--apple-fill-tertiary, rgb(255 255 255 / 12%));
+  --bili-surface-active: var(--apple-fill-secondary, rgb(255 255 255 / 18%));
+  --bili-surface-glass: var(--glass, rgb(24 27 36 / 84%));
+  --bili-popover-bg: var(--apple-card-raised, rgb(34 36 44 / 95%));
+  --bili-text: var(--apple-label, var(--ink, #f5f6fa));
+  --bili-muted: var(--apple-label-secondary, var(--ink-muted, rgb(245 246 250 / 70%)));
+  --bili-dim: var(--apple-label-tertiary, var(--ink-dim, rgb(245 246 250 / 48%)));
+  --bili-border: var(--apple-separator, rgb(255 255 255 / 12%));
+  --bili-border-strong: rgb(255 255 255 / 20%);
+  --bili-shadow: 0 12px 32px rgb(0 0 0 / 36%);
+  --bili-card-shadow: 0 4px 14px rgb(0 0 0 / 22%);
+  --bili-thumb-bg: rgb(255 255 255 / 7%);
+  --bili-skeleton-base: rgb(255 255 255 / 7%);
+  --bili-skeleton-shine: rgb(255 255 255 / 14%);
+
+  --bili-touch: 48px;
+  --bili-ease: var(--motion-ease, cubic-bezier(0.22, 1, 0.36, 1));
+  --bili-duration: var(--motion-duration, 240ms);
+  --bili-radius-lg: 16px;
+  --bili-radius-md: 12px;
+  --bili-radius-sm: 10px;
+  --bili-pad: clamp(14px, 1.8vw, 24px);
+  --bili-text-scale: var(--text-scale, 1);
+}
+
+.shell.appearance-light .bilibili-app {
+  --bili-surface: var(--apple-fill-quaternary, rgb(0 0 0 / 4.5%));
+  --bili-surface-raised: var(--apple-card, #fff);
+  --bili-surface-hover: var(--apple-fill-tertiary, rgb(0 0 0 / 8%));
+  --bili-surface-active: var(--apple-fill-secondary, rgb(0 0 0 / 12%));
+  --bili-surface-glass: var(--glass, rgb(250 251 253 / 88%));
+  --bili-popover-bg: var(--apple-card, rgb(255 255 255 / 96%));
+  --bili-text: var(--apple-label, #161820);
+  --bili-muted: var(--apple-label-secondary, rgb(22 24 32 / 70%));
+  --bili-dim: var(--apple-label-tertiary, rgb(22 24 32 / 48%));
+  --bili-border: var(--apple-separator, rgb(18 22 33 / 10%));
+  --bili-border-strong: rgb(18 22 33 / 18%);
+  --bili-shadow: 0 12px 30px rgb(16 20 30 / 14%);
+  --bili-card-shadow: 0 4px 12px rgb(16 20 30 / 8%);
+  --bili-thumb-bg: rgb(0 0 0 / 6%);
+  --bili-skeleton-base: rgb(0 0 0 / 6%);
+  --bili-skeleton-shine: rgb(0 0 0 / 11%);
+  --bili-pink-soft: rgb(251 114 153 / 12%);
+  --bili-pink-border: rgb(230 78 122 / 35%);
+  --bili-blue-soft: rgb(0 174 236 / 12%);
+}
+
+/* Lite mode: disable costly backdrop-filter blurs cleanly */
+.shell[data-lite] .bili-account-popover,
+.shell[data-lite] .bili-now,
+.shell[data-lite] .bili-skip,
+.shell[data-lite] .bili-player .bili-glass,
+.shell[data-lite] .bili-menu,
+.shell[data-lite] .bili-ended-overlay,
+.shell[data-lite] .bili-drawer-backdrop,
+.shell[data-lite] .bili-drawer {
+  backdrop-filter: none;
+}
+
+.shell[data-lite] .bili-now,
+.shell[data-lite] .bili-account-popover,
+.shell[data-lite] .bili-menu {
+  background: var(--bili-surface-raised);
+}

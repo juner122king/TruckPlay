@@ -2,7 +2,6 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { SearchGlyph } from '../../keyboard/glyphs'
 import { useKeyboard } from '../../keyboard/store'
 import { TextField } from '../../keyboard/TextField'
-import { BackGlyph } from '../youtube/glyphs'
 import {
   type BilibiliTab,
   type BilibiliView,
@@ -14,24 +13,24 @@ import {
   sendStart,
   useBilibili,
 } from './bilibili'
-import { FilmGlyph, LiveGlyph, RefreshGlyph, SignalGlyph, SparkleGlyph } from './glyphs'
+import { BackGlyph, FilmGlyph, HomeGlyph, LiveGlyph, MineGlyph, RefreshGlyph } from './glyphs'
 import { NowPlayingBar } from './NowPlayingBar'
 import { AccountControl, SigningInBanner } from './shared'
-import { DynamicTab } from './tabs/DynamicTab'
-import { FeaturedTab } from './tabs/FeaturedTab'
+import { HomeTab } from './tabs/HomeTab'
 import { LiveTab } from './tabs/LiveTab'
+import { MineTab } from './tabs/MineTab'
 import { MovieTab } from './tabs/MovieTab'
 import { SearchOverlay } from './views/SearchOverlay'
-import { ChannelView, PlaylistView, ResultsView } from './views/SubViews'
+import { ChannelView, ResultsView } from './views/SubViews'
 import './bilibili.css'
 
 const FIELD = 'bilibili-search'
 
 const HOME_TABS: { id: BilibiliTab; label: string; icon: ReactNode }[] = [
-  { id: 'featured', label: '精选', icon: <SparkleGlyph /> },
-  { id: 'dynamic', label: '动态', icon: <SignalGlyph /> },
-  { id: 'live', label: '直播', icon: <LiveGlyph /> },
+  { id: 'home', label: '首页', icon: <HomeGlyph /> },
   { id: 'movie', label: '影视', icon: <FilmGlyph /> },
+  { id: 'live', label: '直播', icon: <LiveGlyph /> },
+  { id: 'mine', label: '我的', icon: <MineGlyph /> },
 ]
 
 export function BilibiliApp() {
@@ -39,7 +38,13 @@ export function BilibiliApp() {
   const views = useBilibili((store) => store.views)
   const signedIn = useBilibili((store) => store.signedIn ?? false)
   const [query, setQuery] = useState('')
-  const [refreshKey, setRefreshKey] = useState(0)
+  const [mountedTabs, setMountedTabs] = useState<Set<BilibiliTab>>(() => new Set([tab]))
+  const [refreshKeys, setRefreshKeys] = useState<Record<BilibiliTab, number>>({
+    home: 0,
+    movie: 0,
+    live: 0,
+    mine: 0,
+  })
   const [refreshing, setRefreshing] = useState(false)
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
   const typing = useKeyboard((state) => state.field?.id === FIELD)
@@ -52,12 +57,16 @@ export function BilibiliApp() {
     if (useBilibili.getState().returnToPlayer) openPlayer(true)
   }, [])
 
+  if (!mountedTabs.has(tab)) {
+    setMountedTabs((prev) => new Set(prev).add(tab))
+  }
+
   const triggerRefresh = useCallback(() => {
     if (refreshing) return
     setRefreshing(true)
-    setRefreshKey((k) => k + 1)
+    setRefreshKeys((prev) => ({ ...prev, [tab]: prev[tab] + 1 }))
     setTimeout(() => setRefreshing(false), 650)
-  }, [refreshing])
+  }, [refreshing, tab])
 
   const search = (wanted: string) => {
     const trimmed = wanted.trim()
@@ -87,6 +96,7 @@ export function BilibiliApp() {
   }
 
   const atHome = views.length === 0 && !typing
+  const isMounted = (id: BilibiliTab) => mountedTabs.has(id) || tab === id
 
   return (
     <section className="app-panel bilibili-app" aria-label="哔哩哔哩">
@@ -178,10 +188,42 @@ export function BilibiliApp() {
       <main className="bili-body">
         <div className={atHome ? 'bili-layer' : 'bili-layer away'} inert={!atHome || undefined} aria-hidden={!atHome}>
           <div className="bili-tab-content">
-            {tab === 'featured' && <FeaturedTab onSearch={search} signedIn={signedIn} refreshKey={refreshKey} />}
-            {tab === 'dynamic' && <DynamicTab signedIn={signedIn} refreshKey={refreshKey} />}
-            {tab === 'live' && <LiveTab signedIn={signedIn} refreshKey={refreshKey} />}
-            {tab === 'movie' && <MovieTab refreshKey={refreshKey} />}
+            {isMounted('home') && (
+              <div
+                className={`bili-tab-pane${tab === 'home' ? ' active' : ''}`}
+                inert={tab !== 'home' || undefined}
+                aria-hidden={tab !== 'home'}
+              >
+                <HomeTab signedIn={signedIn} refreshKey={refreshKeys.home} />
+              </div>
+            )}
+            {isMounted('movie') && (
+              <div
+                className={`bili-tab-pane${tab === 'movie' ? ' active' : ''}`}
+                inert={tab !== 'movie' || undefined}
+                aria-hidden={tab !== 'movie'}
+              >
+                <MovieTab refreshKey={refreshKeys.movie} />
+              </div>
+            )}
+            {isMounted('live') && (
+              <div
+                className={`bili-tab-pane${tab === 'live' ? ' active' : ''}`}
+                inert={tab !== 'live' || undefined}
+                aria-hidden={tab !== 'live'}
+              >
+                <LiveTab signedIn={signedIn} refreshKey={refreshKeys.live} />
+              </div>
+            )}
+            {isMounted('mine') && (
+              <div
+                className={`bili-tab-pane${tab === 'mine' ? ' active' : ''}`}
+                inert={tab !== 'mine' || undefined}
+                aria-hidden={tab !== 'mine'}
+              >
+                <MineTab signedIn={signedIn} refreshKey={refreshKeys.mine} />
+              </div>
+            )}
           </div>
         </div>
 
@@ -214,10 +256,8 @@ export function BilibiliApp() {
 function SubView({ view }: { view: BilibiliView }) {
   switch (view.kind) {
     case 'results':
-      return <ResultsView query={view.query} filter={view.filter} />
+      return <ResultsView query={view.query} filter={view.filter} order={view.order} />
     case 'channel':
       return <ChannelView channel={view.channel} />
-    case 'playlist':
-      return <PlaylistView video={view.video} />
   }
 }

@@ -1,8 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import type { BilibiliVideo } from '../../../shared/host'
-import { PersonGlyph, PlayGlyph } from '../youtube/glyphs'
 import { formatClock, openChannel, play, sendSignIn, sendSignOut, useBilibili } from './bilibili'
-import { TvGlyph } from './glyphs'
+import { PersonGlyph, TvGlyph } from './glyphs'
 import type { FeedStatus } from './usePaginatedFeed'
 
 export function BiliImage({
@@ -34,7 +33,10 @@ export function BiliImage({
   )
 }
 
-export function Thumbnail({ video, progress = 0, rank }: { video: BilibiliVideo; progress?: number; rank?: number }) {
+export function Thumbnail({ video, progress, rank }: { video: BilibiliVideo; progress?: number; rank?: number }) {
+  const computedProgress =
+    progress ?? (video.progress && video.duration && video.duration > 0 ? video.progress / video.duration : 0)
+
   return (
     <span className="bili-thumb">
       <BiliImage
@@ -58,23 +60,49 @@ export function Thumbnail({ video, progress = 0, rank }: { video: BilibiliVideo;
       ) : video.duration ? (
         <span className="bili-badge">{formatClock(video.duration)}</span>
       ) : null}
-      {progress > 0 && <span className="bili-progress" style={{ width: `${Math.min(100, progress * 100)}%` }} />}
+      {computedProgress > 0 && (
+        <span className="bili-progress" style={{ width: `${Math.min(100, Math.max(4, computedProgress * 100))}%` }} />
+      )}
     </span>
+  )
+}
+
+function VideoMetaSub({ video, stats }: { video: BilibiliVideo; stats: string }) {
+  return (
+    <div className="bili-sub">
+      {video.mid ? (
+        <button
+          type="button"
+          className="bili-author-link"
+          onClick={() => openChannel({ mid: video.mid!, name: video.author })}
+        >
+          {video.author}
+        </button>
+      ) : (
+        <span className="bili-author-plain">{video.author}</span>
+      )}
+      {stats && <span className="bili-sub-stats"> · {stats}</span>}
+    </div>
   )
 }
 
 export function VideoCard({
   video,
   rank,
-  progress = 0,
+  progress,
+  resumeTime,
   className = '',
 }: {
   video: BilibiliVideo
   rank?: number
   progress?: number
+  resumeTime?: number
   className?: string
 }) {
-  const stats = [video.playCount, video.pubdate].filter(Boolean).join(' · ')
+  const savedTime = resumeTime ?? (video.progress && video.progress >= 5 ? video.progress : 0)
+  const stats = [savedTime > 0 ? `续播 ${formatClock(savedTime)}` : null, video.playCount, video.pubdate]
+    .filter(Boolean)
+    .join(' · ')
 
   return (
     <article className={`bili-card ${className}`.trim()}>
@@ -83,49 +111,34 @@ export function VideoCard({
         <button type="button" className="bili-card-trigger" onClick={() => play(video, true)}>
           <span className="bili-title">{video.title}</span>
         </button>
-        <div className="bili-sub">
-          {video.mid ? (
-            <button
-              type="button"
-              className="bili-author-link"
-              onClick={() => openChannel({ mid: video.mid!, name: video.author })}
-            >
-              {video.author}
-            </button>
-          ) : (
-            <span className="bili-author-plain">{video.author}</span>
-          )}
-          {stats && <span className="bili-sub-stats"> · {stats}</span>}
-        </div>
+        <VideoMetaSub video={video} stats={stats} />
       </div>
     </article>
   )
 }
 
-export function VideoRow({ video, onClick }: { video: BilibiliVideo; onClick?: () => void }) {
-  const stats = [video.playCount, video.pubdate].filter(Boolean).join(' · ')
+export function VideoRow({
+  video,
+  progress,
+  onClick,
+}: {
+  video: BilibiliVideo
+  progress?: number
+  onClick?: () => void
+}) {
+  const savedTime = video.progress && video.progress >= 5 ? video.progress : 0
+  const stats = [savedTime > 0 ? `已看 ${formatClock(savedTime)}` : null, video.playCount, video.pubdate]
+    .filter(Boolean)
+    .join(' · ')
 
   return (
     <article className="bili-row">
-      <Thumbnail video={video} />
+      <Thumbnail video={video} progress={progress} />
       <div className="bili-row-text">
         <button type="button" className="bili-card-trigger" onClick={onClick ?? (() => play(video, true))}>
           <span className="bili-title">{video.title}</span>
         </button>
-        <div className="bili-sub">
-          {video.mid ? (
-            <button
-              type="button"
-              className="bili-author-link"
-              onClick={() => openChannel({ mid: video.mid!, name: video.author })}
-            >
-              {video.author}
-            </button>
-          ) : (
-            <span className="bili-author-plain">{video.author}</span>
-          )}
-          {stats && <span className="bili-sub-stats"> · {stats}</span>}
-        </div>
+        <VideoMetaSub video={video} stats={stats} />
       </div>
     </article>
   )
@@ -340,8 +353,4 @@ export function SigningInBanner() {
       <span>请在电脑屏幕上使用哔哩哔哩手机客户端扫码登录...</span>
     </div>
   )
-}
-
-export function PlayInlineGlyph() {
-  return <PlayGlyph />
 }

@@ -2,9 +2,25 @@ import { useEffect, useRef, useState } from 'react'
 import { isInHost } from '../../../shared/host'
 import { useCabin } from '../../state/store'
 import {
+  ask,
+  closePlayer,
+  followArea,
+  isPlaybackActive,
+  leavePlayer,
+  openChannel,
+  play,
+  playOrPause,
+  replay,
+  seekBy,
+  send,
+  skip,
+  toggleDanmaku,
+  useBilibili,
+} from './bilibili'
+import {
   BackGlyph,
-  CheckGlyph,
-  CloseGlyph,
+  DanmakuGlyph,
+  MicGlyph,
   NextGlyph,
   PauseGlyph,
   PlayGlyph,
@@ -12,34 +28,18 @@ import {
   QueueGlyph,
   ReplayGlyph,
   SettingsGlyph,
-  VolumeGlyph,
-} from '../youtube/glyphs'
-import {
-  ask,
-  closePlayer,
-  followArea,
-  formatClock,
-  leavePlayer,
-  openChannel,
-  play,
-  playOrPause,
-  positionNow,
-  positionOf,
-  replay,
-  seek,
-  seekBy,
-  send,
-  sendVolume,
-  setQuality,
-  setRate,
-  skip,
-  toggleDanmaku,
-  toggleMute,
-  useBilibili,
-} from './bilibili'
-import { DanmakuGlyph, MicGlyph, TvGlyph } from './glyphs'
+  TvGlyph,
+} from './glyphs'
+import { EndedOverlay } from './player/EndedOverlay'
+import { EpisodeDrawer } from './player/EpisodeDrawer'
+import { qualityLabel } from './player/helpers'
+import { ProgressBar, TimeDisplay } from './player/ProgressBar'
+import { SettingsMenu } from './player/SettingsMenu'
+import { VolumeControl } from './player/VolumeControl'
 import { BiliImage } from './shared'
 import './bilibili.css'
+
+export { ProgressBar } from './player/ProgressBar'
 
 const CONTROLS_MS = 3000
 const DOUBLE_TAP_MS = 300
@@ -62,23 +62,6 @@ export function BilibiliPlayer() {
   return open ? <OpenPlayer /> : null
 }
 
-function useBilibiliPosition(visible: boolean, intervalMs: number): { time: number; duration: number } {
-  const playback = useBilibili((s) => s.playback)
-  const playing = useBilibili((s) => s.playing)
-  const [now, setNow] = useState(() => performance.now())
-  const active = Boolean(playing || playback?.status === 'playing')
-
-  useEffect(() => {
-    if (!visible || !active) return
-    setNow(performance.now())
-    const timer = setInterval(() => setNow(performance.now()), intervalMs)
-    return () => clearInterval(timer)
-  }, [visible, active, intervalMs])
-
-  const time = positionOf(playback, active ? now : (playback?.at ?? now))
-  return { time, duration: playback?.duration || 0 }
-}
-
 function OpenPlayer() {
   const current = useBilibili((store) => store.current)
   const playback = useBilibili((store) => store.playback)
@@ -88,13 +71,14 @@ function OpenPlayer() {
   const queue = useBilibili((store) => store.queue)
   const related = useBilibili((store) => store.related)
   const danmaku = useBilibili((store) => store.danmaku)
-  const currentQuality = useBilibili((store) => store.quality)
+  const vodQuality = useBilibili((store) => store.quality)
+  const liveQuality = useBilibili((store) => store.liveQuality)
   const currentRate = useBilibili((store) => store.rate)
 
   const [controls, setControls] = useState(true)
   const [showDrawer, setShowDrawer] = useState(false)
   const [menu, setMenu] = useState<'settings' | null>(null)
-  const endedKey = `${current?.bvid ?? ''}:${queue?.page ?? 1}`
+  const endedKey = `${current?.bvid ?? ''}:${queue?.kind === 'pages' ? queue.page : queue?.kind === 'episodes' ? queue.epId : 1}`
   const [dismissedForKey, setDismissedForKey] = useState<string | null>(null)
   const dismissEndedOverlay = dismissedForKey === endedKey
   const touched = useRef(0)
@@ -102,18 +86,41 @@ function OpenPlayer() {
   const drawerBtnRef = useRef<HTMLButtonElement>(null)
 
   const isLive = Boolean(current?.isLive || playback?.isLive || playback?.bvid?.startsWith('live:'))
-  const isPlaybackPlaying = Boolean(
-    playing || playback?.status === 'playing' || (isLive && playback?.status !== 'paused'),
-  )
-  const ended =
-    !isLive &&
-    (playback?.status === 'ended' ||
-      Boolean(playback && playback.duration > 3 && positionNow() >= playback.duration - 0.5))
+  const activeQuality = playback?.quality ?? (isLive ? liveQuality : vodQuality)
+  const isPlaybackPlaying = isPlaybackActive(playing, playback)
+  const ended = !isLive && playback?.status === 'ended'
+
+  // In non-host browser preview mode, simulate natural video end with a single one-shot timer
+  // (in real WebView2 host mode, mse_player.js / web_fallback.js report `status: 'ended'` directly,
+  // avoiding any periodic React re-renders while the HUD is hidden).
+  useEffect(() => {
+    if (isInHost() || isLive || ended || !isPlaybackPlaying || !playback || playback.duration <= 3) return
+    const rate = playback.rate && playback.rate > 0 ? playback.rate : 1
+    const elapsed = Math.max(0, (performance.now() - playback.at) / 1000) * rate
+    const remainingSec = playback.duration - (playback.position + elapsed) - 0.35
+    const delayMs = Math.max(0, (remainingSec / rate) * 1000)
+    const timer = setTimeout(() => {
+      const st = useBilibili.getState()
+      if (st.playback && st.playback.status === 'playing' && !st.playback.isLive) {
+        useBilibili.setState({
+          playback: {
+            ...st.playback,
+            position: st.playback.duration,
+            status: 'ended',
+            at: performance.now(),
+            wallAt: Date.now(),
+          },
+          playing: false,
+        })
+      }
+    }, delayMs)
+    return () => clearTimeout(timer)
+  }, [isLive, ended, isPlaybackPlaying, playback])
 
   useEffect(() => {
     if (ended && (!related || related.length === 0) && (current?.bvid || playback?.bvid)) {
       const bvid = current?.bvid || playback?.bvid
-      if (bvid) {
+      if (bvid && !bvid.startsWith('live:') && !bvid.startsWith('ss') && !bvid.startsWith('ep')) {
         ask({ ask: 'related', bvid }).then((ans) => {
           if (ans.videos) useBilibili.setState({ related: ans.videos })
         })
@@ -205,6 +212,13 @@ function OpenPlayer() {
   const inHost = isInHost()
   const showCover = inHost && !hostReady && !ended
 
+  const queueBadge =
+    queue?.kind === 'pages' && queue.pages.length > 1
+      ? `${queue.pages.length}P`
+      : queue?.kind === 'episodes' && queue.episodes.length > 1
+        ? `${queue.episodes.length}集`
+        : null
+
   return (
     <div
       className={`bili-player${controls ? ' controls' : ''}`}
@@ -252,7 +266,6 @@ function OpenPlayer() {
       }}
       onPointerMove={() => controls && touch()}
     >
-      {/* Non-host browser preview stage */}
       {!inHost && (
         <div className="bili-player-dev-stage" aria-hidden="true">
           <BiliImage className="bili-player-dev-blur" src={artwork} fallback={null} />
@@ -268,7 +281,6 @@ function OpenPlayer() {
         </div>
       )}
 
-      {/* Initial loading cover until WebView2 video renders frames */}
       {showCover && (
         <div className="bili-cover" aria-hidden="true">
           <BiliImage src={artwork} fallback={null} />
@@ -276,7 +288,6 @@ function OpenPlayer() {
         </div>
       )}
 
-      {/* Mid-playback buffering indicator */}
       {inHost && hostReady && buffering && !ended && (
         <div className="bili-spinner large floating" role="progressbar" aria-label="正在缓冲" />
       )}
@@ -374,184 +385,16 @@ function OpenPlayer() {
         )}
       </div>
 
-      {/* Ended Overlay */}
       {ended && !dismissEndedOverlay && !showDrawer && (
-        <div className="bili-ended-overlay" role="dialog" aria-label="播放结束">
-          <div className="bili-ended-card">
-            <div className="bili-ended-top-row">
-              <div className="bili-ended-status">
-                <span className="bili-ended-status-dot" aria-hidden="true" />
-                <span className="bili-ended-status-text">播放已结束</span>
-              </div>
-              <div className="bili-ended-actions">
-                <button type="button" className="bili-btn-replay-primary" onClick={() => replay()}>
-                  <ReplayGlyph />
-                  <span>重新播放</span>
-                </button>
-
-                {queue && queue.page < queue.pages.length && (
-                  <button
-                    type="button"
-                    className="bili-btn-next-part"
-                    onClick={() => play(undefined, true, queue.page + 1)}
-                  >
-                    <NextGlyph />
-                    <span>播放下集 P{queue.page + 1}</span>
-                  </button>
-                )}
-
-                {queue && queue.pages.length > 1 && (
-                  <button type="button" className="bili-btn-parts" onClick={() => setShowDrawer(true)}>
-                    <QueueGlyph />
-                    <span>分P选集</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  className="bili-btn-dismiss"
-                  aria-label="收起推荐"
-                  onClick={() => setDismissedForKey(endedKey)}
-                >
-                  <CloseGlyph />
-                </button>
-              </div>
-            </div>
-
-            <div className="bili-ended-shelf-section">
-              <div className="bili-ended-shelf-header">
-                <span className="bili-ended-shelf-title">相关视频推荐</span>
-                <span className="bili-ended-shelf-sub">点击卡片即可直接播放</span>
-              </div>
-
-              <div className="bili-ended-shelf">
-                {related && related.length > 0 ? (
-                  related.map((v) => (
-                    <button key={v.bvid} type="button" className="bili-ended-video-card" onClick={() => play(v, true)}>
-                      <div className="bili-ended-thumb">
-                        <BiliImage
-                          src={v.artwork}
-                          fallback={
-                            <span className="bili-thumb-blank" aria-hidden="true">
-                              <TvGlyph />
-                            </span>
-                          }
-                        />
-                        {v.duration ? <span className="bili-badge">{formatClock(v.duration)}</span> : null}
-                      </div>
-                      <div className="bili-ended-video-info">
-                        <span className="bili-title">{v.title}</span>
-                        <span className="bili-sub">
-                          {v.author}
-                          {v.playCount ? ` · ${v.playCount}播放` : ''}
-                        </span>
-                      </div>
-                    </button>
-                  ))
-                ) : (
-                  <div className="bili-ended-loading">
-                    <span className="bili-note">正在获取推荐视频...</span>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+        <EndedOverlay
+          key={endedKey}
+          onOpenDrawer={() => setShowDrawer(true)}
+          onDismiss={() => setDismissedForKey(endedKey)}
+        />
       )}
 
-      {/* Drawer: 分P选集 / 相关推荐 */}
       {showDrawer ? (
-        <div
-          className="bili-drawer-backdrop"
-          onPointerDown={(e) => {
-            if (e.target === e.currentTarget) {
-              setShowDrawer(false)
-              drawerBtnRef.current?.focus()
-            }
-          }}
-        >
-          <div
-            className="bili-drawer"
-            role="dialog"
-            aria-modal="true"
-            aria-label={queue && queue.pages.length > 1 ? '分P选集与推荐' : '相关推荐'}
-          >
-            <div className="bili-drawer-header">
-              <h3>{queue && queue.pages.length > 1 ? '分P选集与推荐' : '相关推荐'}</h3>
-              <button
-                type="button"
-                className="bili-glass bili-round"
-                aria-label="关闭抽屉"
-                onClick={() => {
-                  setShowDrawer(false)
-                  drawerBtnRef.current?.focus()
-                }}
-              >
-                <CloseGlyph />
-              </button>
-            </div>
-
-            <div className="bili-drawer-body">
-              {queue && queue.pages.length > 1 && (
-                <section className="bili-drawer-section">
-                  <h4>选集 ({queue.pages.length}P)</h4>
-                  <div className="bili-pages-grid">
-                    {queue.pages.map((p) => (
-                      <button
-                        key={p.page}
-                        type="button"
-                        className={`bili-page-chip${queue.page === p.page ? ' active' : ''}`}
-                        aria-current={queue.page === p.page ? 'true' : undefined}
-                        onClick={() => {
-                          play(undefined, true, p.page)
-                          setShowDrawer(false)
-                        }}
-                      >
-                        <span className="bili-page-num">P{p.page}</span>
-                        <span className="bili-page-name">{p.part}</span>
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {related && related.length > 0 && (
-                <section className="bili-drawer-section">
-                  <h4>相关推荐</h4>
-                  <div className="bili-related-list">
-                    {related.map((v) => (
-                      <button
-                        key={v.bvid}
-                        type="button"
-                        className="bili-related-card"
-                        onClick={() => {
-                          play(v, true)
-                          setShowDrawer(false)
-                        }}
-                      >
-                        <div className="bili-related-thumb">
-                          <BiliImage
-                            src={v.artwork}
-                            fallback={
-                              <span className="bili-thumb-blank" aria-hidden="true">
-                                <TvGlyph />
-                              </span>
-                            }
-                          />
-                          {v.duration ? <span className="bili-badge">{formatClock(v.duration)}</span> : null}
-                        </div>
-                        <div className="bili-related-info">
-                          <span className="bili-title">{v.title}</span>
-                          <span className="bili-sub">{v.author}</span>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              )}
-            </div>
-          </div>
-        </div>
+        <EpisodeDrawer drawerBtnRef={drawerBtnRef} onClose={() => setShowDrawer(false)} />
       ) : (
         <div className="bili-player-bottom">
           {!isLive && <ProgressBar active={controls} onTouch={touch} />}
@@ -641,7 +484,7 @@ function OpenPlayer() {
               ref={settingsBtnRef}
               type="button"
               className={`bili-glass bili-pill${menu === 'settings' ? ' on' : ''}`}
-              aria-label={isLive ? '直播画质' : '画质与倍速'}
+              aria-label={isLive ? '直播画质' : '画质与播放设置'}
               aria-haspopup="menu"
               aria-expanded={menu === 'settings'}
               onClick={() => {
@@ -650,7 +493,7 @@ function OpenPlayer() {
               }}
             >
               <SettingsGlyph />
-              <span className="bili-quality-tag">{qualityLabel(currentQuality, isLive)}</span>
+              <span className="bili-quality-tag">{qualityLabel(activeQuality, isLive)}</span>
             </button>
 
             {!isLive && (
@@ -666,7 +509,7 @@ function OpenPlayer() {
                 }}
               >
                 <QueueGlyph />
-                {queue && queue.pages.length > 1 && <span className="bili-pill-badge">{queue.pages.length}P</span>}
+                {queueBadge && <span className="bili-pill-badge">{queueBadge}</span>}
               </button>
             )}
           </div>
@@ -675,253 +518,12 @@ function OpenPlayer() {
 
       {controls && !showDrawer && menu === 'settings' && (
         <SettingsMenu
-          currentQuality={currentQuality}
+          currentQuality={activeQuality}
           currentRate={currentRate}
           isLive={isLive}
           onClose={() => setMenu(null)}
         />
       )}
-    </div>
-  )
-}
-
-function qualityLabel(q: number, isLive = false): string {
-  if (isLive) {
-    if (q >= 10000) return '原画'
-    if (q >= 400) return '蓝光'
-    if (q >= 250 || q === 80) return '超清'
-    if (q >= 150 || q === 64) return '高清'
-    return '流畅'
-  }
-  if (q >= 120) return '4K'
-  if (q >= 116) return '1080P60'
-  if (q >= 80) return '1080P'
-  if (q >= 64) return '720P'
-  if (q >= 32) return '480P'
-  return '360P'
-}
-
-function SettingsMenu({
-  currentQuality,
-  currentRate,
-  isLive,
-  onClose,
-}: {
-  currentQuality: number
-  currentRate: number
-  isLive?: boolean
-  onClose: () => void
-}) {
-  const hostQualities = useBilibili((s) => s.playback?.qualities)
-  const defaultQualities = isLive
-    ? [
-        { quality: 10000, label: '原画 (超高清)' },
-        { quality: 400, label: '蓝光 (高码率)' },
-        { quality: 250, label: '超清 1080P' },
-        { quality: 150, label: '高清 720P (推荐)' },
-        { quality: 80, label: '流畅 480P' },
-      ]
-    : [
-        { quality: 116, label: '1080P 60帧' },
-        { quality: 80, label: '1080P 高清' },
-        { quality: 64, label: '720P 高清 (推荐)' },
-        { quality: 32, label: '480P 清晰' },
-        { quality: 16, label: '360P 流畅' },
-      ]
-  const qualities = !isLive && hostQualities && hostQualities.length > 0 ? hostQualities : defaultQualities
-  const rates = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
-
-  return (
-    <div
-      className={`bili-menu${isLive ? ' live' : ''}`}
-      role="menu"
-      aria-label={isLive ? '直播画质设置' : '画质与倍速设置'}
-    >
-      <div className="bili-menu-section">
-        <span className="bili-menu-title">{isLive ? '直播画质' : '播放画质'}</span>
-        <div className="bili-menu-items">
-          {qualities.map((item) => (
-            <button
-              key={item.quality}
-              type="button"
-              role="menuitemradio"
-              aria-checked={currentQuality === item.quality}
-              className={currentQuality === item.quality ? 'bili-menu-item on' : 'bili-menu-item'}
-              onClick={() => {
-                setQuality(item.quality)
-                onClose()
-              }}
-            >
-              {currentQuality === item.quality && <CheckGlyph />}
-              <span>{item.label}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {!isLive && (
-        <div className="bili-menu-section">
-          <span className="bili-menu-title">播放倍速</span>
-          <div className="bili-menu-items grid">
-            {rates.map((r) => (
-              <button
-                key={r}
-                type="button"
-                role="menuitemradio"
-                aria-checked={currentRate === r}
-                className={currentRate === r ? 'bili-menu-item on' : 'bili-menu-item'}
-                onClick={() => {
-                  setRate(r)
-                  onClose()
-                }}
-              >
-                {currentRate === r && <CheckGlyph />}
-                <span>{r === 1.0 ? '正常' : `${r}x`}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
-export function ProgressBar({ active = true, onTouch }: { active?: boolean; onTouch: () => void }) {
-  const { time, duration } = useBilibiliPosition(active, 100)
-  const [draggingPos, setDraggingPos] = useState<number | null>(null)
-  const shownPos = draggingPos ?? time
-  const safeDuration = duration || 1
-  const ratio = Math.min(1, Math.max(0, shownPos / safeDuration))
-  const pct = ratio * 100
-
-  const calcSeconds = (bar: HTMLElement, clientX: number) => {
-    const rect = bar.getBoundingClientRect()
-    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(rect.width, 1)))
-    return ratio * safeDuration
-  }
-
-  return (
-    <div
-      className={`bili-bar${draggingPos !== null ? ' dragging' : ''}`}
-      role="slider"
-      tabIndex={0}
-      data-own-drag=""
-      aria-label="播放进度"
-      aria-valuemin={0}
-      aria-valuemax={Math.round(duration)}
-      aria-valuenow={Math.round(shownPos)}
-      onKeyDown={(e) => {
-        if (e.key === 'ArrowRight') {
-          e.preventDefault()
-          onTouch()
-          seekBy(SKIP_SECONDS)
-        } else if (e.key === 'ArrowLeft') {
-          e.preventDefault()
-          onTouch()
-          seekBy(-SKIP_SECONDS)
-        }
-      }}
-      onPointerDown={(e) => {
-        const bar = e.currentTarget
-        onTouch()
-        let latest = calcSeconds(bar, e.clientX)
-        setDraggingPos(latest)
-        const onMove = (move: PointerEvent) => {
-          latest = calcSeconds(bar, move.clientX)
-          setDraggingPos(latest)
-          onTouch()
-        }
-        const onEnd = () => {
-          setDraggingPos(null)
-          seek(latest)
-          window.removeEventListener('pointermove', onMove)
-          window.removeEventListener('pointerup', onEnd)
-          window.removeEventListener('pointercancel', onEnd)
-        }
-        window.addEventListener('pointermove', onMove)
-        window.addEventListener('pointerup', onEnd)
-        window.addEventListener('pointercancel', onEnd)
-      }}
-    >
-      <span
-        className="bili-bar-played"
-        style={{ width: '100%', transformOrigin: 'left center', transform: `scaleX(${ratio})` }}
-      />
-      <span className="bili-bar-dot" style={{ left: `${pct}%` }} />
-    </div>
-  )
-}
-
-function TimeDisplay({ active }: { active: boolean }) {
-  const { time, duration } = useBilibiliPosition(active, 1000)
-  return (
-    <span>
-      {formatClock(time)} / {formatClock(duration)}
-    </span>
-  )
-}
-
-function VolumeControl({ onTouch }: { onTouch: () => void }) {
-  const volume = useBilibili((s) => s.volume)
-  const muted = useBilibili((s) => s.muted)
-  const shown = muted ? 0 : volume
-
-  const at = (slider: HTMLElement, x: number) => {
-    const box = slider.getBoundingClientRect()
-    return Math.min(1, Math.max(0, (x - box.left) / Math.max(box.width, 1))) * 100
-  }
-
-  return (
-    <div className="bili-glass bili-pill bili-volume">
-      <button
-        type="button"
-        aria-label={shown === 0 ? '取消静音' : '静音'}
-        onClick={() => {
-          onTouch()
-          toggleMute()
-        }}
-      >
-        <VolumeGlyph muted={shown === 0} />
-      </button>
-      <span
-        className="bili-volume-slider"
-        role="slider"
-        tabIndex={0}
-        aria-label="音量调节"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={shown}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-            e.preventDefault()
-            onTouch()
-            sendVolume(shown + 5)
-          } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-            e.preventDefault()
-            onTouch()
-            sendVolume(shown - 5)
-          }
-        }}
-        onPointerDown={(event) => {
-          const slider = event.currentTarget
-          onTouch()
-          sendVolume(at(slider, event.clientX))
-          const drag = (move: PointerEvent) => {
-            sendVolume(Math.round(at(slider, move.clientX)))
-            onTouch()
-          }
-          const release = () => {
-            window.removeEventListener('pointermove', drag)
-            window.removeEventListener('pointerup', release)
-            window.removeEventListener('pointercancel', release)
-          }
-          window.addEventListener('pointermove', drag)
-          window.addEventListener('pointerup', release)
-          window.addEventListener('pointercancel', release)
-        }}
-      >
-        <span className="bili-volume-level" style={{ width: `${shown}%` }} />
-      </span>
     </div>
   )
 }

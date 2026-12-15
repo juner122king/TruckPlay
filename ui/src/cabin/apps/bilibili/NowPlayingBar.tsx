@@ -1,8 +1,7 @@
 import { isInHost } from '../../../shared/host'
-import { CloseGlyph, PauseGlyph, PlayGlyph } from '../youtube/glyphs'
 import { VideoHole } from '../youtube/VideoHole'
-import { openPlayer, playOrPause, stopVideo, useBilibili } from './bilibili'
-import { TvGlyph } from './glyphs'
+import { isPlaybackActive, openPlayer, playOrPause, stopVideo, useBilibili } from './bilibili'
+import { CloseGlyph, PauseGlyph, PlayGlyph, TvGlyph } from './glyphs'
 import { BiliImage } from './shared'
 
 export function NowPlayingBar() {
@@ -12,9 +11,7 @@ export function NowPlayingBar() {
 
   if (!playback || open) return null
 
-  const isPlayingNow = Boolean(
-    playing || playback.status === 'playing' || (playback.isLive && playback.status !== 'paused'),
-  )
+  const isPlayingNow = isPlaybackActive(playing, playback)
   const liveHole = isInHost() && isPlayingNow
 
   return (

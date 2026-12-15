@@ -1030,7 +1030,14 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
         receiveMapFolder(message.folder, message.built)
         break
       case 'bilibili':
-        receiveBilibiliState(message.signedIn, message.playing, message.signingIn, message.name, message.avatar)
+        receiveBilibiliState(
+          message.signedIn,
+          message.playing,
+          message.signingIn,
+          message.name,
+          message.avatar,
+          message.mid,
+        )
         break
       case 'bilibiliAnswer': {
         const { type: _, id, ...answer } = message

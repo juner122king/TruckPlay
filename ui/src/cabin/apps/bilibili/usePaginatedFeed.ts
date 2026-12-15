@@ -5,6 +5,8 @@ import type { BilibiliQuestion } from '../../../shared/host'
 
 export type FeedStatus = 'loading' | 'done' | 'failed'
 
+const MAX_FEED_ITEMS = 200
+
 interface UsePaginatedFeedOptions<T> {
   /** Build the host query for `page` (1-indexed). */
   question: (page: number) => BilibiliQuestion
@@ -32,67 +34,120 @@ export function usePaginatedFeed<T>({
   refreshKey = 0,
   onAnswer,
 }: UsePaginatedFeedOptions<T>) {
-  const [items, setItems] = useState<T[]>([])
-  const [page, setPage] = useState(1)
-  const [hasMore, setHasMore] = useState(true)
-  const [status, setStatus] = useState<FeedStatus>('loading')
+  const feedKey = `${resetKey}:${refreshKey}`
+  const [state, setState] = useState<{
+    key: string
+    items: T[]
+    page: number
+    hasMore: boolean
+    status: FeedStatus
+  }>({ key: feedKey, items: [], page: 1, hasMore: true, status: 'loading' })
+
+  if (state.key !== feedKey) {
+    setState({ key: feedKey, items: [], page: 1, hasMore: true, status: 'loading' })
+  }
 
   const reqSeq = useRef(0)
   const scrollRef = useRef<HTMLDivElement>(null)
   const handlersRef = useRef({ question, extract, getKey, onAnswer })
-  handlersRef.current = { question, extract, getKey, onAnswer }
-
-  const load = useCallback((nextPage: number) => {
-    const reqId = ++reqSeq.current
-    setStatus('loading')
-    ask(handlersRef.current.question(nextPage)).then((answer) => {
-      if (reqId !== reqSeq.current) return
-      if (answer.failed) {
-        setStatus('failed')
-        return
-      }
-      handlersRef.current.onAnswer?.(answer, nextPage)
-      const incoming = handlersRef.current.extract(answer)
-      if (incoming) {
-        setItems((before) => {
-          if (nextPage === 1) return incoming
-          const seen = new Set(before.map((item) => handlersRef.current.getKey(item)))
-          const added = incoming.filter((item) => !seen.has(handlersRef.current.getKey(item)))
-          return [...before, ...added]
-        })
-      }
-      setHasMore(answer.hasMore ?? false)
-      setPage(nextPage)
-      setStatus('done')
-    })
-  }, [])
 
   useEffect(() => {
-    setItems([])
-    setPage(1)
-    setHasMore(true)
+    handlersRef.current = { question, extract, getKey, onAnswer }
+  }, [question, extract, getKey, onAnswer])
+
+  const fetchPage = useCallback(
+    (nextPage: number) => {
+      const reqId = ++reqSeq.current
+      setState((prev) => ({ ...prev, key: feedKey, status: 'loading' }))
+      ask(handlersRef.current.question(nextPage)).then((answer) => {
+        if (reqId !== reqSeq.current) return
+        if (answer.failed) {
+          setState((prev) => ({ ...prev, status: 'failed' }))
+          return
+        }
+        handlersRef.current.onAnswer?.(answer, nextPage)
+        const incoming = handlersRef.current.extract(answer)
+        setState((prev) => {
+          let nextItems = prev.items
+          if (incoming) {
+            if (nextPage === 1) {
+              nextItems = incoming.slice(0, MAX_FEED_ITEMS)
+            } else {
+              const seen = new Set(prev.items.map((item) => handlersRef.current.getKey(item)))
+              const added = incoming.filter((item) => !seen.has(handlersRef.current.getKey(item)))
+              nextItems = [...prev.items, ...added].slice(0, MAX_FEED_ITEMS)
+            }
+          }
+          return {
+            key: feedKey,
+            items: nextItems,
+            page: nextPage,
+            hasMore: Boolean(answer.hasMore) && nextItems.length < MAX_FEED_ITEMS,
+            status: 'done',
+          }
+        })
+      })
+    },
+    [feedKey],
+  )
+
+  useEffect(() => {
+    let cancelled = false
+    const reqId = ++reqSeq.current
     if (refreshKey > 0) {
       scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
     } else {
       scrollRef.current?.scrollTo({ top: 0, behavior: 'instant' })
     }
-    load(1)
-  }, [resetKey, refreshKey, load])
+    ask(handlersRef.current.question(1)).then((answer) => {
+      if (cancelled || reqId !== reqSeq.current) return
+      if (answer.failed) {
+        setState((prev) => ({ ...prev, key: feedKey, status: 'failed' }))
+        return
+      }
+      handlersRef.current.onAnswer?.(answer, 1)
+      const incoming = handlersRef.current.extract(answer)
+      const nextItems = (incoming ?? []).slice(0, MAX_FEED_ITEMS)
+      setState({
+        key: feedKey,
+        items: nextItems,
+        page: 1,
+        hasMore: Boolean(answer.hasMore) && nextItems.length < MAX_FEED_ITEMS,
+        status: 'done',
+      })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [feedKey, refreshKey])
 
   const onScroll = useCallback(
     (event: UIEvent<HTMLDivElement>) => {
-      if (!hasMore || status !== 'done') return
+      if (!state.hasMore || state.status !== 'done') return
       const el = event.currentTarget
       if (el.scrollTop + el.clientHeight > el.scrollHeight - el.clientHeight * 0.8) {
-        load(page + 1)
+        fetchPage(state.page + 1)
       }
     },
-    [hasMore, status, page, load],
+    [state.hasMore, state.status, state.page, fetchPage],
   )
 
   const retry = useCallback(() => {
-    load(items.length > 0 ? page + 1 : 1)
-  }, [load, items.length, page])
+    fetchPage(state.items.length > 0 ? state.page + 1 : 1)
+  }, [fetchPage, state.items.length, state.page])
 
-  return { items, page, hasMore, status, scrollRef, onScroll, retry, reload: () => load(1) }
+  const reload = useCallback(() => {
+    fetchPage(1)
+  }, [fetchPage])
+
+  return {
+    items: state.items,
+    page: state.page,
+    hasMore: state.hasMore,
+    status: state.status,
+    scrollRef,
+    onScroll,
+    retry,
+    reload,
+  }
 }

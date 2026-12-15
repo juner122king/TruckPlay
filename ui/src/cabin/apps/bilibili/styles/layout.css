@@ -1,0 +1,681 @@
+/* ============================================================================
+ * WestPlay Bilibili Shell, Header, 4-Tab Keep-Alive Navigation & Mini Bar
+ * Note: .bilibili-app shares its element with .app-panel (anchored left/right
+ * inside .screen). Never set width: 100% on .bilibili-app.
+ * ============================================================================ */
+
+.bilibili-app {
+  container: bili / inline-size;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--bili-text);
+  font-size: calc(15px * var(--bili-text-scale));
+  line-height: 1.4;
+}
+
+.bilibili-app :is(button, a, [role='button'], [role='slider'], [tabindex]):focus-visible,
+.bili-player :is(button, [role='button'], [role='slider'], [tabindex]):focus-visible {
+  outline: 2px solid var(--bili-blue, #00aeec);
+  outline-offset: 2px;
+}
+
+.bilibili-app svg,
+.bili-player svg {
+  flex: none;
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+
+.bilibili-app .bili-round svg,
+.bili-player .bili-round.big svg {
+  width: 21px;
+  height: 21px;
+}
+
+.bili-player .bili-round.big.play svg {
+  width: 26px;
+  height: 26px;
+}
+
+.bili-thumb-blank svg {
+  width: 42px;
+  height: 42px;
+  opacity: 0.36;
+}
+
+.bili-now-video .bili-thumb-blank svg {
+  width: 24px;
+  height: 24px;
+}
+
+.bili-signin-guide-icon svg {
+  width: 28px;
+  height: 28px;
+}
+
+.bili-quiet-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.bili-player-dev-blank svg {
+  width: 64px;
+  height: 64px;
+  opacity: 0.35;
+}
+
+.bili-movie-score-badge svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Top bar */
+.bili-top {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px var(--bili-pad) 8px;
+  min-height: 64px;
+}
+
+.bili-top .text-field {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--bili-touch);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--bili-surface-raised);
+  border: 1px solid var(--bili-border);
+  color: var(--bili-muted);
+  cursor: pointer;
+  transition:
+    background var(--bili-duration) var(--bili-ease),
+    border-color var(--bili-duration) var(--bili-ease);
+}
+
+.bili-top .text-field:hover {
+  background: var(--bili-surface-hover);
+}
+
+.bili-top .text-field.typing {
+  border-color: var(--bili-pink-border);
+  color: var(--bili-text);
+  box-shadow: 0 0 0 3px var(--bili-pink-soft);
+}
+
+.bili-top .text-field-hint {
+  color: var(--bili-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: calc(14px * var(--bili-text-scale));
+}
+
+.bili-top .text-field-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  background: var(--bili-pink);
+  margin-left: 2px;
+  vertical-align: middle;
+}
+
+.bilibili-app .bili-round {
+  flex: none;
+  min-width: var(--bili-touch);
+  min-height: var(--bili-touch);
+  width: var(--bili-touch);
+  height: var(--bili-touch);
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bili-surface);
+  border: 1px solid var(--bili-border);
+  color: var(--bili-text);
+  transition:
+    background var(--bili-duration) var(--bili-ease),
+    transform 120ms ease;
+}
+
+.bilibili-app .bili-round:hover {
+  background: var(--bili-surface-hover);
+}
+
+.bilibili-app .bili-round:active {
+  transform: scale(0.95);
+}
+
+.bilibili-app .bili-cancel-search-btn {
+  flex: none;
+  min-width: var(--bili-touch);
+  min-height: var(--bili-touch);
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--bili-surface);
+  border: 1px solid var(--bili-border);
+  color: var(--bili-text);
+  font-size: calc(14px * var(--bili-text-scale));
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.bilibili-app .bili-cancel-search-btn:hover {
+  background: var(--bili-surface-hover);
+}
+
+.bilibili-app .bili-sign-in {
+  flex: none;
+  min-width: var(--bili-touch);
+  min-height: var(--bili-touch);
+  padding: 0 18px;
+  border-radius: 999px;
+  background: var(--bili-pink-soft);
+  border: 1px solid var(--bili-pink-border);
+  color: var(--bili-pink);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(14px * var(--bili-text-scale));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.bilibili-app .bili-sign-in:hover {
+  background: rgb(251 114 153 / 24%);
+}
+
+.bili-account-box {
+  position: relative;
+  flex: none;
+}
+
+.bilibili-app .bili-me {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--bili-touch);
+  min-height: var(--bili-touch);
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--bili-surface);
+  border: 1px solid var(--bili-border);
+  color: var(--bili-text);
+  overflow: hidden;
+}
+
+.bilibili-app .bili-me:hover {
+  background: var(--bili-surface-hover);
+}
+
+.bilibili-app .bili-me img {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  object-fit: cover;
+  display: block;
+}
+
+.bili-account-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
+  min-width: 204px;
+  padding: 8px;
+  border-radius: var(--bili-radius-md);
+  background: var(--bili-popover-bg);
+  border: 1px solid var(--bili-border-strong);
+  box-shadow: var(--bili-shadow);
+  backdrop-filter: blur(18px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bili-account-name {
+  padding: 8px 12px 6px;
+  font-size: calc(13px * var(--bili-text-scale));
+  font-weight: 600;
+  color: var(--bili-muted);
+  border-bottom: 1px solid var(--bili-border);
+  margin-bottom: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bilibili-app .bili-account-popover button {
+  min-height: var(--bili-touch);
+  padding: 0 12px;
+  border-radius: var(--bili-radius-sm);
+  text-align: left;
+  font-size: calc(14px * var(--bili-text-scale));
+  font-weight: 500;
+  color: var(--bili-text);
+}
+
+.bilibili-app .bili-account-popover button:hover {
+  background: var(--bili-surface-hover);
+}
+
+.bilibili-app .bili-account-popover button.danger {
+  color: var(--apple-red, #ff5b69);
+}
+
+.bili-signing-in-banner {
+  flex: none;
+  margin: 0 var(--bili-pad) 8px;
+  padding: 10px 14px;
+  border-radius: var(--bili-radius-md);
+  background: var(--bili-surface-glass);
+  border: 1px solid var(--bili-border-strong);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: calc(13px * var(--bili-text-scale));
+  color: var(--bili-text);
+}
+
+/* Spinners */
+.bili-spinner {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 2px solid var(--bili-border-strong);
+  border-top-color: var(--bili-pink);
+}
+
+.bili-spinner.large {
+  width: 40px;
+  height: 40px;
+  border-width: 3px;
+}
+
+.bili-spinner.floating {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 6;
+  pointer-events: none;
+  background: rgb(0 0 0 / 35%);
+  box-shadow: 0 0 0 8px rgb(0 0 0 / 35%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bili-spinner {
+    animation: bili-spin 0.8s linear infinite;
+  }
+
+  .bili-spinner.floating {
+    animation: bili-spin-centered 0.8s linear infinite;
+  }
+}
+
+@keyframes bili-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes bili-spin-centered {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+/* 4-Tab Primary Navigation */
+.bili-home-header {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px var(--bili-pad) 10px;
+}
+
+.bili-segmented-control {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--bili-radius-md);
+  background: var(--bili-surface);
+  border: 1px solid var(--bili-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.bili-segmented-control::-webkit-scrollbar {
+  display: none;
+}
+
+.bilibili-app .bili-segmented-btn {
+  flex: 1 1 0;
+  min-width: 78px;
+  min-height: var(--bili-touch);
+  padding: 0 14px;
+  border-radius: var(--bili-radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--bili-muted);
+  font-size: calc(15px * var(--bili-text-scale));
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background var(--bili-duration) var(--bili-ease),
+    color var(--bili-duration) var(--bili-ease);
+}
+
+.bilibili-app .bili-segmented-btn:hover {
+  color: var(--bili-text);
+  background: var(--bili-surface-hover);
+}
+
+.bilibili-app .bili-segmented-btn.active {
+  background: var(--bili-surface-raised);
+  color: var(--bili-text);
+  font-weight: 600;
+  box-shadow: inset 0 -2.5px 0 var(--bili-pink);
+}
+
+.shell.appearance-light .bilibili-app .bili-segmented-btn.active {
+  box-shadow:
+    var(--bili-card-shadow),
+    inset 0 -2.5px 0 var(--bili-pink);
+}
+
+.bili-segmented-control.small {
+  flex: 0 1 auto;
+}
+
+.bilibili-app .bili-segmented-control.small .bili-segmented-btn {
+  flex: 0 0 auto;
+  padding: 0 16px;
+}
+
+.bili-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+}
+
+.bilibili-app .bili-segmented-btn.active .bili-tab-icon {
+  color: var(--bili-pink);
+}
+
+.bili-tab-label {
+  line-height: 1;
+}
+
+.bili-live-pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bili-live);
+  flex: none;
+}
+
+.bili-live-pulse-dot.small {
+  width: 6px;
+  height: 6px;
+}
+
+.bilibili-app .bili-home-refresh-btn {
+  flex: none;
+  min-width: var(--bili-touch);
+  min-height: var(--bili-touch);
+  padding: 0 16px;
+  border-radius: var(--bili-radius-md);
+  background: var(--bili-surface);
+  border: 1px solid var(--bili-border);
+  color: var(--bili-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(14px * var(--bili-text-scale));
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.bilibili-app .bili-home-refresh-btn:hover {
+  background: var(--bili-surface-hover);
+  color: var(--bili-text);
+}
+
+.bili-refresh-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bili-home-refresh-btn.refreshing .bili-refresh-icon {
+    animation: bili-spin 0.8s linear infinite;
+  }
+}
+
+/* Layer Stack & Keep-Alive Tab Panes */
+.bili-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.bili-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity var(--bili-duration) var(--bili-ease),
+    transform var(--bili-duration) var(--bili-ease),
+    visibility 0s linear 0s;
+}
+
+.bili-layer.away {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(6px);
+  transition:
+    opacity var(--bili-duration) var(--bili-ease),
+    transform var(--bili-duration) var(--bili-ease),
+    visibility 0s linear var(--bili-duration);
+}
+
+.bili-search-layer {
+  z-index: 6;
+  background: var(--app-background, #0d0f14);
+}
+
+.shell.appearance-light .bilibili-app .bili-search-layer {
+  background: var(--app-background, #f3f4f7);
+}
+
+.bili-tab-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.bili-tab-pane {
+  display: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.bili-tab-pane.active {
+  display: flex;
+}
+
+/* Scrollports */
+.bili-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px var(--bili-pad) 24px;
+  overscroll-behavior: contain;
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent 100%);
+}
+
+@supports (animation-timeline: scroll()) {
+  @keyframes bili-scroll-fade {
+    0% {
+      --bili-fade-top: 0px;
+      --bili-fade-bottom: 18px;
+    }
+    5% {
+      --bili-fade-top: 14px;
+      --bili-fade-bottom: 18px;
+    }
+    95% {
+      --bili-fade-top: 14px;
+      --bili-fade-bottom: 18px;
+    }
+    100% {
+      --bili-fade-top: 14px;
+      --bili-fade-bottom: 0px;
+    }
+  }
+
+  .bili-scroll {
+    animation: bili-scroll-fade linear both;
+    animation-timeline: scroll(self);
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--bili-fade-top),
+      #000 calc(100% - var(--bili-fade-bottom)),
+      transparent 100%
+    );
+  }
+}
+
+.bili-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.bili-scroll::-webkit-scrollbar-thumb {
+  background: var(--bili-border-strong);
+  border-radius: 999px;
+}
+
+.bili-note {
+  margin: 18px auto;
+  padding: 16px 20px;
+  border-radius: var(--bili-radius-md);
+  background: var(--bili-surface);
+  border: 1px solid var(--bili-border);
+  color: var(--bili-muted);
+  text-align: center;
+  font-size: calc(14px * var(--bili-text-scale));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.bilibili-app .bili-retry-btn,
+.bilibili-app .bili-primary-btn {
+  min-width: var(--bili-touch);
+  min-height: var(--bili-touch);
+  padding: 0 22px;
+  border-radius: 999px;
+  background: var(--bili-pink);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  white-space: nowrap;
+  font-size: calc(15px * var(--bili-text-scale));
+  font-weight: 600;
+}
+
+.bilibili-app .bili-retry-btn:hover,
+.bilibili-app .bili-primary-btn:hover {
+  background: var(--bili-pink-strong);
+}
+
+/* Flex-Docked Mini Now-Playing Bar */
+.bili-now {
+  flex: none;
+  margin: 0 var(--bili-pad) 10px;
+  padding: 8px 12px;
+  border-radius: var(--bili-radius-lg);
+  background: var(--bili-surface-glass);
+  border: 1px solid var(--bili-border-strong);
+  box-shadow: var(--bili-shadow);
+  backdrop-filter: blur(18px);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.bilibili-app .bili-now-open {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--bili-touch);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 0;
+  color: var(--bili-text);
+}
+
+.bili-now .bili-now-video {
+  flex: none;
+  width: 84px;
+  height: 48px;
+  border-radius: 10px;
+}
+
+.bili-now-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.bili-now-text .bili-title {
+  -webkit-line-clamp: 1;
+}
+
+.bili-now-text .bili-sub {
+  padding: 0;
+}

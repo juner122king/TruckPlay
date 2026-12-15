@@ -142,7 +142,9 @@ export function VideoHole({
         postToHost({ type: 'hongguo', command: { action: 'hide' } })
       } else if (app === 'bilibili') {
         useBilibili.setState({ hole: null })
-        sendBilibili({ action: 'hide' })
+        if (!useBilibili.getState().open) {
+          sendBilibili({ action: 'hide' })
+        }
       } else if (app === 'player') {
         usePlayer.setState({ hole: null })
         if (!usePlayer.getState().videoOpen) {

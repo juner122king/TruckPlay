@@ -1,18 +1,17 @@
 import { useEffect, useState } from 'react'
 import { go } from '../../state/store'
-import { FullScreenGlyph, NextGlyph, PauseGlyph, PlayGlyph, PreviousGlyph, ReplayGlyph } from '../youtube/glyphs'
 import { OverVideo, VideoHole } from '../youtube/VideoHole'
-import { playOrPause, skip, useBilibili } from './bilibili'
+import { isPlaybackActive, playOrPause, skip, useBilibili } from './bilibili'
+import { FullScreenGlyph, NextGlyph, PauseGlyph, PlayGlyph, PreviousGlyph, ReplayGlyph } from './glyphs'
 
 const CONTROLS_MS = 3000
 
 export function BilibiliVideoWidget() {
   const playback = useBilibili((store) => store.playback)
   const playing = useBilibili((store) => store.playing)
-  const isPlayingNow = Boolean(
-    playing || playback?.status === 'playing' || (playback?.isLive && playback?.status !== 'paused'),
-  )
-  const ended = playback?.status === 'ended'
+  const isLive = Boolean(playback?.isLive || playback?.bvid?.startsWith('live:'))
+  const isPlayingNow = isPlaybackActive(playing, playback)
+  const ended = !isLive && playback?.status === 'ended'
   const [controls, setControls] = useState(false)
   const [touched, setTouched] = useState(0)
 
@@ -34,7 +33,7 @@ export function BilibiliVideoWidget() {
       <VideoHole app="bilibili" className="yt-widget-video" crop />
       <OverVideo app="bilibili">
         <div
-          className={controls ? 'yt-widget-over shown' : 'yt-widget-over'}
+          className={controls ? 'yt-widget-over bili-widget-over shown' : 'yt-widget-over bili-widget-over'}
           onPointerDown={(event) => {
             if (event.target !== event.currentTarget) return
             if (controls) setControls(false)
@@ -43,18 +42,23 @@ export function BilibiliVideoWidget() {
         >
           {controls && (
             <>
-              <span className="yt-widget-title">{playback.title}</span>
+              <div className="bili-widget-top">
+                {isLive && <span className="bili-widget-live">LIVE</span>}
+                <span className="yt-widget-title">{playback.title}</span>
+              </div>
               <div className="yt-widget-controls">
-                <button
-                  type="button"
-                  aria-label="上一集/快退"
-                  onClick={() => {
-                    touch()
-                    skip(-1)
-                  }}
-                >
-                  <PreviousGlyph />
-                </button>
+                {!isLive && (
+                  <button
+                    type="button"
+                    aria-label="上一集/快退"
+                    onClick={() => {
+                      touch()
+                      skip(-1)
+                    }}
+                  >
+                    <PreviousGlyph />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="main"
@@ -66,16 +70,18 @@ export function BilibiliVideoWidget() {
                 >
                   {ended ? <ReplayGlyph /> : isPlayingNow ? <PauseGlyph /> : <PlayGlyph />}
                 </button>
-                <button
-                  type="button"
-                  aria-label="下一集/快进"
-                  onClick={() => {
-                    touch()
-                    skip(1)
-                  }}
-                >
-                  <NextGlyph />
-                </button>
+                {!isLive && (
+                  <button
+                    type="button"
+                    aria-label="下一集/快进"
+                    onClick={() => {
+                      touch()
+                      skip(1)
+                    }}
+                  >
+                    <NextGlyph />
+                  </button>
+                )}
               </div>
               <button
                 type="button"

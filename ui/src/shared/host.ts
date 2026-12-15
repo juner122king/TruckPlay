@@ -697,6 +697,7 @@ export type HostMessage =
       signedIn: boolean | null
       playing: boolean | null
       signingIn: boolean
+      mid?: string | null
       name?: string | null
       avatar?: string | null
     }
@@ -1051,14 +1052,12 @@ export type BilibiliCommand =
   | { action: 'start' }
   | { action: 'signIn' }
   | { action: 'signOut' }
-  | { action: 'play'; video?: BilibiliVideo; page?: number }
+  | { action: 'play'; video?: BilibiliVideo; page?: number; startSeconds?: number; forceWeb?: boolean }
   | { action: 'pause' }
   | { action: 'stop' }
-  | { action: 'next' }
-  | { action: 'previous' }
   | { action: 'seek'; seconds: number }
   | { action: 'volume'; percent: number }
-  | { action: 'quality'; quality: number }
+  | { action: 'quality'; quality: number; isLive?: boolean }
   | { action: 'rate'; rate: number }
   | { action: 'danmaku'; on: boolean }
   | { action: 'show'; x: number; y: number; width: number; height: number; crop?: boolean }
@@ -1067,13 +1066,24 @@ export type BilibiliCommand =
   | { action: 'ask'; id: number; question: BilibiliQuestion }
 
 export type BilibiliQuestion =
-  | { ask: 'search'; query: string; page?: number; filter?: 'videos' | 'users' }
+  | {
+      ask: 'search'
+      query: string
+      page?: number
+      filter?: 'videos' | 'users'
+      order?: 'totalrank' | 'click' | 'pubdate' | 'dm'
+    }
   | { ask: 'suggest'; query: string }
+  | { ask: 'hotSearch' }
   | { ask: 'popular'; page?: number; freshIdx?: number }
   | { ask: 'recommend'; page?: number; freshIdx?: number }
   | { ask: 'feed'; which?: 'recommend' | 'popular' | 'dynamic'; page?: number; freshIdx?: number }
+  | { ask: 'history'; cursorMax?: number; cursorViewAt?: number; cursorBusiness?: string }
+  | { ask: 'watchLater' }
+  | { ask: 'favorites'; mediaId?: number; page?: number }
   | { ask: 'channel'; mid: string; page?: number }
   | { ask: 'playlist'; bvid: string }
+  | { ask: 'bangumiDetail'; seasonId?: number; epId?: number }
   | { ask: 'related'; bvid: string }
   | { ask: 'subscribe'; mid: string; on: boolean }
   | { ask: 'live'; parentAreaId?: number; page?: number }
@@ -1087,13 +1097,40 @@ export interface BilibiliVideo {
   cid?: number
   artwork?: string | null
   duration?: number
+  progress?: number
   playCount?: string
   pubdate?: string
+  badge?: string
   url?: string
   roomId?: number
   isLive?: boolean
   seasonId?: number
   epId?: number
+}
+
+export interface BilibiliHotSearchItem {
+  keyword: string
+  showName: string
+  isHot: boolean
+  isNew: boolean
+}
+
+export interface BilibiliBangumiEpisode {
+  epId: number
+  cid: number
+  bvid?: string
+  title: string
+  longTitle?: string
+  cover?: string | null
+  duration: number
+  badge?: string
+  isPreview?: boolean
+}
+
+export interface BilibiliHistoryCursor {
+  max: number
+  viewAt: number
+  business: string
 }
 
 export interface BilibiliMovieItem {
@@ -1171,12 +1208,15 @@ export interface BilibiliPlayback {
   duration: number
   position: number
   status: string
+  engine?: 'mse' | 'hls' | 'mp4' | 'web'
+  error?: string | null
   quality?: number
   qualities?: BilibiliQualityOption[]
   rate?: number
   danmaku?: boolean
   page?: number
   pages?: BilibiliVideoPage[]
+  episodes?: BilibiliBangumiEpisode[]
   isLive?: boolean
   roomId?: number
   seasonId?: number
@@ -1194,7 +1234,12 @@ export interface BilibiliAnswers {
   channels?: BilibiliChannel[]
   channel?: BilibiliChannel | null
   suggestions?: string[]
+  hotSearches?: BilibiliHotSearchItem[]
   pages?: BilibiliVideoPage[]
+  episodes?: BilibiliBangumiEpisode[]
+  historyCursor?: BilibiliHistoryCursor | null
+  mediaId?: number
+  total?: number
   hasMore?: boolean
   failed?: boolean
   error?: string

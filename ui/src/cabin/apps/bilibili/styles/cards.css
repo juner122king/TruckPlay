@@ -1,0 +1,421 @@
+/* ============================================================================
+ * WestPlay Bilibili Driving-First Large Cards, Rows, Posters & Skeletons
+ * ============================================================================ */
+
+.bili-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(256px, 1fr));
+  gap: 16px;
+  min-width: 0;
+}
+
+.bili-shelf {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 2px 6px;
+  scrollbar-width: none;
+}
+
+.bili-shelf::-webkit-scrollbar {
+  display: none;
+}
+
+.bili-shelf .bili-card.shelf {
+  flex: 0 0 248px;
+}
+
+.bili-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: var(--bili-radius-lg);
+  background: var(--bili-surface);
+  border: 1px solid var(--bili-border);
+  overflow: hidden;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+  transition:
+    transform var(--bili-duration) var(--bili-ease),
+    background var(--bili-duration) var(--bili-ease),
+    border-color var(--bili-duration) var(--bili-ease);
+}
+
+.bili-card:hover {
+  background: var(--bili-surface-raised);
+  border-color: var(--bili-border-strong);
+  transform: translateY(-2px);
+}
+
+.bili-card:active {
+  transform: scale(0.985);
+}
+
+.bili-card-trigger {
+  position: static;
+  display: block;
+  width: 100%;
+  text-align: left;
+  color: inherit;
+  padding: 0;
+}
+
+.bili-card-trigger::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.bili-thumb {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: var(--bili-thumb-bg);
+  overflow: hidden;
+  flex: none;
+}
+
+.bili-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.bili-thumb-blank {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--bili-dim);
+}
+
+.bili-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgb(0 0 0 / 72%);
+  color: #fff;
+  font-size: calc(12px * var(--bili-text-scale));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.bili-badge.live {
+  background: var(--bili-live);
+}
+
+.bili-rank-badge {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  z-index: 2;
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: rgb(0 0 0 / 70%);
+  color: #fff;
+  font-size: calc(12px * var(--bili-text-scale));
+  font-weight: 700;
+}
+
+.bili-rank-badge.gold {
+  background: #f59e0b;
+}
+
+.bili-rank-badge.silver {
+  background: #64748b;
+}
+
+.bili-rank-badge.bronze {
+  background: #b45309;
+}
+
+.bili-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 4px;
+  background: var(--bili-pink);
+  z-index: 2;
+}
+
+.bili-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px 14px;
+  min-width: 0;
+}
+
+.bili-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--bili-text);
+  font-size: calc(15px * var(--bili-text-scale));
+  font-weight: 600;
+  line-height: 1.38;
+  word-break: break-word;
+}
+
+.bili-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  color: var(--bili-muted);
+  font-size: calc(13px * var(--bili-text-scale));
+  line-height: 1.3;
+}
+
+.bilibili-app .bili-author-link {
+  position: relative;
+  z-index: 2;
+  min-height: 28px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: 6px;
+  color: var(--bili-muted);
+  font-size: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.bilibili-app .bili-author-link:hover {
+  color: var(--bili-pink);
+  background: var(--bili-pink-soft);
+}
+
+.bili-author-plain,
+.bili-sub-stats {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Row cards (search results) */
+.bili-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px;
+  border-radius: var(--bili-radius-md);
+  background: var(--bili-surface);
+  border: 1px solid var(--bili-border);
+  min-width: 0;
+  transition: background var(--bili-duration) var(--bili-ease);
+}
+
+.bili-row:hover {
+  background: var(--bili-surface-raised);
+}
+
+.bili-row .bili-thumb {
+  width: 176px;
+  border-radius: var(--bili-radius-sm);
+}
+
+.bili-row-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Avatars */
+.bili-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  object-fit: cover;
+  flex: none;
+  background: var(--bili-surface-raised);
+}
+
+.bili-avatar.large {
+  width: 58px;
+  height: 58px;
+}
+
+.bili-avatar.blank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bili-pink-soft);
+  color: var(--bili-pink);
+  font-weight: 700;
+}
+
+/* Movie Posters */
+.bili-movie-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 16px;
+}
+
+.bili-movie-card {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  min-width: 0;
+  border-radius: var(--bili-radius-lg);
+  background: var(--bili-surface);
+  border: 1px solid var(--bili-border);
+  overflow: hidden;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 300px;
+  transition:
+    transform var(--bili-duration) var(--bili-ease),
+    background var(--bili-duration) var(--bili-ease);
+}
+
+.bili-movie-card:hover {
+  background: var(--bili-surface-raised);
+  transform: translateY(-2px);
+}
+
+.bili-movie-poster-wrap {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  background: var(--bili-thumb-bg);
+  overflow: hidden;
+}
+
+.bili-movie-poster-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.bili-movie-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--bili-pink);
+  color: #fff;
+  font-size: calc(11px * var(--bili-text-scale));
+  font-weight: 700;
+}
+
+.bili-movie-badge.exclusive,
+.bili-movie-badge.original {
+  background: var(--bili-blue);
+}
+
+.bili-movie-badge.limited {
+  background: #10b981;
+}
+
+.bili-movie-score-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgb(0 0 0 / 72%);
+  color: var(--bili-gold);
+  font-size: calc(12px * var(--bili-text-scale));
+  font-weight: 700;
+}
+
+.bili-movie-status-pill {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgb(0 0 0 / 72%);
+  color: #fff;
+  font-size: calc(11px * var(--bili-text-scale));
+}
+
+.bili-movie-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px 12px;
+  min-width: 0;
+}
+
+.bili-movie-title {
+  color: var(--bili-text);
+  font-size: calc(14px * var(--bili-text-scale));
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bili-movie-sub {
+  color: var(--bili-muted);
+  font-size: calc(12px * var(--bili-text-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Skeletons */
+.bili-skeleton .bili-thumb,
+.bili-skeleton .bili-movie-poster-wrap,
+.bili-skeleton-line {
+  background: linear-gradient(
+    90deg,
+    var(--bili-skeleton-base) 25%,
+    var(--bili-skeleton-shine) 50%,
+    var(--bili-skeleton-base) 75%
+  );
+  background-size: 200% 100%;
+}
+
+.bili-skeleton-line {
+  display: block;
+  height: 14px;
+  border-radius: 6px;
+  width: 88%;
+}
+
+.bili-skeleton-line.short {
+  width: 54%;
+  height: 12px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bili-skeleton .bili-thumb,
+  .bili-skeleton .bili-movie-poster-wrap,
+  .bili-skeleton-line {
+    animation: bili-shimmer 1.4s ease-in-out infinite;
+  }
+}
+
+@keyframes bili-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}

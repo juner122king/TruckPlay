@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import appleMusic from '../../crates/host/src/apple_music.js?raw'
 import appleMusicSignIn from '../../crates/host/src/apple_music_sign_in.js?raw'
-import bilibili from '../../crates/host/src/bilibili.js?raw'
+import bilibiliWbi from '../../crates/host/src/bilibili/wbi.js?raw'
+import bilibiliApi from '../../crates/host/src/bilibili/api.js?raw'
+import bilibiliMse from '../../crates/host/src/bilibili/mse_player.js?raw'
+import bilibiliWebFallback from '../../crates/host/src/bilibili/web_fallback.js?raw'
+import bilibiliController from '../../crates/host/src/bilibili/controller.js?raw'
 import bilibiliSignIn from '../../crates/host/src/bilibili_sign_in.js?raw'
 import douyin from '../../crates/host/src/douyin.js?raw'
 import douyinSignIn from '../../crates/host/src/douyin_sign_in.js?raw'
@@ -26,7 +30,7 @@ const AS_RUN: Record<string, string[]> = {
   YouTube: [cabSound, youtube],
   'Apple Music': [cabSound, appleMusic],
   "Apple Music's sign-in": [appleMusicSignIn],
-  Bilibili: [cabSound, bilibili],
+  Bilibili: [cabSound, ximalayaHls, bilibiliWbi, bilibiliApi, bilibiliMse, bilibiliWebFallback, bilibiliController],
   "Bilibili's sign-in": [bilibiliSignIn],
   Ximalaya: [cabSound, ximalayaHls, ximalaya],
   "Ximalaya's sign-in": [ximalayaSignIn],
@@ -46,4 +50,11 @@ describe("the players' page scripts", () => {
       expect(() => new Function(parts.join('\n'))).not.toThrow()
     })
   }
+
+  it('keeps Bilibili MSE script free of unqualified formatPic and caches full playurl payload across teardown', () => {
+    expect(bilibiliMse).not.toMatch(/(?<!ns\.)\bformatPic\s*\(/)
+    const switchBlock = bilibiliMse.slice(bilibiliMse.indexOf('async function switchVodQuality'))
+    expect(switchBlock).toContain('const cachedData = playurlDataCache;')
+    expect(switchBlock).toContain('await startDashPlayback(cachedData, pos, sid);')
+  })
 })

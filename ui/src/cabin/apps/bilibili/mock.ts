@@ -1,7 +1,9 @@
 import type {
   BilibiliAnswers,
+  BilibiliBangumiEpisode,
   BilibiliChannel,
   BilibiliDynamicItem,
+  BilibiliHotSearchItem,
   BilibiliLiveRoom,
   BilibiliMovieItem,
   BilibiliQuestion,
@@ -121,19 +123,7 @@ const MOCK_DYNAMICS: BilibiliDynamicItem[] = [
       pubTime: '10分钟前',
       pubAction: '投稿了视频',
     },
-    desc: '新的一期欧洲卡车长途拉货视频来啦！这次从瑞士苏黎世一路开到奥地利因斯布鲁克，沿途的阿尔卑斯雪山景色绝美，配上雨夜驾驶音效，非常适合开车时当背景音，希望大家喜欢！',
     video: MOCK_VIDEOS[1],
-  },
-  {
-    id: 'dyn-2',
-    author: {
-      mid: '4',
-      name: 'SimDriver',
-      avatar: 'https://i0.hdslb.com/bfs/archive/522501a3000b2184aa330fcddbf29f939e6a9284.jpg',
-      pubTime: '2小时前',
-      pubAction: '发布了动态',
-    },
-    desc: '今晚8点准时开启欧卡2联运直播，届时会穿越北欧峡湾，欢迎大家一起来跑车交流！路线规划已准备完毕。',
   },
   {
     id: 'dyn-3',
@@ -142,13 +132,25 @@ const MOCK_DYNAMICS: BilibiliDynamicItem[] = [
       name: '音乐车道',
       avatar: 'https://i2.hdslb.com/bfs/archive/c44415510da89658742ba32e3505bf779e959ec2.jpg',
       pubTime: '昨天 19:40',
-      pubAction: '转发了动态',
+      pubAction: '投稿了视频',
     },
-    desc: '转自原UP主的经典金曲串烧，车载听感无敌，强烈推荐各位车友收藏播放！',
-    origAuthor: '初音未来官方',
-    origDesc: '初音未来经典神曲高清重制版发布！感谢大家一直以来的支持~',
     video: MOCK_VIDEOS[0],
   },
+]
+
+const MOCK_HOT_SEARCHES: BilibiliHotSearchItem[] = [
+  { keyword: '欧卡2 重载运输', showName: '欧卡2 重载运输', isHot: true, isNew: false },
+  { keyword: '4K 沉浸式自驾', showName: '4K 沉浸式自驾', isHot: true, isNew: false },
+  { keyword: '车载无损金曲', showName: '车载无损金曲', isHot: false, isNew: true },
+  { keyword: '美卡太平洋沿岸', showName: '美卡太平洋沿岸', isHot: false, isNew: false },
+  { keyword: '深夜电台白噪音', showName: '深夜电台白噪音', isHot: false, isNew: false },
+  { keyword: '科隆游戏展实机', showName: '科隆游戏展实机', isHot: false, isNew: true },
+]
+
+const MOCK_BANGUMI_EPISODES: BilibiliBangumiEpisode[] = [
+  { epId: 284241, cid: 28424101, title: '第1集', longTitle: '无名之毒', duration: 2700 },
+  { epId: 284242, cid: 28424201, title: '第2集', longTitle: '死因不明的信件', duration: 2710 },
+  { epId: 284243, cid: 28424301, title: '第3集', longTitle: '未曾预料的证词', duration: 2680 },
 ]
 
 const MOCK_FOLLOWING_LIVE: BilibiliLiveRoom[] = [
@@ -456,6 +458,38 @@ export function getMockAnswer(question: BilibiliQuestion): BilibiliAnswers {
     case 'suggest': {
       const q = question.query.trim()
       return { suggestions: q ? [`${q} 欧卡`, `${q} 4K`, `${q} 驾驶`, `${q} 无损`] : [] }
+    }
+    case 'hotSearch': {
+      return { hotSearches: MOCK_HOT_SEARCHES }
+    }
+    case 'history': {
+      return {
+        videos: MOCK_VIDEOS.slice(0, 4).map((v, i) => ({
+          ...v,
+          progress: i === 0 ? 320 : i === 1 ? 145 : 60,
+        })),
+        historyCursor: { max: 100, viewAt: 1700000000, business: 'archive' },
+        hasMore: false,
+      }
+    }
+    case 'watchLater': {
+      return {
+        videos: MOCK_VIDEOS.slice(2, 6).map((v) => ({ ...v, progress: 45 })),
+        hasMore: false,
+      }
+    }
+    case 'favorites': {
+      return {
+        videos: MOCK_VIDEOS.slice(1, 5),
+        mediaId: question.mediaId ?? 9001,
+        hasMore: false,
+      }
+    }
+    case 'bangumiDetail': {
+      return {
+        episodes: MOCK_BANGUMI_EPISODES,
+        total: MOCK_BANGUMI_EPISODES.length,
+      }
     }
     case 'feed': {
       if (question.which === 'dynamic') {

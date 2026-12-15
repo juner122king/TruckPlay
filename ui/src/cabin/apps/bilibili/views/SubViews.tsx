@@ -1,11 +1,27 @@
-import { useEffect, useState } from 'react'
-import type { BilibiliAnswers, BilibiliChannel, BilibiliVideo, BilibiliVideoPage } from '../../../../shared/host'
-import { PersonGlyph, PlayGlyph } from '../../youtube/glyphs'
-import { ask, formatClock, openChannel, openResults, play } from '../bilibili'
-import { FeedSkeletons, FeedStatusNote, Thumbnail, VideoCard, VideoRow } from '../shared'
+import { useState } from 'react'
+import type { BilibiliAnswers, BilibiliChannel, BilibiliVideo } from '../../../../shared/host'
+import { ask, openChannel, openResults } from '../bilibili'
+import { PersonGlyph, PlayGlyph } from '../glyphs'
+import { FeedSkeletons, FeedStatusNote, VideoCard, VideoRow } from '../shared'
+import type { SearchOrder } from '../types'
 import { usePaginatedFeed } from '../usePaginatedFeed'
 
-export function ResultsView({ query, filter }: { query: string; filter: 'videos' | 'users' }) {
+const VIDEO_ORDERS: { order: SearchOrder; label: string }[] = [
+  { order: 'totalrank', label: '综合排序' },
+  { order: 'click', label: '最多播放' },
+  { order: 'pubdate', label: '最新发布' },
+  { order: 'dm', label: '最多弹幕' },
+]
+
+export function ResultsView({
+  query,
+  filter,
+  order,
+}: {
+  query: string
+  filter: 'videos' | 'users'
+  order: SearchOrder
+}) {
   const [channels, setChannels] = useState<BilibiliChannel[]>([])
 
   const {
@@ -15,8 +31,8 @@ export function ResultsView({ query, filter }: { query: string; filter: 'videos'
     onScroll,
     retry,
   } = usePaginatedFeed<BilibiliVideo>({
-    resetKey: `search-${query}-${filter}`,
-    question: (page) => ({ ask: 'search', query, filter, page }),
+    resetKey: `search-${query}-${filter}-${order}`,
+    question: (page) => ({ ask: 'search', query, filter, order: filter === 'videos' ? order : undefined, page }),
     extract: (answer) => answer.videos ?? [],
     getKey: (video) => video.bvid,
     onAnswer: (answer, page) => {
@@ -48,13 +64,30 @@ export function ResultsView({ query, filter }: { query: string; filter: 'videos'
               role="tab"
               aria-selected={filter === chip.filter}
               className={`bili-segmented-btn${filter === chip.filter ? ' active' : ''}`}
-              onClick={() => filter !== chip.filter && openResults(query, chip.filter)}
+              onClick={() => filter !== chip.filter && openResults(query, chip.filter, order)}
             >
               <span className="bili-tab-icon">{chip.icon}</span>
               <span>{chip.label}</span>
             </button>
           ))}
         </div>
+
+        {filter === 'videos' && (
+          <div className="bili-results-orders" role="group" aria-label="排序方式">
+            {VIDEO_ORDERS.map((o) => (
+              <button
+                key={o.order}
+                type="button"
+                aria-pressed={order === o.order}
+                className={`bili-sort-btn${order === o.order ? ' active' : ''}`}
+                onClick={() => order !== o.order && openResults(query, filter, o.order)}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         <span className="bili-filter-query">“{query}”</span>
       </div>
 
@@ -200,64 +233,6 @@ export function ChannelView({ channel: known }: { channel: { mid: string; name: 
       </div>
 
       <FeedStatusNote status={status} empty={videos.length === 0} emptyText="该 UP 主暂无投稿视频" onRetry={retry} />
-    </div>
-  )
-}
-
-export function PlaylistView({ video }: { video: BilibiliVideo }) {
-  const [pages, setPages] = useState<BilibiliVideoPage[]>([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    let active = true
-    setLoading(true)
-    ask({ ask: 'playlist', bvid: video.bvid }).then((ans) => {
-      if (!active) return
-      if (ans.pages) setPages(ans.pages)
-      setLoading(false)
-    })
-    return () => {
-      active = false
-    }
-  }, [video.bvid])
-
-  const playPart = (page: number) => {
-    play(video, true, page)
-  }
-
-  return (
-    <div className="bili-scroll bili-playlist-page">
-      <div className="bili-playlist-head">
-        <Thumbnail video={video} />
-        <div className="bili-playlist-text">
-          <h2>{video.title}</h2>
-          <span className="bili-sub">
-            {video.author} · 共 {pages.length} P
-          </span>
-          <button type="button" className="bili-primary-btn" disabled={pages.length === 0} onClick={() => playPart(1)}>
-            <PlayGlyph />
-            <span>播放全部</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="bili-playlist-list">
-        {loading ? (
-          <FeedSkeletons layout="rows" count={4} />
-        ) : pages.length === 0 ? (
-          <p className="bili-note">暂无分 P 选集</p>
-        ) : (
-          pages.map((p) => (
-            <button key={p.page} type="button" className="bili-row bili-playlist-item" onClick={() => playPart(p.page)}>
-              <span className="bili-page-badge">P{p.page}</span>
-              <span className="bili-row-text">
-                <span className="bili-title">{p.part}</span>
-                {p.duration ? <span className="bili-sub">{formatClock(p.duration)}</span> : null}
-              </span>
-            </button>
-          ))
-        )}
-      </div>
     </div>
   )
 }

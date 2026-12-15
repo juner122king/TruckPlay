@@ -1,6 +1,5 @@
 import { type ReactNode, useState } from 'react'
 import type { BilibiliLiveRoom } from '../../../../shared/host'
-import { PersonGlyph } from '../../youtube/glyphs'
 import { play, sendSignIn } from '../bilibili'
 import {
   CarGlyph,
@@ -8,6 +7,7 @@ import {
   GamepadGlyph,
   LiveGlyph,
   MicGlyph,
+  PersonGlyph,
   PhoneGlyph,
   SmileGlyph,
   SparkleGlyph,
@@ -191,11 +191,7 @@ export function LiveTab({ signedIn, refreshKey }: { signedIn: boolean; refreshKe
                   <span className="bili-live-pulse-dot small" aria-hidden="true" />
                   直播中
                 </span>
-                {room.areaName && <span className="bili-live-area-pill">{room.areaName}</span>}
-                <span className="bili-live-bottom-heat">
-                  <span>{room.online ? `${room.online} 人气` : '在线'}</span>
-                  <span className="bili-live-host-name">{room.uname}</span>
-                </span>
+                {room.online && <span className="bili-live-bottom-heat">{room.online} 人气</span>}
               </div>
               <div className="bili-meta">
                 <span className="bili-title">{room.title}</span>

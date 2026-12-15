@@ -1,19 +1,19 @@
 import { type ReactNode, useState } from 'react'
 import type { BilibiliMovieItem } from '../../../../shared/host'
-import { PlayGlyph } from '../../youtube/glyphs'
 import { play } from '../bilibili'
 import {
   ClockGlyph,
   DocGlyph,
   FilmGlyph,
   FireGlyph,
+  PlayGlyph,
   SmileGlyph,
   SortGlyph,
   SparkleGlyph,
   StarGlyph,
   TvGlyph,
 } from '../glyphs'
-import { FeedSkeletons, FeedStatusNote, BiliImage } from '../shared'
+import { BiliImage, FeedSkeletons, FeedStatusNote } from '../shared'
 import { usePaginatedFeed } from '../usePaginatedFeed'
 
 interface MovieCategory {

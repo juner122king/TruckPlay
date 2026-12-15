@@ -1,19 +1,7 @@
 import { useEffect, useState } from 'react'
 import { SearchGlyph } from '../../../keyboard/glyphs'
-import { CloseGlyph, FillGlyph, HistoryGlyph } from '../../youtube/glyphs'
-import { ask, clearSearches, forgetSearch, useBilibili } from '../bilibili'
-import { FireGlyph, TrashGlyph } from '../glyphs'
-
-const TRENDING_SEARCHES = [
-  { rank: 1, title: '欧卡2 极限重载运输', tag: '热' },
-  { rank: 2, title: '4K 车载沉浸式自驾', tag: '热' },
-  { rank: 3, title: '车载无损音乐大碟', tag: '新' },
-  { rank: 4, title: '夜间雨天自驾ASMR', tag: '' },
-  { rank: 5, title: 'Steam 年度高分大作', tag: '' },
-  { rank: 6, title: '赛博朋克2077 往日之影', tag: '' },
-  { rank: 7, title: '黑神话悟空 隐藏支线', tag: '' },
-  { rank: 8, title: '科技数码 降噪车机横评', tag: '' },
-]
+import { ask, clearSearches, forgetSearch, loadHotSearches, useBilibili } from '../bilibili'
+import { CloseGlyph, FillGlyph, FireGlyph, HistoryGlyph, TrashGlyph } from '../glyphs'
 
 export function SearchOverlay({
   query,
@@ -25,7 +13,12 @@ export function SearchOverlay({
   onFill(q: string): void
 }) {
   const searches = useBilibili((store) => store.searches)
+  const hotSearches = useBilibili((store) => store.hotSearches)
   const [suggested, setSuggested] = useState<{ query: string; list: string[] }>({ query: '', list: [] })
+
+  useEffect(() => {
+    void loadHotSearches()
+  }, [])
 
   useEffect(() => {
     const trimmed = query.trim()
@@ -79,25 +72,36 @@ export function SearchOverlay({
           </section>
         )}
 
-        <section className="bili-sug-section">
-          <div className="bili-sug-header">
-            <h3 className="bili-sug-title">
-              <FireGlyph />
-              <span>热门搜索</span>
-            </h3>
-          </div>
-          <div className="bili-hot-grid">
-            {TRENDING_SEARCHES.map((item) => (
-              <button key={item.rank} type="button" className="bili-hot-item" onClick={() => onSearch(item.title)}>
-                <span className={item.rank <= 3 ? `bili-hot-rank rank-${item.rank}` : 'bili-hot-rank rank-normal'}>
-                  {item.rank}
-                </span>
-                <span className="bili-hot-text">{item.title}</span>
-                {item.tag && <span className={`bili-hot-tag ${item.tag === '热' ? 'hot' : 'new'}`}>{item.tag}</span>}
-              </button>
-            ))}
-          </div>
-        </section>
+        {hotSearches.length > 0 && (
+          <section className="bili-sug-section">
+            <div className="bili-sug-header">
+              <h3 className="bili-sug-title">
+                <FireGlyph />
+                <span>哔哩哔哩热搜</span>
+              </h3>
+            </div>
+            <div className="bili-hot-grid">
+              {hotSearches.map((item, idx) => {
+                const rank = idx + 1
+                return (
+                  <button
+                    key={item.keyword}
+                    type="button"
+                    className="bili-hot-item"
+                    onClick={() => onSearch(item.keyword)}
+                  >
+                    <span className={rank <= 3 ? `bili-hot-rank rank-${rank}` : 'bili-hot-rank rank-normal'}>
+                      {rank}
+                    </span>
+                    <span className="bili-hot-text">{item.showName || item.keyword}</span>
+                    {item.isHot && <span className="bili-hot-tag hot">热</span>}
+                    {!item.isHot && item.isNew && <span className="bili-hot-tag new">新</span>}
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+        )}
       </div>
     )
   }
