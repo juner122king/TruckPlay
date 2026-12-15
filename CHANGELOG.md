@@ -3,6 +3,10 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.4.4 (2026-12-15)
+- **导航限速提醒准确性优化**：修复当前路段与前方限速相同时仍重复弹出提示的问题，并过滤不合理的城区极低限速误报，导航限速提醒更准确、更少打扰。
+- Improved upcoming speed limit alert accuracy by preventing redundant notifications when the limit matches the current road and filtering implausible low-speed alerts in cities.
+
 ## 1.4.3 (2026-12-10)
 - **导航左上角指引卡片与车道图标优化**：重新梳理导航界面左上角转向指引卡片的布局，并优化车道指引图标，路口转向与车道信息更清晰易读。
 - Refined the top-left navigation guidance card layout and lane guidance icons for clearer turn and lane information.
