@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { isInHost, postToHost } from '../shared/host'
+import { IS_DEMO, isInHost, postToHost } from '../shared/host'
 import { appleMusicPlayer } from './apps/music/pauseWithGame'
 import { BRIGHTNESS_STEP, createMediaCoordinator, type MediaCoordinator, stepped } from './apps/media/coordinator'
 import { bilibiliPlayer } from './apps/bilibili/pauseWithGame'
@@ -34,7 +34,8 @@ import { followTimeZone } from './state/timeZone'
  * Plain browser previews have no truck to power the screen; they show it as if the electrics were on.
  * `?power` simulates the real sequence there too (drive it with `useCabin.getState().powerEvent`).
  */
-const FOLLOW_POWER = isInHost() || new URLSearchParams(location.search).has('power')
+const FORCE_POWER = new URLSearchParams(location.search).has('power')
+const FOLLOW_POWER = isInHost() || FORCE_POWER
 
 /** The cab's music players. */
 const PLAYERS = [
@@ -54,6 +55,16 @@ const PLAYERS = [
 export function CabinApp() {
   const route = useCabin((state) => state.navigation.route)
   const phase = useCabin((state) => state.power.phase)
+  const game = useLive((state) => state.game)
+  const hasTelemetry = useLive((state) => state.telemetry !== null)
+  // In desktop dev mode (`DevWindow`) with no game running, power the cabin on automatically so real host
+  // features (Apple Music, Bilibili, Safari, etc.) can be tested without launching ETS2/ATS; once a real game
+  // connects and sends telemetry, ignition state takes over normally.
+  const devAutoPower = import.meta.env.DEV && isInHost() && !IS_DEMO && !FORCE_POWER && !game && !hasTelemetry
+  useEffect(() => {
+    if (!devAutoPower || phase === 'on') return
+    useCabin.setState({ power: { phase: 'on', since: performance.now(), observed: true } })
+  }, [devAutoPower, phase])
   useEffect(() => connectHost(), [])
   // Centralized media arbitration: one player at a time, game pause/return fades, truck power-off hard stop,
   // and in-game media keybinds (apps/media/coordinator.ts).
