@@ -6,6 +6,7 @@ import {
   coverLookFromColor,
   coverLookFromRgb,
   DARK,
+  GLASS_LIGHT,
   goesLight,
   LIGHT,
   lightness,
@@ -34,6 +35,13 @@ describe('the glass bar over light things', () => {
     const red = luminance('#8a1c22')!
     expect(goesLight(lightness([red, red, red, red, red, red, red]), false)).toBe(false)
     expect(lightness([])).toBe(0)
+  })
+
+  it('accounts for light-mode glass opacity when evaluating dark or mid-tone backdrops', () => {
+    const slate = luminance('#3b5fc0')!
+    expect(goesLight(lightness([slate, slate, slate, slate]), false)).toBe(false)
+    // Through light-mode 42% white glass, mid-dark covers become bright enough to require dark ink.
+    expect(goesLight(lightness([slate, slate, slate, slate], GLASS_LIGHT), false)).toBe(true)
   })
 
   it('changes only past the other edge, never flickering between', () => {
@@ -68,6 +76,8 @@ describe('wordsOverColor', () => {
     expect(wordsOverColor('#1f4e8c', 'light')).toBe('dark')
     expect(wordsOverColor('#f2ece1', 'dark')).toBe('light')
     expect(wordsOverColor('#e8c84a', 'dark')).toBe('light')
+    expect(wordsOverColor('#e8c84a', 'light')).toBe('light')
+    expect(wordsOverColor('#c8361f', 'light')).toBe('dark')
   })
 
   it('falls back to the appearance when the colour cannot be parsed', () => {

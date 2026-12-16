@@ -11,6 +11,7 @@ import {
 import { useKeyboard } from '../../keyboard/store'
 import { TextField } from '../../keyboard/TextField'
 import { useLook } from '../../state/hooks'
+import { useCabin } from '../../state/store'
 import { useText } from '../../state/text'
 import {
   clearToast,
@@ -161,18 +162,19 @@ export function MusicApp() {
   const tabBarRef = useRef<HTMLDivElement>(null)
   const searchBarRef = useRef<HTMLDivElement>(null)
   const nowPlayingOpen = useAppleMusic((state) => state.nowPlaying)
-  const dockVisible = !nowPlayingOpen && !typingOther && !typing
-  const tabsLight = useBackdropLight(tabBarRef, dockVisible, appearance === 'light')
-  const searchLight = useBackdropLight(searchBarRef, dockVisible && !searching, appearance === 'light')
-  const dock = useDock({ dock: dockRef, tabs: tabsRef }, mode)
-  const words = text.appleMusic
-  const tabs = TABS.filter((each) => each !== 'search')
-
+  const liteMode = useCabin((state) => state.liteMode)
   // Full-screen colour backdrop behind the whole window & sidebar on album, playlist and artist pages.
   const coloredItem = topView && (topView.kind === 'collection' || topView.kind === 'artist') ? topView.item : null
   const backdropColor = coloredItem ? (viewColors[coloredItem.id] ?? coloredItem.color) : null
   const backdropLook = backdropColor ? wordsOverColor(backdropColor, appearance) : null
   useSidebarWords('backdrop', backdropColor && backdropLook ? wordsClass(backdropLook) : null)
+  const dockVisible = !nowPlayingOpen && !typingOther && !typing
+  const dockRefreshKey = `${appearance}:${topKey}:${backdropColor ?? ''}:${liteMode}`
+  const tabsLight = useBackdropLight(tabBarRef, dockVisible, appearance === 'light', dockRefreshKey)
+  const searchLight = useBackdropLight(searchBarRef, dockVisible && !searching, appearance === 'light', dockRefreshKey)
+  const dock = useDock({ dock: dockRef, tabs: tabsRef }, mode)
+  const words = text.appleMusic
+  const tabs = TABS.filter((each) => each !== 'search')
   const activeTab: Tab = tab === 'search' ? before : tab
 
   return (
@@ -224,7 +226,12 @@ export function MusicApp() {
           ref={dockRef}
           className={`am-dock${dock.ready ? ' ready' : ''} mode-${mode}${typing ? ' typing' : ''}${typingOther ? ' aside' : ''}`}
         >
-          <MiniPlayer folded={mode === 'folded'} aside={searching || typingOther} style={dock.mini} />
+          <MiniPlayer
+            folded={mode === 'folded'}
+            aside={searching || typingOther}
+            refreshKey={dockRefreshKey}
+            style={dock.mini}
+          />
           <nav className={`am-tabs mode-${mode}`} aria-label={text.apps.music}>
             <div ref={tabBarRef} className={`am-tab-bar glass ${tabsLight ? 'on-light' : 'on-dark'}`} style={dock.tabs}>
               <div ref={tabsRef} className="am-tab-list" aria-hidden={mode !== 'expanded'}>

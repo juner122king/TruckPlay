@@ -10,6 +10,20 @@
   --am-key: #fff;
   --am-key-ink: #000;
   --am-key-fill: rgb(255 255 255 / 0.14);
+  --am-canvas: #000;
+  --am-surface-card: var(--apple-fill-tertiary);
+  --am-surface-border: rgb(255 255 255 / 0.08);
+  --am-cover-ring: rgb(255 255 255 / 0.1);
+  --am-glass: rgb(255 255 255 / 0.14);
+  --am-glass-rim: rgb(255 255 255 / 0.28);
+  --am-glass-border: rgb(255 255 255 / 0.12);
+  --am-popover-bg: rgb(34 34 38 / 0.84);
+  --am-popover-border: rgb(255 255 255 / 0.14);
+  --am-toast-bg: rgb(34 34 38 / 0.86);
+  --am-toast-ink: #fff;
+  --am-toast-border: rgb(255 255 255 / 0.14);
+  --am-explicit-bg: var(--am-dim);
+  --am-explicit-ink: var(--am-key-ink);
   --am-label: var(--apple-label);
   --am-dim: var(--apple-label-secondary);
   --am-faint: var(--apple-label-tertiary);
@@ -38,25 +52,76 @@
   --am-key: #000;
   --am-key-ink: #fff;
   --am-key-fill: rgb(0 0 0 / 0.08);
+  --am-canvas: #fff;
+  --am-surface-card: #f2f2f7;
+  --am-surface-border: rgb(0 0 0 / 0.06);
+  --am-cover-ring: rgb(0 0 0 / 0.08);
+  --am-glass: rgb(255 255 255 / 0.62);
+  --am-glass-rim: rgb(255 255 255 / 0.88);
+  --am-glass-border: rgb(0 0 0 / 0.08);
+  --am-popover-bg: rgb(255 255 255 / 0.86);
+  --am-popover-border: rgb(0 0 0 / 0.08);
+  --am-toast-bg: rgb(255 255 255 / 0.88);
+  --am-toast-ink: #000;
+  --am-toast-border: rgb(0 0 0 / 0.08);
 }
 
-/* On a coloured album, playlist or artist page, ink adapts to the cover colour's luminance. */
-.shell .am-app.colored.words-light {
+/* On a coloured album, playlist or artist page (or Now Playing / overlay), ink, glass & popovers adapt to the
+   backdrop's luminance regardless of the shell's global light/dark appearance. */
+.shell :is(.am-app.colored.words-light, .am-now.words-light),
+.shell.sidebar-words-light .am-overlay {
   --am-key: #fff;
   --am-key-ink: #000;
   --am-key-fill: rgb(255 255 255 / 0.18);
+  --am-dim: rgb(255 255 255 / 0.78);
+  --am-faint: rgb(255 255 255 / 0.5);
   --am-fill: rgb(255 255 255 / 0.14);
   --am-pressed: rgb(255 255 255 / 0.24);
-  --am-rule: rgb(255 255 255 / 0.16);
+  --am-rule: rgb(255 255 255 / 0.18);
+  --am-glass: rgb(255 255 255 / 0.15);
+  --am-glass-rim: rgb(255 255 255 / 0.28);
+  --am-glass-border: rgb(255 255 255 / 0.14);
+  --am-popover-bg: rgb(32 32 36 / 0.84);
+  --am-popover-border: rgb(255 255 255 / 0.16);
+  --am-toast-bg: rgb(32 32 36 / 0.86);
+  --am-toast-ink: #fff;
+  --am-toast-border: rgb(255 255 255 / 0.16);
+  --am-explicit-bg: rgb(255 255 255 / 0.72);
+  --am-explicit-ink: #000;
 }
 
-.shell .am-app.colored.words-dark {
+.shell :is(.am-app.colored.words-dark, .am-now.words-dark),
+.shell.sidebar-words-dark .am-overlay {
   --am-key: #000;
   --am-key-ink: #fff;
   --am-key-fill: rgb(0 0 0 / 0.12);
+  --am-dim: rgb(0 0 0 / 0.72);
+  --am-faint: rgb(0 0 0 / 0.45);
   --am-fill: rgb(0 0 0 / 0.1);
   --am-pressed: rgb(0 0 0 / 0.18);
   --am-rule: rgb(0 0 0 / 0.14);
+  --am-glass: rgb(255 255 255 / 0.56);
+  --am-glass-rim: rgb(255 255 255 / 0.82);
+  --am-glass-border: rgb(0 0 0 / 0.08);
+  --am-popover-bg: rgb(255 255 255 / 0.86);
+  --am-popover-border: rgb(0 0 0 / 0.09);
+  --am-toast-bg: rgb(255 255 255 / 0.88);
+  --am-toast-ink: #000;
+  --am-toast-border: rgb(0 0 0 / 0.08);
+  --am-explicit-bg: rgb(0 0 0 / 0.68);
+  --am-explicit-ink: #fff;
+}
+
+.shell[data-lite] :is(.am-app.colored.words-light, .am-now.words-light),
+.shell[data-lite].sidebar-words-light .am-overlay {
+  --am-popover-bg: rgb(28 30 36 / 0.94);
+  --am-toast-bg: rgb(28 30 36 / 0.94);
+}
+
+.shell[data-lite] :is(.am-app.colored.words-dark, .am-now.words-dark),
+.shell[data-lite].sidebar-words-dark .am-overlay {
+  --am-popover-bg: rgb(246 247 250 / 0.95);
+  --am-toast-bg: rgb(246 247 250 / 0.95);
 }
 
 /* Type: scales with Text Size, except the foot dock which holds fixed iOS tab-bar proportions. */
@@ -90,14 +155,22 @@
 
 .shell .am-backdrop.shown.words-light {
   background:
-    radial-gradient(120% 90% at 70% 0%, color-mix(in srgb, var(--cover, #2c2c2e) 88%, #fff 12%), transparent 72%),
-    linear-gradient(180deg, var(--cover, #2c2c2e) 0%, color-mix(in srgb, var(--cover, #2c2c2e) 56%, #000) 100%);
+    radial-gradient(120% 90% at 70% 0%, color-mix(in oklab, var(--cover, #2c2c2e) 92%, #fff 8%), transparent 72%),
+    linear-gradient(
+      180deg,
+      color-mix(in oklab, var(--cover, #2c2c2e) 86%, #000) 0%,
+      color-mix(in oklab, var(--cover, #2c2c2e) 46%, #000) 100%
+    );
 }
 
 .shell .am-backdrop.shown.words-dark {
   background:
-    radial-gradient(120% 90% at 70% 0%, color-mix(in srgb, var(--cover, #e6e4df) 88%, #fff 12%), transparent 72%),
-    linear-gradient(180deg, var(--cover, #e6e4df) 0%, color-mix(in srgb, var(--cover, #e6e4df) 88%, #000) 100%);
+    radial-gradient(120% 90% at 70% 0%, color-mix(in oklab, var(--cover, #e6e4df) 88%, #fff 12%), transparent 72%),
+    linear-gradient(
+      180deg,
+      color-mix(in oklab, var(--cover, #e6e4df) 84%, #fff) 0%,
+      color-mix(in oklab, var(--cover, #e6e4df) 66%, #fff) 100%
+    );
 }
 
 /* --- App window: rounded corners like every other app's ---------------------------------------------------- */
@@ -107,7 +180,7 @@
   flex-direction: column;
   border-radius: var(--panel-radius);
   overflow: hidden;
-  background: var(--apple-background);
+  background: var(--am-canvas);
   isolation: isolate;
   color: var(--am-label);
   transition: background-color 360ms var(--motion-ease);
@@ -117,10 +190,29 @@
   background: transparent;
 }
 
-/* Glass buttons keep their glass (the cab's button reset would take it). */
+/* Glass buttons keep their polarity-matched glass (the cab's button reset would take it). */
 .shell .am-app button.glass,
-.shell .am-now button.glass {
-  background: var(--glass);
+.shell .am-now button.glass,
+.shell .am-app .am-control-bar.glass {
+  background: var(--am-glass);
+  box-shadow:
+    inset 0 1.5px 0 var(--am-glass-rim),
+    inset 0 0 0 1px var(--am-glass-border),
+    var(--shadow-raised);
+}
+
+.shell[data-lite] :is(.am-app, .am-now) button.glass,
+.shell[data-lite] :is(.am-app, .am-now) .am-control-bar.glass,
+.shell[data-lite] :is(.am-live-pill, .am-collection-btn, .am-artist-station) {
+  backdrop-filter: none;
+}
+
+.shell[data-lite] :is(.am-app, .am-now) button.glass,
+.shell[data-lite] :is(.am-app, .am-now) .am-control-bar.glass {
+  background: var(--am-popover-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--am-popover-border),
+    var(--shadow-raised);
 }
 
 /* --- Top bar: Back (left, on pushed views) and Sign In / Account (right), on `--am-margin` ----------------- */
@@ -218,8 +310,16 @@
   min-width: 240px;
   padding: 8px;
   border-radius: 26px;
-  box-shadow: var(--shadow-raised-large);
+  background: var(--am-popover-bg);
+  box-shadow:
+    inset 0 1px 0 var(--am-glass-rim),
+    inset 0 0 0 1px var(--am-popover-border),
+    var(--shadow-raised-large);
   animation: am-layer-back 160ms var(--motion-ease) both;
+}
+
+.shell[data-lite] .am-menu.glass {
+  background: var(--am-popover-bg);
 }
 
 .shell .am-menu button {
@@ -408,6 +508,12 @@
   box-shadow: var(--shadow-raised);
 }
 
+.shell.appearance-light .am-pick-card {
+  box-shadow:
+    0 0 0 1px var(--am-surface-border),
+    0 4px 14px rgb(0 0 0 / 0.08);
+}
+
 .shell .am-pick-cover {
   width: 100%;
   border-radius: 0 !important;
@@ -502,7 +608,7 @@
   overflow: hidden;
   border-radius: var(--am-corner);
   background: var(--cover, var(--am-fill));
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+  box-shadow: inset 0 0 0 1px var(--am-cover-ring);
 }
 
 .shell .am-cover.round {
@@ -589,11 +695,16 @@
   height: 1.05em;
   margin-left: 0.35em;
   border-radius: 3px;
-  background: var(--am-dim);
-  color: var(--apple-background);
+  background: var(--am-explicit-bg);
+  color: var(--am-explicit-ink);
   font-size: 0.62em;
   font-weight: 800;
   vertical-align: 0.12em;
+}
+
+.shell .am-pick-foot .am-explicit {
+  background: rgb(255 255 255 / 0.78);
+  color: #000;
 }
 
 /* Big cards (New's first): the label, the name and who it's by over the editors' wide picture. */
@@ -1008,7 +1119,7 @@
   margin-bottom: 6px;
 }
 
-/* Prominent white Play pill on album and playlist pages. */
+/* Prominent Play pill on album and playlist pages (`#fff` on dark backdrops, `#000` on light backdrops). */
 .shell .am-play-white {
   display: inline-flex;
   align-items: center;
@@ -1018,8 +1129,8 @@
   height: 58px;
   padding-inline: 30px;
   border-radius: 999px;
-  background: #fff;
-  color: #000;
+  background: var(--am-key);
+  color: var(--am-key-ink);
   font-size: var(--am-type-name);
   font-weight: 700;
   box-shadow: 0 2px 12px rgb(0 0 0 / 0.16);
@@ -1034,11 +1145,11 @@
   opacity: 0.5;
 }
 
-/* Over very light covers, keep the white Play pill crisply separated from the backdrop. */
+/* Keep the Play pill crisply separated over very light covers. */
 .shell .am-app.colored.words-dark .am-play-white {
   box-shadow:
-    inset 0 0 0 1px rgb(0 0 0 / 0.1),
-    0 2px 12px rgb(0 0 0 / 0.14);
+    inset 0 0 0 1px rgb(255 255 255 / 0.14),
+    0 4px 14px rgb(0 0 0 / 0.16);
 }
 
 /* Round Shuffle & Add buttons beside the white Play pill. */
@@ -1113,7 +1224,7 @@
   place-items: center;
   background:
     radial-gradient(80% 80% at 50% 35%, rgb(255 255 255 / 0.2), transparent 70%),
-    linear-gradient(180deg, var(--cover, #2c2c2e), color-mix(in srgb, var(--cover, #2c2c2e) 70%, #000));
+    linear-gradient(180deg, var(--cover, #2c2c2e), color-mix(in oklab, var(--cover, #2c2c2e) 70%, #000));
 }
 
 .shell .am-artist-drawn span {
@@ -1123,6 +1234,20 @@
   letter-spacing: -0.04em;
 }
 
+.shell .am-app.colored.words-dark .am-artist-drawn {
+  background:
+    radial-gradient(80% 80% at 50% 35%, rgb(255 255 255 / 0.36), transparent 70%),
+    linear-gradient(
+      180deg,
+      color-mix(in oklab, var(--cover, #e6e4df) 92%, #fff),
+      color-mix(in oklab, var(--cover, #e6e4df) 84%, #fff)
+    );
+}
+
+.shell .am-app.colored.words-dark .am-artist-drawn span {
+  color: rgb(0 0 0 / 0.14);
+}
+
 .shell .am-artist-name {
   position: absolute;
   inset: auto 0 0;
@@ -1130,7 +1255,12 @@
   align-items: center;
   gap: 20px;
   padding: 96px var(--am-margin) 28px;
-  background: linear-gradient(transparent, color-mix(in srgb, var(--cover, #000) 86%, #000) 94%);
+  background: linear-gradient(transparent, color-mix(in oklab, var(--cover, #000) 86%, #000) 94%);
+}
+
+.shell .am-app.colored.words-dark .am-artist-name {
+  padding-top: 112px;
+  background: linear-gradient(transparent, color-mix(in oklab, var(--cover, #e6e4df) 84%, #fff) 86%);
 }
 
 .shell .am-artist-name h1 {
@@ -1145,6 +1275,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   text-shadow: 0 2px 18px rgb(0 0 0 / 0.28);
+}
+
+.shell .am-app.colored.words-dark .am-artist-name h1 {
+  color: #000;
+  text-shadow: 0 1px 12px rgb(255 255 255 / 0.4);
 }
 
 .shell .am-artist-station {
@@ -1168,9 +1303,19 @@
     background-color 180ms var(--motion-ease);
 }
 
+.shell .am-app.colored.words-dark .am-artist-station {
+  background: rgb(0 0 0 / 0.1);
+  color: #000;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.12);
+}
+
 .shell .am-artist-station:active {
   scale: 0.96;
   background: rgb(255 255 255 / 0.28);
+}
+
+.shell .am-app.colored.words-dark .am-artist-station:active {
+  background: rgb(0 0 0 / 0.18);
 }
 
 .shell .am-artist-station:disabled {
@@ -1184,8 +1329,8 @@
   width: 72px;
   height: 72px;
   border-radius: 50%;
-  background: #fff;
-  color: #000;
+  background: var(--am-key);
+  color: var(--am-key-ink);
   box-shadow: 0 4px 16px rgb(0 0 0 / 0.22);
   transition: scale 160ms var(--motion-ease);
 }
@@ -1290,7 +1435,16 @@
   min-width: 340px;
   padding: 10px;
   border-radius: 30px;
+  background: var(--am-popover-bg);
+  box-shadow:
+    inset 0 1px 0 var(--am-glass-rim),
+    inset 0 0 0 1px var(--am-popover-border),
+    var(--shadow-raised-large);
   animation: am-menu-in 220ms var(--motion-ease) both;
+}
+
+.shell[data-lite] .am-popover.glass {
+  background: var(--am-popover-bg);
 }
 
 .shell .am-popover.am-song-popover,
@@ -1388,7 +1542,8 @@
 .shell .am-app .am-find .text-field {
   height: 58px;
   border-radius: 999px;
-  background: var(--am-fill);
+  background: var(--am-surface-card);
+  box-shadow: inset 0 0 0 1px var(--am-surface-border);
 }
 
 .shell .am-list-row-wrap {
@@ -1456,7 +1611,8 @@
   gap: 26px;
   padding: 26px 30px;
   border-radius: 24px;
-  background: var(--am-fill);
+  background: var(--am-surface-card);
+  box-shadow: inset 0 0 0 1px var(--am-surface-border);
 }
 
 .shell .am-pitch-mark {
@@ -1567,9 +1723,23 @@
   box-shadow:
     inset 0 1.5px 0 var(--glass-rim),
     inset 0 -1px 0 rgb(255 255 255 / 0.12),
-    0 0 0 0.5px rgb(0 0 0 / 0.05),
+    0 0 0 0.5px rgb(0 0 0 / 0.08),
     0 1px 2px rgb(0 0 0 / 0.06),
     0 6px 16px rgb(0 0 0 / 0.09);
+}
+
+.shell[data-lite].appearance-light .am-dock .glass {
+  background: rgb(246 247 250 / 0.95);
+  box-shadow:
+    inset 0 0 0 1px rgb(0 0 0 / 0.08),
+    0 2px 10px rgb(0 0 0 / 0.08);
+}
+
+.shell[data-lite].appearance-dark .am-dock .glass {
+  background: rgb(24 27 33 / 0.94);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.1),
+    0 4px 16px rgb(0 0 0 / 0.32);
 }
 
 .shell .am-tabs {
@@ -1913,11 +2083,23 @@
   margin: 0;
   padding: 16px 28px;
   border-radius: 999px;
+  background: var(--am-toast-bg);
+  color: var(--am-toast-ink);
+  box-shadow:
+    inset 0 1px 0 var(--am-glass-rim),
+    inset 0 0 0 1px var(--am-toast-border),
+    var(--shadow-raised-large);
   translate: -50% 0;
   font-size: var(--am-type-name);
   font-weight: 650;
   white-space: nowrap;
   animation: am-toast 2600ms var(--motion-ease) both;
+}
+
+.shell[data-lite] .am-toast.glass,
+.shell[data-lite] .am-signing-in.glass {
+  background: var(--am-toast-bg);
+  color: var(--am-toast-ink);
 }
 
 .shell .am-signing-in {
@@ -1950,8 +2132,12 @@
   z-index: 8;
   display: grid;
   place-items: center;
-  background: rgb(0 0 0 / 0.45);
+  background: rgb(0 0 0 / 0.48);
   animation: am-layer-back 200ms var(--motion-ease) both;
+}
+
+.shell.appearance-light .am-prompt-veil {
+  background: rgb(0 0 0 / 0.3);
 }
 
 .shell .am-prompt {
@@ -1961,7 +2147,9 @@
   background: var(--apple-card);
   color: var(--apple-label);
   text-align: center;
-  box-shadow: var(--shadow-raised-large);
+  box-shadow:
+    inset 0 0 0 1px var(--am-surface-border),
+    var(--shadow-raised-large);
 }
 
 .shell .am-prompt h2 {
@@ -2011,22 +2199,32 @@
 
 /* Now Playing's backdrop follows the cover itself (dark cover -> dark backdrop + white ink, light cover ->
    light backdrop + dark ink) in BOTH dark and light cab appearances, overriding music.css's light-mode white veil. */
+.shell .am-now.words-light {
+  --text: #fff;
+  --text-dim: rgb(255 255 255 / 0.74);
+}
+
+.shell .am-now.words-dark {
+  --text: #14161a;
+  --text-dim: rgb(20 22 26 / 0.7);
+}
+
 .shell .am-now .music-backdrop {
-  background: color-mix(in srgb, var(--cover, #2c2c2e) 72%, #000);
+  background: color-mix(in oklab, var(--cover, #2c2c2e) 72%, #000);
   transition: background-color 420ms ease;
 }
 
 .shell .am-now.words-dark .music-backdrop {
-  background: color-mix(in srgb, var(--cover, #e8e6e1) 82%, #fff);
+  background: color-mix(in oklab, var(--cover, #e8e6e1) 72%, #fff);
 }
 
 .shell .am-now.words-light .music-backdrop::after {
-  background: rgb(0 0 0 / 0.36);
+  background: rgb(0 0 0 / 0.38);
   transition: background-color 420ms ease;
 }
 
 .shell .am-now.words-dark .music-backdrop::after {
-  background: rgb(255 255 255 / 0.28);
+  background: rgb(255 255 255 / 0.42);
   transition: background-color 420ms ease;
 }
 
@@ -2141,6 +2339,10 @@
 .shell .am-art-drawn {
   background: var(--cover) !important;
   color: rgb(255 255 255 / 0.8) !important;
+}
+
+.shell .am-now.words-dark .am-art-drawn {
+  color: rgb(0 0 0 / 0.65) !important;
 }
 
 /* Bare transport controls: crisp glyphs with no circles or boxes. */
@@ -2434,12 +2636,18 @@
   font-weight: 750;
   line-height: 1.22;
   color: var(--text);
-  opacity: 0.3;
+  opacity: 0.44;
   transition: opacity 0.45s ease;
 }
 
+.shell .am-now.words-dark .am-lyrics .lyric {
+  opacity: 0.48;
+}
+
 .shell .am-lyrics .lyric.now,
-.shell .am-lyrics p.lyric {
+.shell .am-lyrics p.lyric,
+.shell .am-now.words-dark .am-lyrics .lyric.now,
+.shell .am-now.words-dark .am-lyrics p.lyric {
   opacity: 1;
 }
 

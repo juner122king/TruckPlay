@@ -8,7 +8,8 @@ import { type RefObject, useEffect, useState } from 'react'
  */
 
 /** Things whose colour is their `--cover` when they have no picture. */
-const COVERED = '.am-cover, .am-hero-art, .am-category, .am-artist-head, .am-pick-card, .am-backdrop'
+const COVERED =
+  '.am-cover, .am-hero-art, .am-category, .am-artist-head, .am-pick-card, .am-backdrop, .am-collection, .am-artist'
 
 /** Parses `#rgb`, `#rrggbb`, or `rgb(...)` into `[r, g, b]`; `null` otherwise. */
 function parseColor(color: string): Rgb | null {
@@ -47,17 +48,18 @@ function channelsLuminance(red: number, green: number, blue: number): number {
 export const LIGHT = 0.36
 export const DARK = 0.24
 
-/** The glass's own white over what's under it (`--glass`, 12%, in the cab's dark look). */
+/** The glass's own white over what's under it (`--glass`, 12% in dark appearance, 42% in light appearance). */
 const GLASS = 0.12
+export const GLASS_LIGHT = 0.42
 
 /** How light what's under the bar is, on the whole: the lighter half weighs (words are read where it's
- * lightest), seen through the glass. */
-export function lightness(lights: number[]): number {
+ * lightest), seen through the glass of opacity `glassAlpha`. */
+export function lightness(lights: number[], glassAlpha = GLASS): number {
   if (lights.length === 0) return 0
   const sorted = [...lights].sort((a, b) => b - a)
   const top = sorted.slice(0, Math.ceil(sorted.length / 2))
   const under = top.reduce((sum, each) => sum + each, 0) / top.length
-  return under * (1 - GLASS) + GLASS
+  return under * (1 - glassAlpha) + glassAlpha
 }
 
 /** Whether to show dark words, from how light it is now and what showed: past the other edge only. */
@@ -273,7 +275,18 @@ function lightAt(bar: HTMLElement, x: number, y: number, page: number): number {
     if (seen !== null) return seen
   }
   const color = covered ? getComputedStyle(covered).getPropertyValue('--cover') : ''
-  return luminance(color) ?? page
+  const lum = luminance(color)
+  if (lum !== null) {
+    // `.am-collection` and `.am-artist` sit over `.am-backdrop`, whose `.words-light` / `.words-dark` gradient
+    // shifts `--cover` slightly darker/lighter than the raw cover swatch.
+    if (covered?.classList.contains('am-collection') || covered?.classList.contains('am-artist')) {
+      const app = covered.closest('.am-app')
+      if (app?.classList.contains('words-light')) return lum * 0.65
+      if (app?.classList.contains('words-dark')) return lum * 0.78 + 0.22
+    }
+    return lum
+  }
+  return page
 }
 
 /** Minimum interval between event-triggered backdrop samples (ms): at most 10 times a second. */
@@ -281,7 +294,7 @@ export const SCROLL_THROTTLE_MS = 100
 
 /** Whether what's under `bar` is light, looked at while `shown`: event-driven (passive scroll, ResizeObserver,
  * image load, and visibility transitions — zero idle polling), throttled to at most 10 times a second, and
- * changed only when two looks in a row agree (or immediately on initial settle). */
+ * changed only when two looks in a row agree during scrolling (or immediately when `refreshKey` changes). */
 export function useBackdropLight(
   bar: RefObject<HTMLElement | null>,
   shown: boolean,
@@ -295,20 +308,38 @@ export function useBackdropLight(
     let pending = 0
     let lastLook = 0
     let trailing: ReturnType<typeof setTimeout> | undefined
-    const look = () => {
+    const sample = (): boolean | null => {
       lastLook = performance.now()
       const element = bar.current
-      if (!element) return
+      if (!element) return null
       const box = element.getBoundingClientRect()
-      if (box.width === 0) return
-      const page = luminance(getComputedStyle(element).getPropertyValue('--app-background')) ?? 0
+      if (box.width === 0) return null
+      const shell = element.closest<HTMLElement>('.shell')
+      const isLightAppearance = shell?.classList.contains('appearance-light') ?? initialLight
+      const isLite = shell?.hasAttribute('data-lite') ?? false
+      if (isLite) return isLightAppearance
+      const page =
+        luminance(getComputedStyle(element).getPropertyValue('--am-canvas')) ??
+        luminance(getComputedStyle(element).getPropertyValue('--app-background')) ??
+        (isLightAppearance ? 1 : 0)
+      const glassAlpha = isLightAppearance ? GLASS_LIGHT : GLASS
       const lights: number[] = []
       for (const row of [0.3, 0.7]) {
         for (let i = 1; i <= 7; i++) {
           lights.push(lightAt(element, box.left + (box.width * i) / 8, box.top + box.height * row, page))
         }
       }
-      const wanted = goesLight(lightness(lights), showing)
+      return goesLight(lightness(lights, glassAlpha), showing)
+    }
+    const look = (immediate = false) => {
+      const wanted = sample()
+      if (wanted === null) return
+      if (immediate) {
+        showing = wanted
+        pending = 0
+        setLight(wanted)
+        return
+      }
       pending = wanted === showing ? 0 : pending + 1
       if (pending >= 2) {
         showing = wanted
@@ -329,9 +360,9 @@ export function useBackdropLight(
         }, SCROLL_THROTTLE_MS - elapsed)
       }
     }
-    look()
-    // Follow-up sample after first paint so two agreeing looks settle without needing a polling interval.
-    const settle = setTimeout(look, SCROLL_THROTTLE_MS)
+    look(true)
+    // Follow-up sample after first paint so asynchronously laid-out covers settle cleanly.
+    const settle = setTimeout(() => look(false), SCROLL_THROTTLE_MS)
     document.addEventListener('scroll', scheduleLook, { capture: true, passive: true })
     document.addEventListener('load', scheduleLook, { capture: true, passive: true })
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleLook) : null
@@ -377,16 +408,25 @@ export function useSidebarWords(slot: 'now' | 'backdrop', words: 'words-light' |
   }, [slot, words])
 }
 
-/** The words to show over a solid CSS colour (`#rgb`, `#rrggbb`, `rgb(…)`) with optional veil: picks whichever
- * of white (`dark` look) or black (`light` look) has stronger WCAG contrast, preferring white when both read well
- * on mid-dark colours. */
+/** The words to show over a solid CSS colour (`#rgb`, `#rrggbb`, `rgb(…)`) matching the rendered `.am-backdrop`
+ * tint: keeps white ink on rich dark covers (`lum < 0.175`) and black ink on light covers (`lum > 0.36`), while
+ * letting mid-tone covers (`0.175..0.36`) follow the cab's light/dark appearance with backdrop-adjusted contrast. */
 export function wordsOverColor(color: string, appearance: Look): Look {
-  const lum = luminance(color)
-  if (lum === null) return appearance
-  const onWhite = contrast(1, lum)
-  const onBlack = contrast(0, lum)
-  if (onWhite >= READS && onBlack >= READS) return appearance
-  return onBlack > onWhite ? 'light' : 'dark'
+  const rgb = parseColor(color)
+  if (!rgb) return appearance
+  const lum = channelsLuminance(rgb[0], rgb[1], rgb[2])
+  if (contrast(1, lum) >= READS && contrast(0, lum) >= READS) return appearance
+  if (lum >= 0.175 && lum <= COVER_LIGHT) {
+    const darkBgLum = channelsLuminance(rgb[0] * 0.86, rgb[1] * 0.86, rgb[2] * 0.86)
+    const lightBgLum = channelsLuminance(
+      rgb[0] * 0.84 + 255 * 0.16,
+      rgb[1] * 0.84 + 255 * 0.16,
+      rgb[2] * 0.84 + 255 * 0.16,
+    )
+    if (appearance === 'dark' && contrast(1, darkBgLum) >= READS) return 'dark'
+    if (appearance === 'light' && contrast(0, lightBgLum) >= READS) return 'light'
+  }
+  return contrast(0, lum) > contrast(1, lum) ? 'light' : 'dark'
 }
 
 /** The class for a look's words over a cover (shell.css): `words-dark` for the light look's, `words-light` for

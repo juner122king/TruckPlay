@@ -56,7 +56,17 @@ import { ActionMenu, Cover, Explicit, Failed, Loading } from './parts'
  * you scroll). Always shown: with nothing played yet it says Not Playing; with a remembered or active song
  * it shows the cover, names, Play/Pause and Next (Next steps aside when folded). Pressed, Now Playing opens.
  */
-export function MiniPlayer({ folded, aside, style }: { folded: boolean; aside: boolean; style?: CSSProperties }) {
+export function MiniPlayer({
+  folded,
+  aside,
+  refreshKey,
+  style,
+}: {
+  folded: boolean
+  aside: boolean
+  refreshKey?: unknown
+  style?: CSSProperties
+}) {
   const text = useText()
   const { appearance } = useLook()
   const playback = useAppleMusic((state) => state.playback)
@@ -66,7 +76,7 @@ export function MiniPlayer({ folded, aside, style }: { folded: boolean; aside: b
   const track = currentTrack(playback)
   const bar = useRef<HTMLDivElement>(null)
   // Over something light, its words go dark; over something dark, light (smoothly, appleMusic.css).
-  const light = useBackdropLight(bar, !away, appearance === 'light')
+  const light = useBackdropLight(bar, !away, appearance === 'light', refreshKey)
   const hasTrack = Boolean(playback && track)
   const share = playback && playback.duration > 0 ? positionOf(playback, now) / playback.duration : 0
   return (
