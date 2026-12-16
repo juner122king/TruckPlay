@@ -6,6 +6,7 @@ import {
   formatDistance,
   formatDuration,
   formatGearLabel,
+  formatRoadGrade,
   isZhLang,
   speedUnit,
   speedValue,
@@ -20,7 +21,7 @@ interface Props {
 }
 
 export const DriveRail = memo(function DriveRail({ state, variant = 'inline', showEta = false }: Props) {
-  const { telemetry: t, settings, truck, engine, nav, mph, isAts, language } = state
+  const { telemetry: t, settings, truck, engine, nav, mph, isAts, language, roadGradePct } = state
   const zh = isZhLang(language)
   const spd = speedValue(t.speed, mph)
   const gear = formatGearLabel(t)
@@ -28,6 +29,13 @@ export const DriveRail = memo(function DriveRail({ state, variant = 'inline', sh
   const shiftHint = computeShiftHint(t, engine, truck?.id)
   const arrivalClock = formatArrivalClock(t.gameTime, t.multiplayerTimeOffset, t.navigationTime)
   const hasRoute = t.navigationDistance > 50 || t.navigationTime > 0
+  const grade = formatRoadGrade(roadGradePct ?? 0)
+  const retarderLvl = t.retarderLevel ?? 0
+  const motorBrakeTag = t.motorBrake
+    ? (t.motorBrakeLevel ?? 0) > 0 && (t.motorBrakeSteps ?? 0) > 1
+      ? `EB ${t.motorBrakeLevel}`
+      : 'EB'
+    : null
 
   return (
     <div className={`cl-drive-rail ${variant === 'floating' ? 'cl-drive-rail-floating' : ''}`}>
@@ -46,6 +54,18 @@ export const DriveRail = memo(function DriveRail({ state, variant = 'inline', sh
           />
         )}
       </div>
+
+      {(grade || retarderLvl > 0 || motorBrakeTag) && (
+        <div className="cl-rail-chips">
+          {grade && (
+            <span className={`cl-grade-chip cl-grade-${grade.dir}`}>
+              {grade.dir === 'up' ? '↗' : '↘'} {grade.label}
+            </span>
+          )}
+          {retarderLvl > 0 && <span className="cl-brake-chip">RET {retarderLvl}</span>}
+          {motorBrakeTag && <span className="cl-brake-chip">{motorBrakeTag}</span>}
+        </div>
+      )}
 
       {showEta && (
         <div className="cl-rail-eta">

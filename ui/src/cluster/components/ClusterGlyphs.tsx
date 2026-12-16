@@ -160,7 +160,11 @@ export function OilCanGlyph({ className }: GlyphProps) {
     <svg {...SVG_BASE} className={className}>
       <path d="M3.5 11.2 6.5 12.2v4.3h8.4l4.6-4.2-1.4-1.2-3.2 1.8h-4.6l-1.5-1.5H6.5" />
       <path d="M9.5 8.5h4.2M11.6 8.5v2.6" />
-      <path d="M20.2 14.5c.8 1.2 1.2 2 1.2 2.6a1.2 1.2 0 1 1-2.4 0c0-.6.4-1.4 1.2-2.6Z" fill="currentColor" stroke="none" />
+      <path
+        d="M20.2 14.5c.8 1.2 1.2 2 1.2 2.6a1.2 1.2 0 1 1-2.4 0c0-.6.4-1.4 1.2-2.6Z"
+        fill="currentColor"
+        stroke="none"
+      />
     </svg>
   )
 }
@@ -279,7 +283,13 @@ export function CruiseGlyph({ className }: GlyphProps) {
   )
 }
 
-export function StatusKindGlyph({ kind, className }: { kind: 'info' | 'warn' | 'danger' | 'success'; className?: string }) {
+export function StatusKindGlyph({
+  kind,
+  className,
+}: {
+  kind: 'info' | 'warn' | 'danger' | 'success'
+  className?: string
+}) {
   if (kind === 'success') {
     return (
       <svg {...SVG_BASE} className={className}>
@@ -361,14 +371,7 @@ export function ClusterManeuverGlyph({
         )}
       </g>
       {turn === 'roundabout' && roundaboutExit != null && roundaboutExit > 0 && (
-        <text
-          x="24"
-          y="25.5"
-          textAnchor="middle"
-          fill="currentColor"
-          fontSize="11"
-          fontWeight="700"
-        >
+        <text x="24" y="25.5" textAnchor="middle" fill="currentColor" fontSize="11" fontWeight="700">
           {roundaboutExit}
         </text>
       )}
@@ -402,6 +405,13 @@ export function ClusterLaneArrow({ directions, className }: { directions: LaneDi
 
 export function ClusterDesignGlyph({ design, className }: { design: ClusterDesign; className?: string }) {
   switch (design) {
+    case 'assist':
+      return (
+        <svg {...SVG_BASE} className={className}>
+          <path d="M6.8 20 9.6 4M17.2 20 14.4 4" />
+          <path d="M12 19.5v-3M12 13v-2.6M12 7.2V5.4" />
+        </svg>
+      )
     case 'dials':
       return (
         <svg {...SVG_BASE} className={className}>
@@ -409,6 +419,13 @@ export function ClusterDesignGlyph({ design, className }: { design: ClusterDesig
           <path d="M7.5 12 9.8 9.7" />
           <circle cx="16.5" cy="12" r="4.8" />
           <path d="M16.5 12 18.8 9.7" />
+        </svg>
+      )
+    case 'map':
+      return (
+        <svg {...SVG_BASE} className={className}>
+          <path d="M3.5 6.2 9 4.2l6 2 5.5-2v13.6l-5.5 2-6-2-5.5 2V6.2Z" />
+          <path d="M9 4.2v13.6M15 6.2v13.6" />
         </svg>
       )
     case 'bars':
@@ -419,50 +436,13 @@ export function ClusterDesignGlyph({ design, className }: { design: ClusterDesig
           <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
         </svg>
       )
-    case 'music':
-      return <MusicNoteGlyph className={className} />
-    case 'map':
+    case 'info':
       return (
         <svg {...SVG_BASE} className={className}>
-          <path d="M3.5 6.2 9 4.2l6 2 5.5-2v13.6l-5.5 2-6-2-5.5 2V6.2Z" />
-          <path d="M9 4.2v13.6M15 6.2v13.6" />
-        </svg>
-      )
-    case 'mapDials':
-      return (
-        <svg {...SVG_BASE} className={className}>
-          <circle cx="7.5" cy="12" r="4.5" />
-          <path d="M7.5 12 9.5 10" />
-          <rect x="14.2" y="6.2" width="6.8" height="11.6" rx="2" />
-          <path d="M16.4 14.8 18.8 9.4" />
-        </svg>
-      )
-    case 'service':
-      return (
-        <svg {...SVG_BASE} className={className}>
-          <path d="M12 3.2 4.8 6v5.8c0 4.6 3.1 7.9 7.2 9.2 4.1-1.3 7.2-4.6 7.2-9.2V6L12 3.2Z" />
-          <path d="m9.2 12.2 2 2 3.8-4" />
-        </svg>
-      )
-    case 'trip':
-      return (
-        <svg {...SVG_BASE} className={className}>
-          <circle cx="12" cy="12.5" r="7.5" />
-          <path d="M12 8.5v4l2.8 1.6M9.5 3h5" />
-        </svg>
-      )
-    case 'job':
-      return (
-        <svg {...SVG_BASE} className={className}>
-          <path d="M12 3.2 20 7.6v8.8L12 20.8 4 16.4V7.6L12 3.2Z" />
-          <path d="m4.2 7.8 7.8 4.4 7.8-4.4M12 12.2v8.5" />
-        </svg>
-      )
-    case 'assist':
-      return (
-        <svg {...SVG_BASE} className={className}>
-          <path d="M6.8 20 9.6 4M17.2 20 14.4 4" />
-          <path d="M12 19.5v-3M12 13v-2.6M12 7.2V5.4" />
+          <rect x="3.5" y="4.5" width="7.2" height="6.2" rx="1.6" />
+          <rect x="13.3" y="4.5" width="7.2" height="6.2" rx="1.6" />
+          <rect x="3.5" y="13.3" width="7.2" height="6.2" rx="1.6" />
+          <rect x="13.3" y="13.3" width="7.2" height="6.2" rx="1.6" />
         </svg>
       )
   }

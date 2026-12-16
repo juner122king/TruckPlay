@@ -16,6 +16,7 @@ pub mod companion_window;
 mod cursor;
 pub mod customize;
 mod dev_window;
+mod display_input;
 mod douyin;
 pub mod fitted;
 mod game_action;
@@ -405,6 +406,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut cluster_nav_message: Option<String> = None;
     let mut last_cluster_status_msg: Option<String> = None;
     let mut cluster_cycle_presses = bridge.bridge().plugin.cluster_cycle_presses.load(Ordering::Acquire);
+    let mut last_cluster_cycle_at: Option<Instant> = None;
+    let mut display_input = display_input::DisplayInputWatcher::default();
     let mut last_telemetry: Option<Telemetry> = None;
     let mut last_truck: Option<TruckInfo> = None;
     let mut last_job: Option<JobInfo> = None;
@@ -708,6 +711,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             last_cluster_feed_mode = Some((cur_settings.cluster.active_design, cur_settings.cluster.center_content));
         }
         let mut cycle_steps: i32 = 0;
+        let mut selected_design: Option<settings::ClusterDesign> = None;
         if cluster_events.cycle {
             cycle_steps += 1;
         }
@@ -719,11 +723,28 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 match server.next_cluster_command() {
                     Some(lan::ClusterCommand::Next) => cycle_steps += 1,
                     Some(lan::ClusterCommand::Prev) => cycle_steps -= 1,
+                    Some(lan::ClusterCommand::Select(design)) => {
+                        selected_design = Some(design);
+                        cycle_steps = 0;
+                    }
+                    Some(lan::ClusterCommand::ResetTrip(target)) => {
+                        let msg =
+                            serde_json::json!({ "type": "clusterTripReset", "target": target.as_str() }).to_string();
+                        cluster_host.post_json(&msg);
+                    }
                     None => break,
                 }
             }
         }
-        if cycle_steps != 0 {
+        if let Some(design) = selected_design {
+            let mut settings = config.settings.get();
+            if settings.cluster.active_design != design {
+                settings.cluster.active_design = design;
+                status.cluster_active_design = settings.cluster.active_design;
+                config.settings.set(settings.clone());
+                (config.on_settings)(&settings);
+            }
+        } else if cycle_steps != 0 {
             let mut settings = config.settings.get();
             for _ in 0..cycle_steps.unsigned_abs() {
                 settings.cluster.active_design =
@@ -1369,13 +1390,42 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         }
 
         // The in-game Dashboard Display Mode key (`I` / wheel button) cycles the active digital cluster view.
+        // Layer A: plugin page-marker transitions (all vanilla full-LCD & analog trucks).
+        // Layer B: host-side DirectInput/XInput/keyboard polling (mod trucks, single-page dashes, unpatched .scs).
         let cycle_total = plugin.cluster_cycle_presses.load(Ordering::Acquire);
         let cycle_delta = cycle_total.wrapping_sub(cluster_cycle_presses);
         cluster_cycle_presses = cycle_total;
+        let mut display_cycle_steps = 0u32;
         if cycle_delta > 0 && cycle_delta <= MOST_KEYBIND_PRESSES {
+            display_cycle_steps += cycle_delta;
+        }
+        let hb = plugin.heartbeat.load(Ordering::Acquire);
+        let page_frame = plugin.cluster_page_frame.load(Ordering::Acquire);
+        let page_views = plugin.cluster_page_views.load(Ordering::Acquire);
+        let page_markers_live = page_views >= 2 && page_frame != 0 && hb.saturating_sub(page_frame) <= 30;
+        let game_pid = plugin.pid.load(Ordering::Acquire);
+        let typing_active =
+            westplay_shared::TypingState::from_code(bridge.bridge().typing.state.load(Ordering::Acquire))
+                == westplay_shared::TypingState::Typing;
+        let can_poll_display_input = game_pid != 0
+            && cluster_host.is_running()
+            && !page_markers_live
+            && !typing_active
+            && last_telemetry.as_ref().is_some_and(|t| !t.paused && t.electric_enabled)
+            && display_input::game_is_foreground(game_pid);
+        if can_poll_display_input {
+            display_cycle_steps += display_input.poll(now);
+        } else {
+            display_input.sync_idle(now);
+        }
+        if display_cycle_steps > 0 {
             let mut settings = config.settings.get();
-            if settings.cluster.enabled {
-                for _ in 0..cycle_delta {
+            if (settings.cluster.enabled || cluster_host.is_running())
+                && last_cluster_cycle_at
+                    .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_millis(120))
+            {
+                last_cluster_cycle_at = Some(now);
+                for _ in 0..display_cycle_steps.min(MOST_KEYBIND_PRESSES) {
                     settings.cluster.active_design = settings.cluster.next_design();
                 }
                 status.cluster_active_design = settings.cluster.active_design;
@@ -1458,6 +1508,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         while let Ok(player) = player_watch.updates.try_recv() {
             player_keybinds = player.keybinds;
             host.display_key_vk.store(player.display_key_vk, Ordering::Release);
+            display_input.set_bindings(player.display_bindings.clone());
             player_messages = player_messages_for(&player);
             for message in &player_messages {
                 let _ = webview.post_raw(message);
@@ -1964,6 +2015,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     let msg = typed_data_message("clusterNav", &data);
                     cluster_host.post_json(&msg);
                     cluster_nav_message = Some(msg);
+                }
+                Some(PageMessage::ClusterTripReset { target }) => {
+                    let normalized = match target.as_str() {
+                        "a" | "b" | "all" => target.as_str(),
+                        _ => "a",
+                    };
+                    let msg = serde_json::json!({ "type": "clusterTripReset", "target": normalized }).to_string();
+                    cluster_host.post_json(&msg);
                 }
                 None => {}
             }
@@ -3011,8 +3070,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         }
 
         // Single-player AI vehicles around the player (for the cluster's 3D Driver Assist), up to 30 Hz.
-        // Only polled and forwarded while the active cluster view is `Assist`.
-        if cluster_traffic && now.saturating_duration_since(last_traffic_post) >= NEARBY_POST_EVERY {
+        // Only polled and forwarded while the active cluster view is `Assist` and game is not paused.
+        let game_paused = last_telemetry.is_some_and(|t| t.paused);
+        if cluster_traffic && !game_paused && now.saturating_duration_since(last_traffic_post) >= NEARBY_POST_EVERY {
             last_traffic_post = now;
             let traffic = if game_running { bridge.bridge().plugin.traffic.read() } else { None };
             let frame = traffic.as_ref().map(|t| t.frame).filter(|&f| f != 0);
@@ -3033,12 +3093,16 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 && let Some(telemetry) = plugin.telemetry.read()
                 && last_telemetry != Some(telemetry)
             {
+                let was_paused = last_telemetry.is_some_and(|prev| prev.paused);
                 let rpm_limit_changed = last_telemetry.is_some_and(|prev| {
                     prev.rpm_limit > 800.0
                         && telemetry.rpm_limit > 800.0
                         && (prev.rpm_limit - telemetry.rpm_limit).abs() > 1.0
                 });
                 last_telemetry = Some(telemetry);
+                if was_paused != telemetry.paused {
+                    cluster_host.set_capture_fps(effective_lite, telemetry.paused);
+                }
                 if rpm_limit_changed {
                     player_watch.request_refresh(Duration::from_secs(5));
                 }
@@ -3637,10 +3701,8 @@ fn cluster_needs_traffic(cfg: &settings::ClusterSettings) -> bool {
 }
 
 fn cluster_needs_map_entities(cfg: &settings::ClusterSettings) -> bool {
-    matches!(
-        cfg.active_design,
-        settings::ClusterDesign::Assist | settings::ClusterDesign::Map | settings::ClusterDesign::MapDials
-    ) || (cfg.active_design == settings::ClusterDesign::Dials && cfg.center_content == settings::ClusterCenter::Map)
+    matches!(cfg.active_design, settings::ClusterDesign::Assist | settings::ClusterDesign::Map)
+        || (cfg.active_design == settings::ClusterDesign::Dials && cfg.center_content == settings::ClusterCenter::Map)
 }
 
 #[derive(serde::Serialize)]
@@ -4394,6 +4456,11 @@ enum PageMessage {
     /// Active navigation maneuver / lane guidance / speed camera snapshot forwarded from the cabin UI.
     ClusterNav {
         data: serde_json::Value,
+    },
+    /// Resets Trip A, Trip B, or both on the live digital instrument cluster.
+    ClusterTripReset {
+        #[serde(default)]
+        target: String,
     },
 }
 
@@ -5160,6 +5227,7 @@ mod tests {
             time_zones: true,
             mph: Some(true),
             display_key_vk: 0,
+            display_bindings: Default::default(),
         };
         let messages = super::player_messages_for(&player);
         assert_eq!(messages.len(), 5);

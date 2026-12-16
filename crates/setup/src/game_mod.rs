@@ -394,7 +394,12 @@ pub fn build(
     files.extend(clusters.asset_files());
     for (path, bytes) in &cab_marks.scripts {
         if !cluster_paths.contains(path) {
-            files.push((path.clone(), bytes.clone()));
+            let patched = std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|text| crate::cluster_mod::patch_page_markers(text).ok())
+                .filter(|(_, count)| *count >= 2)
+                .map(|(text, _)| text.into_bytes());
+            files.push((path.clone(), patched.unwrap_or_else(|| bytes.clone())));
         }
     }
     built.cab_marks = cab_marks.scripts.len();

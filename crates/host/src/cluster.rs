@@ -628,8 +628,20 @@ impl ClusterHost {
     }
 
     pub fn set_max_fps(&self, lite: bool) {
+        self.set_capture_fps(lite, false);
+    }
+
+    /// Adjusts cluster WGC publish cadence (`15 fps` while game is paused, `LITE_FPS` in lite mode, `MAX_FPS` live).
+    pub fn set_capture_fps(&self, lite: bool, paused: bool) {
         if let Some(running) = &self.running {
-            running.capture.set_max_fps(if lite { LITE_FPS } else { MAX_FPS });
+            let fps = if paused {
+                15
+            } else if lite {
+                LITE_FPS
+            } else {
+                MAX_FPS
+            };
+            running.capture.set_max_fps(fps);
         }
     }
 

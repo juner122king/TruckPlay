@@ -81,16 +81,60 @@
   }
 }
 
+.cl-root.cl-day {
+  --cl-ink: #ffffff;
+  --cl-ink-strong: rgb(248 250 255 / 0.94);
+  --cl-ink-2: rgb(228 234 246 / 0.7);
+  --cl-ink-3: rgb(215 224 240 / 0.44);
+  --cl-hairline: rgb(255 255 255 / 0.13);
+  --cl-hairline-soft: rgb(255 255 255 / 0.08);
+}
+
 .cl-root.cl-night {
-  --cl-ink: rgb(242 244 248 / 0.92);
-  --cl-ink-strong: rgb(235 238 244 / 0.82);
-  --cl-ink-2: rgb(235 235 245 / 0.54);
-  --cl-ink-3: rgb(235 235 245 / 0.32);
-  --cl-hairline: rgb(255 255 255 / 0.085);
-  --cl-hairline-soft: rgb(255 255 255 / 0.05);
-  --cl-track: rgb(255 255 255 / 0.1);
-  --cl-surface: rgb(18 18 22 / 0.76);
-  --cl-surface-strong: rgb(12 12 16 / 0.88);
+  --cl-ink: rgb(246 241 232 / 0.9);
+  --cl-ink-strong: rgb(238 232 222 / 0.82);
+  --cl-ink-2: rgb(224 219 212 / 0.56);
+  --cl-ink-3: rgb(212 208 202 / 0.34);
+  --cl-hairline: rgb(255 248 238 / 0.085);
+  --cl-hairline-soft: rgb(255 248 238 / 0.05);
+  --cl-track: rgb(255 248 238 / 0.1);
+  --cl-surface: rgb(16 16 20 / 0.8);
+  --cl-surface-strong: rgb(10 10 14 / 0.9);
+}
+
+/* ── Pure-Visual Perimeter Alert Aura (L3 Red / L2 Amber, zero audio) ─────── */
+
+.cl-root.cl-edge-glow-red::after,
+.cl-root.cl-edge-glow-amber::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 28;
+}
+
+.cl-root.cl-edge-glow-red::after {
+  box-shadow:
+    inset 0 0 42px rgb(255 69 58 / 0.42),
+    inset 0 0 0 2px rgb(255 69 58 / 0.58);
+  animation: cl-edge-pulse 1.1s ease-in-out infinite;
+}
+
+.cl-root.cl-edge-glow-amber::after {
+  box-shadow:
+    inset 0 0 32px rgb(255 159 10 / 0.28),
+    inset 0 0 0 1.5px rgb(255 159 10 / 0.42);
+  animation: cl-edge-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes cl-edge-pulse {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
 .cl-root *,
@@ -254,15 +298,6 @@
 }
 
 /* Semantic tones */
-.cl-tone-good {
-  background: var(--cl-green);
-}
-.cl-tone-warn {
-  background: var(--cl-amber);
-}
-.cl-tone-danger {
-  background: var(--cl-red);
-}
 .cl-text-good {
   color: var(--cl-green);
 }
@@ -831,22 +866,6 @@
   font-weight: 600;
 }
 
-.cl-rail-content {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: clamp(8px, 2cqb, 16px);
-}
-
-.cl-rail-head {
-  padding-bottom: clamp(5px, 1.4cqb, 10px);
-  border-bottom: 1px solid var(--cl-hairline-soft);
-  flex-shrink: 0;
-}
-
 /* ── Unified Navigation Guidance (Turn + Lanes + Green Arrival ETA) ───────── */
 
 .cl-nav-avoid {
@@ -1087,16 +1106,6 @@
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cl-center-chip {
-  padding: clamp(2.5px, 0.55cqb, 6px) clamp(9px, 1.15cqi, 18px);
-  border-radius: 999px;
-  font-size: clamp(11px, 1.32cqi, 21px);
-  font-weight: 600;
-  background: var(--cl-chip-bg);
-  color: var(--cl-ink);
   white-space: nowrap;
 }
 
@@ -1343,26 +1352,7 @@
   white-space: nowrap;
 }
 
-/* ── View 3: Music (Now Playing inside Unified Rail Shell) ────────────────── */
-
-.cl-music-stage {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: clamp(14px, 2.5cqi, 42px);
-}
-
-.cl-music-cover {
-  width: min(60cqb, 25cqi);
-  height: min(60cqb, 25cqi);
-  border-radius: clamp(10px, 1.4cqi, 24px);
-  overflow: hidden;
-  flex-shrink: 0;
-  background: rgb(255 255 255 / 0.05);
-  border: 1px solid var(--cl-hairline);
-  box-shadow: 0 20px 50px rgb(0 0 0 / 0.65);
-}
+/* ── Shared Overview Primitives (Media EQ / Cover / Progress / Bars) ─────── */
 
 .cl-music-cover-img {
   width: 100%;
@@ -1378,30 +1368,6 @@
   align-items: center;
   justify-content: center;
   background: linear-gradient(155deg var(--cl-in-oklab), rgb(36 36 42) 0%, rgb(16 16 20) 100%);
-  color: var(--cl-ink-2);
-}
-
-.cl-music-fallback-svg {
-  width: 38%;
-  height: 38%;
-}
-
-.cl-music-info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: clamp(4px, 1.4cqb, 10px);
-}
-
-.cl-music-source {
-  display: flex;
-  align-items: center;
-  gap: clamp(6px, 0.75cqi, 12px);
-  font-size: clamp(10px, 1.18cqi, 18.5px);
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
   color: var(--cl-ink-2);
 }
 
@@ -1443,32 +1409,6 @@
   }
 }
 
-.cl-music-title {
-  font-size: clamp(20px, 3.45cqi, 55px);
-  font-weight: 600;
-  line-height: 1.12;
-  letter-spacing: -0.025em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cl-music-artist {
-  font-size: clamp(13.5px, 1.92cqi, 30px);
-  font-weight: 500;
-  color: var(--cl-ink-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cl-music-progress-wrap {
-  margin-top: clamp(5px, 2.1cqb, 16px);
-  display: flex;
-  flex-direction: column;
-  gap: clamp(4px, 1.2cqb, 9px);
-}
-
 .cl-music-progress-track {
   height: clamp(4px, 1.1cqb, 8px);
   border-radius: 0;
@@ -1484,15 +1424,7 @@
   transition: transform 0.25s linear;
 }
 
-.cl-music-times {
-  display: flex;
-  justify-content: space-between;
-  font-size: clamp(10px, 1.18cqi, 18.5px);
-  font-weight: 500;
-  color: var(--cl-ink-3);
-}
-
-/* ── View 4 & 5: Map & Map+Dials ──────────────────────────────────────────── */
+/* ── Map & Center Minimap Overlay ────────────────────────────────────────── */
 
 .cl-minimap {
   position: relative;
@@ -1560,39 +1492,6 @@
     linear-gradient(90deg, rgb(0 0 0 / 0.45) 0%, transparent 10%, transparent 90%, rgb(0 0 0 / 0.35) 100%);
 }
 
-.cl-mapdials-layout {
-  width: 100%;
-  height: 100%;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: clamp(10px, 1.8cqi, 28px);
-  align-items: center;
-}
-
-.cl-mapdials-left {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.cl-mapdials-right {
-  position: relative;
-  height: 92%;
-  border-radius: clamp(12px, 1.4cqi, 22px);
-  overflow: hidden;
-  border: 1px solid var(--cl-hairline-soft);
-}
-
-.cl-mapdials-fade {
-  position: absolute;
-  z-index: 2;
-  inset: 0;
-  pointer-events: none;
-  background:
-    linear-gradient(90deg, rgb(0 0 0 / 0.55) 0%, transparent 14%, transparent 90%, rgb(0 0 0 / 0.38) 100%),
-    linear-gradient(180deg, rgb(0 0 0 / 0.45) 0%, transparent 18%, transparent 72%, rgb(0 0 0 / 0.76) 100%);
-}
-
 .cl-mapdials-overlay {
   position: absolute;
   z-index: 3;
@@ -1641,236 +1540,12 @@
   text-overflow: ellipsis;
 }
 
-/* ── Shared Editorial Typography (Service / Trip / Job) ───────────────────── */
-
-.cl-section-kicker {
-  font-size: clamp(9px, 1.08cqi, 17px);
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--cl-ink-3);
-}
-
-.cl-section-title {
-  margin-top: 2px;
-  font-size: clamp(16px, 2.48cqi, 38px);
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* ── View 6: Service (Unified Rail + Two-Zone Engineering Ledger) ─────────── */
-
-.cl-service-split {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  gap: clamp(12px, 2.2cqi, 34px);
-}
-
-.cl-service-col {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: clamp(9px, 2.3cqb, 18px);
-}
-
-.cl-col-label {
-  font-size: clamp(9px, 1.14cqi, 18px);
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--cl-ink-2);
-}
-
-.cl-wear-list {
-  display: flex;
-  flex-direction: column;
-  gap: clamp(6px, 2.1cqb, 16px);
-}
-
-.cl-wear-row {
-  display: grid;
-  grid-template-columns: clamp(64px, 9.2cqi, 148px) 1fr clamp(40px, 4.8cqi, 72px);
-  align-items: center;
-  gap: clamp(6px, 1.1cqi, 16px);
-  font-size: clamp(10.5px, 1.35cqi, 21px);
-}
-
-.cl-wear-label {
-  display: inline-flex;
-  align-items: center;
-  gap: clamp(5px, 0.55cqi, 8px);
-  color: var(--cl-ink-strong);
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.cl-status-dot {
-  width: clamp(5.5px, 0.55cqi, 8px);
-  height: clamp(5.5px, 0.55cqi, 8px);
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.cl-wear-track {
-  height: clamp(5px, 1.2cqb, 8.5px);
-  border-radius: 0;
-  background: var(--cl-track);
-  overflow: hidden;
-}
-
 .cl-wear-fill {
   width: 100%;
   height: 100%;
   border-radius: 0;
   transform-origin: left center;
   transition: transform 0.25s var(--cl-ease);
-}
-
-.cl-wear-pct {
-  text-align: right;
-  font-weight: 600;
-}
-
-.cl-metrics-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: clamp(8px, 2cqb, 18px) clamp(8px, 1.3cqi, 20px);
-}
-
-.cl-metric-cell {
-  display: flex;
-  flex-direction: column;
-  gap: clamp(3px, 0.9cqb, 7px);
-  padding-top: clamp(4px, 1cqb, 8px);
-  border-top: 1px solid var(--cl-hairline-soft);
-  min-width: 0;
-}
-
-.cl-metric-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: clamp(9px, 1.14cqi, 17.5px);
-  color: var(--cl-ink-2);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.cl-metric-warn-svg {
-  width: clamp(12px, 1.3cqi, 20px);
-  height: clamp(12px, 1.3cqi, 20px);
-}
-
-.cl-metric-readout {
-  display: flex;
-  align-items: baseline;
-  gap: clamp(3px, 0.42cqi, 7px);
-}
-
-.cl-metric-readout strong {
-  font-size: clamp(16px, 2.48cqi, 38px);
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  line-height: 1;
-}
-
-.cl-metric-readout span {
-  font-size: clamp(9.5px, 1.12cqi, 17.5px);
-  color: var(--cl-ink-3);
-  font-weight: 500;
-}
-
-.cl-micro-bar {
-  height: clamp(3px, 0.85cqb, 6px);
-  border-radius: 0;
-  background: var(--cl-track);
-  overflow: hidden;
-}
-
-.cl-micro-bar > div {
-  width: 100%;
-  height: 100%;
-  border-radius: 0;
-  transform-origin: left center;
-  transition: transform 0.25s var(--cl-ease);
-}
-
-@container cluster (max-width: 740px) {
-  .cl-rail-content {
-    gap: 4px;
-  }
-
-  .cl-rail-head {
-    padding-bottom: 3px;
-  }
-
-  .cl-service-col {
-    gap: 5px;
-  }
-
-  .cl-wear-list {
-    gap: 3px;
-  }
-
-  .cl-wear-row {
-    grid-template-columns: minmax(62px, 1.25fr) minmax(24px, 1fr) auto;
-    gap: 5px;
-    font-size: 8.5px;
-  }
-
-  .cl-metrics-grid {
-    grid-template-columns: repeat(3, 1fr);
-    gap: 4px 8px;
-  }
-
-  .cl-metric-cell {
-    gap: 2px;
-    padding-top: 3px;
-  }
-
-  .cl-metric-readout strong {
-    font-size: 11px;
-  }
-}
-
-/* ── View 7: Trip (Unified Rail + Editorial Two-Tier Hierarchy) ───────────── */
-
-.cl-trip-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-evenly;
-}
-
-.cl-trip-heroes {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  align-items: center;
-}
-
-.cl-trip-hero {
-  display: flex;
-  flex-direction: column;
-  gap: clamp(4px, 1.4cqb, 10px);
-  padding-inline: clamp(8px, 1.5cqi, 24px);
-  min-width: 0;
-}
-
-.cl-trip-hero:first-child {
-  padding-inline-start: 0;
-}
-
-.cl-trip-hero:not(:first-child) {
-  border-left: 1px solid var(--cl-hairline-soft);
 }
 
 .cl-trip-label {
@@ -1882,170 +1557,6 @@
   text-overflow: ellipsis;
 }
 
-.cl-trip-hero-val {
-  display: flex;
-  align-items: baseline;
-  gap: clamp(5px, 0.65cqi, 11px);
-}
-
-.cl-trip-hero-val strong {
-  font-size: clamp(25px, 4.7cqi, 75px);
-  font-weight: 450;
-  line-height: 0.96;
-  letter-spacing: -0.035em;
-}
-
-.cl-trip-hero-val span {
-  font-size: clamp(10px, 1.36cqi, 21.5px);
-  font-weight: 500;
-  color: var(--cl-ink-2);
-}
-
-.cl-trip-ledger {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  padding-top: clamp(10px, 2.6cqb, 24px);
-  border-top: 1px solid var(--cl-hairline-soft);
-}
-
-.cl-ledger-item {
-  display: flex;
-  flex-direction: column;
-  gap: clamp(3px, 1.1cqb, 9px);
-  padding-inline: clamp(6px, 1.1cqi, 18px);
-  min-width: 0;
-}
-
-.cl-ledger-item:first-child {
-  padding-inline-start: 0;
-}
-
-.cl-ledger-item:not(:first-child) {
-  border-left: 1px solid var(--cl-hairline-soft);
-}
-
-.cl-ledger-val {
-  font-size: clamp(13.5px, 2.08cqi, 32px);
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.1;
-  white-space: nowrap;
-}
-
-.cl-ledger-sub {
-  font-size: clamp(9px, 1.12cqi, 17.5px);
-  font-weight: 500;
-  color: var(--cl-ink-2);
-  white-space: nowrap;
-}
-
-.cl-ledger-status {
-  display: inline-flex;
-  align-items: center;
-  gap: clamp(4px, 0.55cqi, 9px);
-}
-
-.cl-ledger-svg {
-  width: clamp(13px, 1.6cqi, 25px);
-  height: clamp(13px, 1.6cqi, 25px);
-  flex-shrink: 0;
-}
-
-@container cluster (max-width: 740px) {
-  .cl-trip-ledger {
-    grid-template-columns: repeat(3, 1fr);
-    gap: 8px 0;
-  }
-
-  .cl-ledger-item:nth-child(4) {
-    padding-inline-start: 0;
-    border-left: 0;
-  }
-}
-
-/* ── View 8: Job (Unified Rail + Horizontal Route Rail + Ledger) ──────────── */
-
-.cl-job-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-evenly;
-}
-
-.cl-job-rail {
-  display: grid;
-  grid-template-columns: minmax(90px, 24%) 1fr minmax(90px, 24%);
-  align-items: center;
-  gap: clamp(10px, 2cqi, 30px);
-}
-
-.cl-job-endpoint {
-  display: flex;
-  flex-direction: column;
-  gap: clamp(1px, 0.5cqb, 4px);
-  min-width: 0;
-}
-
-.cl-job-endpoint-right {
-  text-align: right;
-}
-
-.cl-job-role {
-  font-size: clamp(8.5px, 1.04cqi, 16.5px);
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  color: var(--cl-ink-3);
-}
-
-.cl-job-endpoint strong {
-  font-size: clamp(16px, 2.65cqi, 42px);
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cl-job-company {
-  font-size: clamp(9.5px, 1.25cqi, 20px);
-  font-weight: 500;
-  color: var(--cl-ink-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cl-job-track-col {
-  display: flex;
-  flex-direction: column;
-  gap: clamp(6px, 1.8cqb, 14px);
-}
-
-.cl-job-progress-meta {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-}
-
-.cl-job-pct {
-  font-size: clamp(13.5px, 1.9cqi, 29px);
-  font-weight: 600;
-}
-
-.cl-job-rem {
-  font-size: clamp(10px, 1.3cqi, 20px);
-  color: var(--cl-ink-2);
-  font-weight: 500;
-}
-
-.cl-job-progress-track {
-  position: relative;
-  height: clamp(5px, 1.3cqb, 9px);
-  border-radius: 0;
-  background: var(--cl-track);
-}
-
 .cl-job-progress-fill {
   width: 100%;
   height: 100%;
@@ -2054,39 +1565,7 @@
   transition: transform 0.25s var(--cl-ease);
 }
 
-.cl-job-progress-node {
-  position: absolute;
-  top: 50%;
-  width: clamp(9px, 0.9cqi, 14px);
-  height: clamp(9px, 0.9cqi, 14px);
-  border-radius: 50%;
-  background: #ffffff;
-  border: clamp(2px, 0.2cqi, 3px) solid var(--cl-accent);
-  transform: translate(-50%, -50%);
-}
-
-.cl-job-empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: clamp(4px, 1.2cqb, 8px);
-  text-align: center;
-}
-
-.cl-job-empty-title {
-  font-size: clamp(13px, 1.55cqi, 24px);
-  font-weight: 600;
-  color: var(--cl-ink-strong);
-}
-
-.cl-job-empty-sub {
-  font-size: clamp(9px, 0.95cqi, 14.5px);
-  color: var(--cl-ink-3);
-}
-
-/* ── View 9: 3D Driver Assist (Pinned Twin-Dial Editorial Framing) ────────── */
+/* ── View: 3D Driver Assist (Pinned Twin-Dial Editorial Framing) ─────────── */
 
 .cl-assist-view {
   position: relative;
@@ -2318,6 +1797,422 @@
   color: var(--cl-ink-2);
 }
 
+/* ── View 5: Consolidated 4-Quadrant Info Overview ────────────────────────── */
+
+.cl-rail-chips,
+.cl-bars-meta-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: clamp(4px, 0.55cqi, 8px);
+  margin-top: clamp(4px, 0.8cqb, 8px);
+}
+
+.cl-grade-chip,
+.cl-brake-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px clamp(6px, 0.7cqi, 10px);
+  border-radius: 999px;
+  font-size: clamp(9px, 1.02cqi, 15px);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  border: 1px solid var(--cl-hairline);
+  background: var(--cl-chip-bg);
+  color: var(--cl-ink-strong);
+  white-space: nowrap;
+}
+
+.cl-grade-up {
+  color: var(--cl-cyan);
+  border-color: rgb(100 210 255 / 0.28);
+}
+
+.cl-grade-down {
+  color: var(--cl-amber);
+  border-color: rgb(255 159 10 / 0.32);
+}
+
+.cl-brake-chip {
+  color: var(--cl-amber);
+  background: rgb(255 159 10 / 0.14);
+  border-color: rgb(255 159 10 / 0.38);
+}
+
+.cl-notif-tier3 {
+  border-width: 1.5px;
+  box-shadow:
+    0 12px 34px rgb(0 0 0 / 0.56),
+    0 0 24px rgb(255 69 58 / 0.34);
+}
+
+.cl-info-grid {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: clamp(8px, 1.4cqb, 14px) clamp(10px, 1.2cqi, 18px);
+  padding: clamp(2px, 0.5cqb, 6px) 0;
+}
+
+.cl-info-quad {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: clamp(6px, 1.1cqb, 10px);
+  padding: clamp(8px, 1.6cqb, 14px) clamp(10px, 1.3cqi, 18px);
+  border-radius: clamp(10px, 1.2cqi, 16px);
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.045), rgb(255 255 255 / 0.015));
+  border: 1px solid var(--cl-hairline);
+  overflow: hidden;
+}
+
+.cl-quad-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: clamp(4px, 0.7cqb, 7px);
+  border-bottom: 1px solid var(--cl-hairline-soft);
+}
+
+.cl-quad-kicker {
+  font-size: clamp(9px, 1.05cqi, 15px);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--cl-ink-2);
+}
+
+.cl-quad-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: clamp(9px, 1.05cqi, 15px);
+  font-weight: 600;
+  color: var(--cl-ink-strong);
+  white-space: nowrap;
+}
+
+.cl-quad-badge-svg {
+  width: clamp(11px, 1.1cqi, 16px);
+  height: clamp(11px, 1.1cqi, 16px);
+}
+
+.cl-diag-wear-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: clamp(5px, 0.7cqi, 10px);
+}
+
+.cl-diag-wear-pill {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.cl-diag-wear-name {
+  font-size: clamp(8px, 0.88cqi, 13px);
+  color: var(--cl-ink-3);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cl-diag-wear-bar {
+  height: clamp(3px, 0.7cqb, 5px);
+  background: var(--cl-track);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.cl-diag-wear-val {
+  font-size: clamp(9px, 1.02cqi, 15px);
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.cl-diag-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: clamp(4px, 0.6cqi, 10px);
+}
+
+.cl-diag-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cl-diag-kv span {
+  font-size: clamp(8px, 0.88cqi, 13px);
+  color: var(--cl-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cl-diag-kv strong {
+  font-size: clamp(10.5px, 1.24cqi, 19px);
+  font-weight: 600;
+  color: var(--cl-ink-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cl-diag-kv small {
+  font-size: 0.76em;
+  color: var(--cl-ink-2);
+  font-weight: 500;
+}
+
+.cl-trip-mini-heroes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(6px, 0.8cqi, 12px);
+}
+
+.cl-trip-mini-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cl-trip-mini-val {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.cl-trip-mini-val strong {
+  font-size: clamp(14px, 2.05cqi, 31px);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.05;
+  color: var(--cl-ink);
+}
+
+.cl-trip-mini-val span {
+  font-size: clamp(8.5px, 0.96cqi, 14px);
+  color: var(--cl-ink-2);
+  font-weight: 500;
+}
+
+.cl-info-job-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: clamp(6px, 1cqb, 10px);
+}
+
+.cl-info-job-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cl-info-job-cargo {
+  font-size: clamp(12px, 1.55cqi, 24px);
+  font-weight: 600;
+  color: var(--cl-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cl-info-job-mass {
+  font-size: clamp(9px, 1.02cqi, 15px);
+  color: var(--cl-ink-2);
+  white-space: nowrap;
+}
+
+.cl-info-job-route {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: clamp(6px, 0.8cqi, 12px);
+}
+
+.cl-info-job-city {
+  font-size: clamp(10px, 1.15cqi, 17px);
+  font-weight: 600;
+  color: var(--cl-ink-strong);
+  max-width: 9ch;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cl-info-job-city-end {
+  text-align: right;
+}
+
+.cl-info-job-track {
+  height: clamp(4px, 0.8cqb, 6px);
+  background: var(--cl-track);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.cl-info-job-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: clamp(9px, 1.05cqi, 15.5px);
+  color: var(--cl-ink-2);
+}
+
+.cl-info-job-foot strong {
+  color: var(--cl-ink-strong);
+}
+
+.cl-info-empty-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: clamp(6px, 1.1cqb, 10px);
+}
+
+.cl-info-empty-title {
+  font-size: clamp(12px, 1.55cqi, 23px);
+  font-weight: 600;
+  color: var(--cl-ink-strong);
+}
+
+.cl-info-empty-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: clamp(9.5px, 1.1cqi, 16px);
+  color: var(--cl-ink-2);
+}
+
+.cl-info-empty-meta strong {
+  color: var(--cl-ink);
+  margin-left: 4px;
+}
+
+.cl-info-media-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  gap: clamp(8px, 1.1cqi, 16px);
+}
+
+.cl-info-media-cover {
+  height: 100%;
+  max-height: clamp(54px, 16cqb, 102px);
+  aspect-ratio: 1;
+  border-radius: clamp(8px, 0.9cqi, 12px);
+  overflow: hidden;
+  flex-shrink: 0;
+  border: 1px solid var(--cl-hairline);
+}
+
+.cl-info-media-fallback-svg {
+  width: 44%;
+  height: 44%;
+  color: var(--cl-ink-3);
+}
+
+.cl-info-media-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(3px, 0.6cqb, 6px);
+}
+
+.cl-info-media-title {
+  font-size: clamp(12px, 1.55cqi, 24px);
+  font-weight: 600;
+  color: var(--cl-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cl-info-media-artist {
+  font-size: clamp(9.5px, 1.1cqi, 16.5px);
+  color: var(--cl-ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cl-info-media-prog {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+}
+
+.cl-info-media-times {
+  display: flex;
+  justify-content: space-between;
+  font-size: clamp(8.5px, 0.95cqi, 13.5px);
+  color: var(--cl-ink-3);
+}
+
+.cl-info-ambient-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+}
+
+.cl-info-ambient-svg {
+  width: clamp(18px, 2cqi, 28px);
+  height: clamp(18px, 2cqi, 28px);
+  color: var(--cl-accent);
+}
+
+.cl-info-ambient-clock {
+  font-size: clamp(18px, 2.8cqi, 42px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.cl-info-ambient-sub {
+  font-size: clamp(9.5px, 1.08cqi, 16px);
+  color: var(--cl-ink-2);
+}
+
+@container cluster (max-width: 740px) {
+  .cl-info-grid {
+    gap: 5px 6px;
+  }
+
+  .cl-info-quad {
+    padding: 5px 7px;
+    gap: 4px;
+  }
+
+  .cl-diag-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* ── Lite Mode Performance Fallbacks ──────────────────────────────────────── */
 
 .cl-root[data-lite] .cl-nav-banner,
@@ -2368,9 +2263,8 @@
   }
 
   .cl-bottom-bar,
-  .cl-rail-head,
-  .cl-trip-ledger,
-  .cl-metric-cell,
+  .cl-info-quad,
+  .cl-quad-head,
   .cl-nav-banner,
   .cl-drive-rail-floating,
   .cl-notif,
@@ -2380,9 +2274,9 @@
 
   .cl-bar-meter,
   .cl-linear-track,
-  .cl-wear-track,
-  .cl-micro-bar,
-  .cl-job-progress-track {
+  .cl-diag-wear-bar,
+  .cl-info-job-track,
+  .cl-music-progress-track {
     border: 1px solid CanvasText;
   }
 

@@ -35,9 +35,9 @@ export const ClusterNotification = memo(function ClusterNotification({ alert, li
   return (
     <div
       key={shown.key}
-      className={`cl-notif cl-notif-${shown.kind} ${leaving ? 'cl-notif-leaving' : ''}`}
+      className={`cl-notif cl-notif-${shown.kind} cl-notif-tier${shown.tier} ${leaving ? 'cl-notif-leaving' : ''}`}
       role="status"
-      aria-live="polite"
+      aria-live={shown.tier === 3 ? 'assertive' : 'polite'}
     >
       {shown.source === 'speedCamera' ? (
         <SpeedCameraGlyph className="cl-notif-icon" />

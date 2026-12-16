@@ -68,7 +68,7 @@ pub struct Discovered {
 impl Discovered {
     /// Deterministic text summary stored in [`MANIFEST`] so `game_screens_current` detects DLC additions or updates.
     pub fn manifest(&self) -> String {
-        let mut out = String::from("v2\n");
+        let mut out = String::from("v3\n");
         for layout in &self.layouts {
             out.push_str(&format!(
                 "{}|{}|{}|{:.3}|{}|{}|{}\n",
@@ -300,7 +300,7 @@ pub fn patch_cluster_script(
     let whole = ShownPart { left: 0.0, right: 1.0, top: 0.0, bottom: 1.0 };
     let part = shown.unwrap_or(&whole);
 
-    let mut patched = add_to_window(text, "_nameless.westplay.cluster", texture, |[l, r, t, b]| {
+    let patched = add_to_window(text, "_nameless.westplay.cluster", texture, |[l, r, t, b]| {
         let (left, right) = (l + (r - l) * part.left, l + (r - l) * part.right);
         let (top, bottom) = (t - (t - b) * part.top, t - (t - b) * part.bottom);
         // Extend signature rows past the visible bottom edge so the game's stretch maps the active 600 rows 1:1.
@@ -308,10 +308,19 @@ pub fn patch_cluster_script(
         [left, right, top, bottom]
     })?;
 
-    // Find every display page group (id: 100, 200, ..., 800) present in the script and place its page-ID marker inside.
-    let newline = if patched.contains("\r\n") { "\r\n" } else { "\n" };
+    patch_page_markers(&patched)
+}
+
+/// Adds transparent 1/64-corner page-ID markers (`cluster_page_1..=8`) to every existing display page group
+/// (`id: 100..=800`) in a dashboard UI script, without adding any cluster overlay texture.
+/// Returns `(patched_text, page_group_count)`.
+pub(crate) fn patch_page_markers(text: &str) -> Result<(String, u8), String> {
+    if text.contains("_nameless.westplay.cpage") {
+        return Err("has page markers already".into());
+    }
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let groups: Vec<(u32, String)> = {
-        let lines: Vec<&str> = patched.split(newline).collect();
+        let lines: Vec<&str> = text.split(newline).collect();
         let blocks = block_list(&lines);
         PAGE_GROUP_IDS
             .iter()
@@ -325,6 +334,7 @@ pub fn patch_cluster_script(
             .collect()
     };
 
+    let mut patched = text.to_owned();
     let page_count = groups.len() as u8;
     for (page, group_name) in groups {
         let elem = format!("_nameless.westplay.cpage{page}");
@@ -611,6 +621,17 @@ mod tests {
         assert!(patched.contains("ui::text : _nameless.westplay.cluster {"));
         assert!(patched.contains("/material/ui/westplay/cluster_2.mat"));
         assert!(patched.contains("coords_b: -2"));
+        for p in 1..=3 {
+            assert!(patched.contains(&format!("ui::text : _nameless.westplay.cpage{p} {{")));
+            assert!(patched.contains(&format!("/material/ui/westplay/cluster_page_{p}.mat")));
+        }
+    }
+
+    #[test]
+    fn patches_page_markers_only_without_cluster_overlay_for_analog_dashboards() {
+        let (patched, pages) = patch_page_markers(DIGITAL_DASH).unwrap();
+        assert_eq!(pages, 3);
+        assert!(!patched.contains("_nameless.westplay.cluster"));
         for p in 1..=3 {
             assert!(patched.contains(&format!("ui::text : _nameless.westplay.cpage{p} {{")));
             assert!(patched.contains(&format!("/material/ui/westplay/cluster_page_{p}.mat")));

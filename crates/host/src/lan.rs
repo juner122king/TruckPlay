@@ -74,9 +74,28 @@ impl TapConfig {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TripResetTarget {
+    A,
+    B,
+    All,
+}
+
+impl TripResetTarget {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::A => "a",
+            Self::B => "b",
+            Self::All => "all",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClusterCommand {
     Next,
     Prev,
+    Select(crate::settings::ClusterDesign),
+    ResetTrip(TripResetTarget),
 }
 
 pub struct ClusterMeta {
@@ -915,6 +934,10 @@ struct WireCommand {
     kind: String,
     #[serde(default)]
     aspect: Option<f64>,
+    #[serde(default)]
+    design: Option<crate::settings::ClusterDesign>,
+    #[serde(default)]
+    target: Option<String>,
 }
 
 fn parse_cluster_ws(bytes: &[u8]) -> Option<ClusterWsMessage> {
@@ -922,6 +945,15 @@ fn parse_cluster_ws(bytes: &[u8]) -> Option<ClusterWsMessage> {
     match msg.kind.as_str() {
         "clusterCycle" => Some(ClusterWsMessage::Command(ClusterCommand::Next)),
         "clusterCyclePrev" => Some(ClusterWsMessage::Command(ClusterCommand::Prev)),
+        "clusterSelect" => Some(ClusterWsMessage::Command(ClusterCommand::Select(msg.design?))),
+        "clusterTripReset" => {
+            let target = match msg.target.as_deref() {
+                Some("b") => TripResetTarget::B,
+                Some("all") => TripResetTarget::All,
+                _ => TripResetTarget::A,
+            };
+            Some(ClusterWsMessage::Command(ClusterCommand::ResetTrip(target)))
+        }
         "clusterViewport" => {
             let aspect = msg.aspect?;
             (aspect.is_finite() && aspect >= 1.0)
@@ -1719,6 +1751,22 @@ mod tests {
         assert_eq!(
             parse_cluster_ws(br#"{"type":"clusterCyclePrev"}"#),
             Some(ClusterWsMessage::Command(ClusterCommand::Prev))
+        );
+        assert_eq!(
+            parse_cluster_ws(br#"{"type":"clusterSelect","design":"info"}"#),
+            Some(ClusterWsMessage::Command(ClusterCommand::Select(crate::settings::ClusterDesign::Info)))
+        );
+        assert_eq!(
+            parse_cluster_ws(br#"{"type":"clusterSelect","design":"service"}"#),
+            Some(ClusterWsMessage::Command(ClusterCommand::Select(crate::settings::ClusterDesign::Info)))
+        );
+        assert_eq!(
+            parse_cluster_ws(br#"{"type":"clusterTripReset","target":"b"}"#),
+            Some(ClusterWsMessage::Command(ClusterCommand::ResetTrip(TripResetTarget::B)))
+        );
+        assert_eq!(
+            parse_cluster_ws(br#"{"type":"clusterTripReset"}"#),
+            Some(ClusterWsMessage::Command(ClusterCommand::ResetTrip(TripResetTarget::A)))
         );
         assert_eq!(
             parse_cluster_ws(br#"{"type":"clusterViewport","aspect":2.17}"#),

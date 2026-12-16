@@ -1,5 +1,26 @@
 import { describe, expect, it } from 'vitest'
-import { analyzeAssistScene, computeHorizonY, projectEgo, reverseTrajectory, worldToEgo } from './assistLogic'
+import {
+  TRAFFIC_FLAG_BRAKING,
+  TRAFFIC_FLAG_LEFT_BLINKER,
+  TRAFFIC_FLAG_PARKED,
+  TRAFFIC_FLAG_RIGHT_BLINKER,
+  TRAFFIC_FLAG_TRAILER,
+  TRAFFIC_KIND_PARKED_CAR,
+  TRAFFIC_KIND_TRAILER,
+  TRAFFIC_KIND_TRUCK,
+} from '../../shared/host'
+import {
+  analyzeAssistScene,
+  computeFcwLevel,
+  computeHorizonY,
+  evaluateLdw,
+  evaluateRedLightBrakeHint,
+  projectEgo,
+  reverseTrajectory,
+  shouldShowNavRibbon,
+  targetDynamicCameraForSpeed,
+  worldToEgo,
+} from './assistLogic'
 import {
   buildRoadSpineInto,
   createLocalRouteCache,
@@ -190,5 +211,124 @@ describe('assistLogic', () => {
 
     const leftScene = analyzeAssistScene(1, 0, 0, [], [], semaphores, null, 0, true)
     expect(leftScene.aheadSemaphore?.countdown).toBe(55)
+  })
+
+  it('decodes authoritative TrafficVehicle flags & kinds accurately and excludes parked cars from blind spots', () => {
+    const scene = analyzeAssistScene(
+      0,
+      0,
+      0,
+      [
+        // Parked roadside car in left blind-spot zone: must be parked=true, leftBlinker=false, no blind spot alert
+        {
+          id: 21,
+          x: -3.5,
+          y: 0,
+          z: 1,
+          heading: 0,
+          speed: 0,
+          accel: 0,
+          width: 2,
+          height: 1.5,
+          length: 4.5,
+          kind: TRAFFIC_KIND_PARKED_CAR,
+          flags: TRAFFIC_FLAG_PARKED,
+        },
+        // Moving trailer ahead signaling left & braking
+        {
+          id: 22,
+          x: 0.2,
+          y: 0,
+          z: -32,
+          heading: 0,
+          speed: 18,
+          accel: -1.5,
+          width: 2.55,
+          height: 4.0,
+          length: 13.6,
+          kind: TRAFFIC_KIND_TRAILER,
+          flags: TRAFFIC_FLAG_BRAKING | TRAFFIC_FLAG_TRAILER | TRAFFIC_FLAG_LEFT_BLINKER,
+        },
+        // Moving car signaling right
+        {
+          id: 23,
+          x: 3.7,
+          y: 0,
+          z: -2,
+          heading: 0,
+          speed: 22,
+          accel: 0,
+          width: 2,
+          height: 1.5,
+          length: 4.5,
+          kind: 0,
+          flags: TRAFFIC_FLAG_RIGHT_BLINKER,
+        },
+      ],
+      [{ id: 7, x: 3.7, z: -20, heading: 0 }],
+      [],
+    )
+
+    const parked = scene.vehicles.find((v) => v.id === 21)!
+    expect(parked.parked).toBe(true)
+    expect(parked.leftBlinker).toBe(false)
+    expect(parked.headlights).toBe(false)
+    expect(scene.leftBlindSpot).toBe(false)
+    expect(scene.rightBlindSpot).toBe(true)
+
+    const trailer = scene.vehicles.find((v) => v.id === 22)!
+    expect(trailer.isTrailer).toBe(true)
+    expect(trailer.braking).toBe(true)
+    expect(trailer.leftBlinker).toBe(true)
+    expect(trailer.rightBlinker).toBe(false)
+    expect(scene.leadVehicle?.id).toBe(22)
+
+    const rightCar = scene.vehicles.find((v) => v.id === 23)!
+    expect(rightCar.rightBlinker).toBe(true)
+    expect(rightCar.parked).toBe(false)
+
+    const tmpTruck = scene.vehicles.find((v) => v.isPlayer)!
+    expect(tmpTruck.kind).toBe(TRAFFIC_KIND_TRUCK)
+  })
+
+  it('evaluates FCW/TTC danger levels, LDW boundaries, red-light hints, and speed-adaptive camera', () => {
+    expect(computeFcwLevel(24, 14, 15, false)).toBe('danger') // TTC = 1.5s
+    expect(computeFcwLevel(24, 14, 28, false)).toBe('caution') // TTC = 2.8s
+    expect(computeFcwLevel(24, 24, 30, false)).toBe('none')
+    expect(computeFcwLevel(24, 14, 15, true)).toBe('caution') // player braking downgrades from danger unless <9.5m
+
+    expect(evaluateLdw(true, 22, false, false, false, false, -1.55, 3.75)).toBe('left')
+    expect(evaluateLdw(true, 22, true, false, false, false, -1.55, 3.75)).toBeNull() // signaling left clears
+    expect(evaluateLdw(true, 10, false, false, false, false, -1.55, 3.75)).toBeNull() // below 55 km/h
+    expect(evaluateLdw(true, 22, false, false, false, true, -1.55, 3.75)).toBeNull() // junction suppressed
+    expect(evaluateLdw(false, 22, false, false, false, false, -1.55, 3.75)).toBeNull() // disabled
+
+    expect(evaluateRedLightBrakeHint(1, 35, 16, false)).toBe(true)
+    expect(evaluateRedLightBrakeHint(1, 35, 16, true)).toBe(false)
+    expect(evaluateRedLightBrakeHint(3, 35, 16, false)).toBe(false)
+
+    const slowCam = targetDynamicCameraForSpeed(5)
+    const fastCam = targetDynamicCameraForSpeed(25)
+    expect(fastCam.back).toBeGreaterThan(slowCam.back)
+    expect(fastCam.pitch).toBeLessThan(slowCam.pitch)
+  })
+
+  it('suppresses navigation guide ribbon in depots/non-road areas, reverse gear, off-route, free roam, and at destination', () => {
+    const base = {
+      hasNavPath: true,
+      isReversing: false,
+      routeWeight: 1,
+      routeEndS: Infinity,
+      hasRealTiles: true,
+      isOnRealRoad: true,
+    }
+    expect(shouldShowNavRibbon(base)).toBe(true)
+    expect(shouldShowNavRibbon({ ...base, isOnRealRoad: false })).toBe(false) // yard / garage / service / parking
+    expect(shouldShowNavRibbon({ ...base, isReversing: true })).toBe(false) // R gear
+    expect(shouldShowNavRibbon({ ...base, hasNavPath: false })).toBe(false) // free roam
+    expect(shouldShowNavRibbon({ ...base, routeWeight: 0.3 })).toBe(false) // off-route / facing wall
+    expect(shouldShowNavRibbon({ ...base, routeEndS: 1.2 })).toBe(false) // arrived at route end
+    expect(shouldShowNavRibbon({ ...base, routeEndS: 45 })).toBe(true) // approaching destination
+    expect(shouldShowNavRibbon({ ...base, hasRealTiles: false, routeWeight: 0, preview: true })).toBe(true)
   })
 })

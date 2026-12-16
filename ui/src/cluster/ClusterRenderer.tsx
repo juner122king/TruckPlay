@@ -1,6 +1,6 @@
 import { type CSSProperties, Suspense, lazy } from 'react'
 import type { ClusterSettings } from '../shared/host'
-import { CLUSTER_DESIGN_META } from './clusterMeta'
+import { CLUSTER_DESIGN_META, migrateClusterDesign, resolveEffectiveAccent } from './clusterMeta'
 import { BackgroundLayer } from './components/BackgroundLayer'
 import { BottomBar } from './components/BottomBar'
 import { ClusterNotification } from './components/ClusterNotification'
@@ -10,14 +10,10 @@ import { useClusterStartupSweep } from './hooks/useClusterStartupSweep'
 import { type ClusterState, isOverspeed, resolveGlobalClusterAlert } from './state/clusterStore'
 import { BarsView } from './views/BarsView'
 import { DialsView } from './views/DialsView'
-import { JobView } from './views/JobView'
-import { MusicView } from './views/MusicView'
-import { ServiceView } from './views/ServiceView'
-import { TripView } from './views/TripView'
+import { InfoView } from './views/InfoView'
 
 const AssistView = lazy(() => import('./views/AssistView').then((m) => ({ default: m.AssistView })))
 const MapView = lazy(() => import('./views/MapView').then((m) => ({ default: m.MapView })))
-const MapDialsView = lazy(() => import('./views/MapDialsView').then((m) => ({ default: m.MapDialsView })))
 
 interface Props {
   state: ClusterState
@@ -33,11 +29,20 @@ function clampInsetPct(fraction: number): string {
 export function ClusterRenderer({ state, settingsOverride, preview = false }: Props) {
   const settings = settingsOverride ?? state.settings
   const effectiveState: ClusterState = settingsOverride ? { ...state, settings } : state
-  const { profile, telemetry, electricsTurnedOnAt, nowMs } = effectiveState
+  const { profile, telemetry, truck, electricsTurnedOnAt, nowMs } = effectiveState
 
-  const insets = preview ? { top: 0, right: 0, bottom: 0, left: 0 } : profile.insets
+  const effectiveAccent = resolveEffectiveAccent(settings, truck)
+  const insetAdjust = Math.max(-0.02, Math.min(0.06, ((settings.safeInsetAdjust ?? 0) || 0) / 100))
+  const insets = preview
+    ? { top: 0, right: 0, bottom: 0, left: 0 }
+    : {
+        top: Math.max(0, profile.insets.top + insetAdjust * 0.6),
+        right: Math.max(0, profile.insets.right + insetAdjust),
+        bottom: Math.max(0, profile.insets.bottom + insetAdjust * 0.6),
+        left: Math.max(0, profile.insets.left + insetAdjust),
+      }
   const styleVars = {
-    '--cl-accent': settings.accentColor,
+    '--cl-accent': effectiveAccent,
     paddingTop: clampInsetPct(insets.top),
     paddingRight: clampInsetPct(insets.right),
     paddingBottom: clampInsetPct(insets.bottom),
@@ -61,9 +66,12 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
     lite: Boolean(effectiveState.lite),
   })
 
-  const designMeta = CLUSTER_DESIGN_META[settings.activeDesign]
+  const activeDesign = migrateClusterDesign(settings.activeDesign) ?? 'dials'
+  const designMeta = CLUSTER_DESIGN_META[activeDesign]
   const isFullBleed = designMeta.isFullBleed
-  const nightActive = Boolean(settings.nightDimming && telemetry.lowBeam)
+  const nightActive = Boolean(
+    settings.nightDimming && (preview ? telemetry.lowBeam : (effectiveState.nightMode ?? telemetry.lowBeam)),
+  )
   const overspeedActive = Boolean(
     settings.showSpeedLimit &&
     telemetry.electricEnabled &&
@@ -71,23 +79,16 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
   )
   const globalAlert = preview ? null : resolveGlobalClusterAlert(effectiveState)
   const topSlotOccupied = Boolean(globalAlert)
+  const edgeGlow = !preview ? (globalAlert?.edgeGlow ?? null) : null
 
   const renderDesign = () => {
-    switch (settings.activeDesign) {
+    switch (activeDesign) {
       case 'bars':
         return <BarsView state={effectiveState} />
-      case 'music':
-        return <MusicView state={effectiveState} />
       case 'map':
         return <MapView state={effectiveState} preview={preview} topSlotOccupied={topSlotOccupied} />
-      case 'mapDials':
-        return <MapDialsView state={effectiveState} preview={preview} sweepProgress={sweepProgress} />
-      case 'service':
-        return <ServiceView state={effectiveState} />
-      case 'trip':
-        return <TripView state={effectiveState} />
-      case 'job':
-        return <JobView state={effectiveState} />
+      case 'info':
+        return <InfoView state={effectiveState} />
       case 'assist':
         return (
           <AssistView
@@ -105,16 +106,16 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
 
   return (
     <div
-      className={`cl-root ${preview ? 'cl-preview' : ''} ${nightActive ? 'cl-night' : ''} ${overspeedActive ? 'cl-overspeed' : ''}`}
+      className={`cl-root ${preview ? 'cl-preview' : ''} ${nightActive ? 'cl-night' : 'cl-day'} ${overspeedActive ? 'cl-overspeed' : ''} ${edgeGlow ? `cl-edge-glow-${edgeGlow}` : ''}`}
       data-lite={effectiveState.lite ? '' : undefined}
       style={styleVars}
     >
       {designMeta.supportsBackground && (
         <BackgroundLayer
           background={settings.background}
-          accent={settings.accentColor}
+          accent={effectiveAccent}
           artwork={effectiveState.media?.artwork}
-          ambientFromArtwork={settings.activeDesign === 'music'}
+          ambientFromArtwork={activeDesign === 'info' && Boolean(effectiveState.media?.playing)}
         />
       )}
 
@@ -122,7 +123,7 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
         <WarningStrip state={effectiveState} />
         <div className={`cl-stage ${isFullBleed ? 'cl-stage-bleed' : ''}`}>
           <Suspense fallback={null}>
-            <div key={settings.activeDesign} className="cl-stage-view">
+            <div key={activeDesign} className="cl-stage-view">
               {renderDesign()}
             </div>
           </Suspense>
@@ -135,7 +136,7 @@ export function ClusterRenderer({ state, settingsOverride, preview = false }: Pr
           <ClusterNotification alert={globalAlert} lite={Boolean(effectiveState.lite)} />
           <StartupOverlay
             truck={effectiveState.truck}
-            accent={settings.accentColor}
+            accent={effectiveAccent}
             active={startupActive}
             fading={startupFading}
             showStartup={settings.showStartup && telemetry.electricEnabled}

@@ -278,6 +278,7 @@ export function ClusterApp() {
   const settings = useCabin((s) => s.clusterSettings)
   const setClusterSettings = useCabin((s) => s.setClusterSettings)
   const cycleClusterDesign = useCabin((s) => s.cycleClusterDesign)
+  const resetClusterTrip = useCabin((s) => s.resetClusterTrip)
   const clusterStatus = useLive((s) => s.clusterStatus)
 
   const [tab, setTab] = useState<'look' | 'settings'>('look')
@@ -500,9 +501,7 @@ export function ClusterApp() {
             <div className={`clapp-card ${activeDesignMeta.hasDial ? '' : 'clapp-card-dim'}`}>
               <div className="clapp-card-head-row">
                 <span className="clapp-card-head">{zh ? '表盘风格' : 'Gauge Style'}</span>
-                <span className="clapp-scope-badge">
-                  {zh ? '适用于双表 · 地图表盘 · 驾驶辅助' : 'Dials · Map+Dial · Assist'}
-                </span>
+                <span className="clapp-scope-badge">{zh ? '适用于双表 · 驾驶辅助' : 'Dials · Assist'}</span>
               </div>
               <div className="clapp-chip-row">
                 {GAUGE_OPTIONS.map((g) => (
@@ -520,8 +519,22 @@ export function ClusterApp() {
             </div>
 
             <div className="clapp-card">
-              <div className="clapp-card-head">{zh ? '主题强调色' : 'Accent Color'}</div>
-              <div className="clapp-color-row">
+              <div className="clapp-card-head-row">
+                <span className="clapp-card-head">{zh ? '主题强调色' : 'Accent Color'}</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(settings.autoBrandAccent)}
+                  className="clapp-inline-toggle"
+                  onClick={() => patch({ autoBrandAccent: !settings.autoBrandAccent })}
+                >
+                  <span>{zh ? '随卡车品牌自动配色' : 'Auto Brand Accent'}</span>
+                  <span className={`clapp-mini-switch ${settings.autoBrandAccent ? 'clapp-mini-on' : ''}`}>
+                    <i />
+                  </span>
+                </button>
+              </div>
+              <div className={`clapp-color-row ${settings.autoBrandAccent ? 'clapp-card-dim' : ''}`}>
                 {ACCENT_PRESETS.map((hex) => {
                   const active = settings.accentColor.toUpperCase() === hex
                   return (
@@ -532,7 +545,7 @@ export function ClusterApp() {
                       aria-pressed={active}
                       className={`clapp-color-dot ${active ? 'clapp-color-active' : ''}`}
                       style={{ '--dot-color': hex } as CSSProperties}
-                      onClick={() => patch({ accentColor: hex })}
+                      onClick={() => patch({ accentColor: hex, autoBrandAccent: false })}
                     />
                   )
                 })}
@@ -602,7 +615,9 @@ export function ClusterApp() {
             <div className="clapp-card-head-row">
               <span className="clapp-card-head">{zh ? 'I 键循环视图与顺序' : 'Display Cycle Order'}</span>
               <span className="clapp-scope-badge">
-                {zh ? `已启用 ${orderedEnabled.length} / 9（至少保留 1 项）` : `${orderedEnabled.length} / 9 enabled`}
+                {zh
+                  ? `已启用 ${orderedEnabled.length} / ${CLUSTER_DESIGNS.length}（至少保留 1 项）`
+                  : `${orderedEnabled.length} / ${CLUSTER_DESIGNS.length} enabled`}
               </span>
             </div>
 
@@ -733,6 +748,53 @@ export function ClusterApp() {
                 ))}
               </div>
             </div>
+            <div className="clapp-card">
+              <div className="clapp-card-head-row">
+                <span className="clapp-card-head">{zh ? '屏幕安全边距微调' : 'Safe Inset Adjustment'}</span>
+                <span className="clapp-scope-badge">
+                  {(settings.safeInsetAdjust ?? 0) > 0
+                    ? `+${settings.safeInsetAdjust}%`
+                    : `${settings.safeInsetAdjust ?? 0}%`}
+                </span>
+              </div>
+              <div className="clapp-chip-row">
+                <button
+                  type="button"
+                  className="clapp-chip"
+                  disabled={(settings.safeInsetAdjust ?? 0) <= -2}
+                  onClick={() => patch({ safeInsetAdjust: Math.max(-2, (settings.safeInsetAdjust ?? 0) - 1) })}
+                >
+                  − 1%
+                </button>
+                <button
+                  type="button"
+                  className={`clapp-chip ${(settings.safeInsetAdjust ?? 0) === 0 ? 'clapp-chip-active' : ''}`}
+                  onClick={() => patch({ safeInsetAdjust: 0 })}
+                >
+                  {zh ? '默认 0%' : 'Default'}
+                </button>
+                <button
+                  type="button"
+                  className="clapp-chip"
+                  disabled={(settings.safeInsetAdjust ?? 0) >= 6}
+                  onClick={() => patch({ safeInsetAdjust: Math.min(6, (settings.safeInsetAdjust ?? 0) + 1) })}
+                >
+                  + 1%
+                </button>
+              </div>
+            </div>
+
+            <div className="clapp-card">
+              <div className="clapp-card-head">{zh ? '行车电脑行程复位' : 'Trip Computer Reset'}</div>
+              <div className="clapp-chip-row">
+                <button type="button" className="clapp-chip" onClick={() => resetClusterTrip('a')}>
+                  {zh ? '清零 Trip A' : 'Reset Trip A'}
+                </button>
+                <button type="button" className="clapp-chip" onClick={() => resetClusterTrip('b')}>
+                  {zh ? '清零 Trip B' : 'Reset Trip B'}
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="clapp-card clapp-list-card">
@@ -743,27 +805,31 @@ export function ClusterApp() {
                   ['showStartup', zh ? '启动品牌欢迎动画' : 'Startup brand animation'],
                   ['showSpeedLimit', zh ? '道路限速标志' : 'Speed limit signs'],
                   ['showWarnings', zh ? '顶部 ISO 警示与状态灯' : 'Top warning telltales'],
-                  ['showNotifications', zh ? '罚款 / 收费 / 任务横幅' : 'Gameplay notifications'],
+                  ['showNotifications', zh ? '罚款 / 收费 / 货损 / 任务横幅' : 'Gameplay & cargo alerts'],
                   ['showGear', zh ? '档位与换挡提示' : 'Gear & shift indicator'],
-                  ['nightDimming', zh ? '夜间随仪表背光调光' : 'Auto night backlight dimming'],
+                  ['nightDimming', zh ? '日夜双色温与背光自动调光' : 'Dual day/night optical theme'],
+                  ['showAssistLdw', zh ? '驾驶辅助车道偏离预警 (LDW)' : 'Assist lane departure warning'],
                   ['showAssistBuildings', zh ? '驾驶辅助路边建筑剪影' : 'Assist roadside silhouettes'],
                   ['showAssistTrafficLights', zh ? '驾驶辅助路口红绿灯' : 'Assist traffic lights'],
                 ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="switch"
-                  aria-checked={settings[key]}
-                  className="clapp-toggle-row"
-                  onClick={() => patch({ [key]: !settings[key] })}
-                >
-                  <span>{label}</span>
-                  <span className={`clapp-mini-switch ${settings[key] ? 'clapp-mini-on' : ''}`}>
-                    <i />
-                  </span>
-                </button>
-              ))}
+              ).map(([key, label]) => {
+                const checked = key === 'showAssistLdw' ? (settings.showAssistLdw ?? true) : Boolean(settings[key])
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    role="switch"
+                    aria-checked={checked}
+                    className="clapp-toggle-row"
+                    onClick={() => patch({ [key]: !checked })}
+                  >
+                    <span>{label}</span>
+                    <span className={`clapp-mini-switch ${checked ? 'clapp-mini-on' : ''}`}>
+                      <i />
+                    </span>
+                  </button>
+                )
+              })}
             </div>
           </div>
         </div>

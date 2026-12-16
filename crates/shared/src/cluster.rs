@@ -147,25 +147,44 @@ pub fn quirks_for_vehicle(model_id: &str) -> ClusterQuirks {
             is_electric: false,
             aspect_override: Some(2.40),
         },
-        // Volvo FH5 (2021) & FH6 (2024): clean wide 12" full-LCD cluster.
-        "volvo.fh_2021" | "volvo.fh_2024" => ClusterQuirks {
+        // Volvo FH5 (2021), FH6 (2024) & FH Electric: clean wide 12" full-LCD cluster.
+        "volvo.fh_2021" | "volvo.fh_2024" | "volvo.fh_2024_aero" => ClusterQuirks {
             safe_insets: SafeInsets { top: 0.02, bottom: 0.025, left: 0.02, right: 0.02 },
             has_physical_blinkers: false,
             is_electric: false,
             aspect_override: Some(2.65),
         },
-        // Scania S/R 2016 Smart Dash & S BEV: 12.9" crisp rectangular full-LCD cluster.
-        "scania.s_2016" | "scania.r_2016" => ClusterQuirks {
+        "volvo.fh_2024e" | "volvo.fh_electric" => ClusterQuirks {
+            safe_insets: SafeInsets { top: 0.02, bottom: 0.025, left: 0.02, right: 0.02 },
+            has_physical_blinkers: false,
+            is_electric: true,
+            aspect_override: Some(2.65),
+        },
+        // Scania S/R 2016/2024 Smart Dash & S BEV: 12.9" crisp rectangular full-LCD cluster.
+        "scania.s_2016" | "scania.r_2016" | "scania.s_2024" | "scania.r_2024" => ClusterQuirks {
             safe_insets: SafeInsets { top: 0.02, bottom: 0.025, left: 0.02, right: 0.02 },
             has_physical_blinkers: false,
             is_electric: false,
             aspect_override: Some(2.40),
         },
-        "scania.s_2024e" => ClusterQuirks {
+        "scania.s_2024e" | "scania.r_2024e" => ClusterQuirks {
             safe_insets: SafeInsets { top: 0.02, bottom: 0.025, left: 0.02, right: 0.02 },
             has_physical_blinkers: false,
             is_electric: true,
             aspect_override: Some(2.40),
+        },
+        // Mercedes-Benz New Actros MP5 / Actros L Multimedia Cockpit: 12" rectangular full-LCD cluster.
+        "mercedes.actros2019" | "mercedes.actros_2019" | "mercedes.actros_l" => ClusterQuirks {
+            safe_insets: SafeInsets { top: 0.02, bottom: 0.025, left: 0.02, right: 0.02 },
+            has_physical_blinkers: false,
+            is_electric: false,
+            aspect_override: Some(2.35),
+        },
+        "mercedes.eactros" | "mercedes.eactros_600" => ClusterQuirks {
+            safe_insets: SafeInsets { top: 0.02, bottom: 0.025, left: 0.02, right: 0.02 },
+            has_physical_blinkers: false,
+            is_electric: true,
+            aspect_override: Some(2.35),
         },
         // Renault T 2024 & E-Tech T.
         "renault.t" => ClusterQuirks {
@@ -200,8 +219,12 @@ pub fn quirks_for_vehicle(model_id: &str) -> ClusterQuirks {
             is_electric: true,
             aspect_override: Some(2.55),
         },
-        // ATS Freightliner Cascadia 2019/2024 digital & eCascadia & Western Star 57X.
-        "freightliner.cascadia2019" | "freightliner.cascadia2024" | "westernstar.57x" => ClusterQuirks {
+        // ATS Freightliner Cascadia 2019/2024 digital & eCascadia & Western Star 49X/57X & Mack Pioneer.
+        "freightliner.cascadia2019"
+        | "freightliner.cascadia2024"
+        | "westernstar.49x"
+        | "westernstar.57x"
+        | "mack.pioneer" => ClusterQuirks {
             safe_insets: SafeInsets { top: 0.02, bottom: 0.03, left: 0.025, right: 0.025 },
             has_physical_blinkers: false,
             is_electric: false,
@@ -383,5 +406,10 @@ mod tests {
         assert!(quirks_for_vehicle("vehicle.daf.xf_electric").is_electric);
         assert!(quirks_for_vehicle("scania.s_2024e").is_electric);
         assert!(!quirks_for_vehicle("volvo.fh_2024").has_physical_blinkers);
+        assert_eq!(quirks_for_vehicle("vehicle.mercedes.actros2019").aspect_override, Some(2.35));
+        assert!(quirks_for_vehicle("mercedes.eactros_600").is_electric);
+        assert!(quirks_for_vehicle("vehicle.volvo.fh_2024e").is_electric);
+        assert_eq!(quirks_for_vehicle("vehicle.scania.s_2024").aspect_override, Some(2.40));
+        assert_eq!(quirks_for_vehicle("vehicle.mack.pioneer").aspect_override, Some(2.40));
     }
 }

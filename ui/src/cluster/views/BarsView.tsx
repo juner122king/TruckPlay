@@ -1,3 +1,4 @@
+import { resolveEffectiveAccent } from '../clusterMeta'
 import { CruiseGlyph } from '../components/ClusterGlyphs'
 import { SpeedLimitSign } from '../components/DialGauge'
 import { GearBadge } from '../components/GearBadge'
@@ -9,6 +10,7 @@ import {
   formatDistance,
   formatDuration,
   formatGearLabel,
+  formatRoadGrade,
   isZhLang,
   speedUnit,
   speedValue,
@@ -45,6 +47,8 @@ export function BarsView({ state }: Props) {
   const rightPct = profile.electric ? evPct : rpmPct
   const isRed = !profile.electric && rpmRatio >= rpm.redlineStart
   const arrivalClock = formatArrivalClock(t.gameTime, t.multiplayerTimeOffset, t.navigationTime)
+  const effectiveAccent = resolveEffectiveAccent(settings, truck)
+  const grade = formatRoadGrade(state.roadGradePct ?? 0)
 
   return (
     <div className="cl-bars-layout">
@@ -61,7 +65,7 @@ export function BarsView({ state }: Props) {
               className="cl-linear-fill"
               style={{
                 transform: `scaleX(${(spdPct / 100).toFixed(4)})`,
-                background: `linear-gradient(90deg, color-mix(in oklab, ${settings.accentColor} 35%, transparent), ${settings.accentColor})`,
+                background: `linear-gradient(90deg, color-mix(in oklab, ${effectiveAccent} 35%, transparent), ${effectiveAccent})`,
               }}
             />
             {cruisePct !== null && (
@@ -107,7 +111,14 @@ export function BarsView({ state }: Props) {
         )}
         <div className="cl-bars-speed-num">{spd}</div>
         <div className="cl-bars-unit">{speedUnit(mph)}</div>
-        <GearBadge label={gearText} shiftHint={shift} visible={settings.showGear} />
+        <div className="cl-bars-meta-row">
+          <GearBadge label={gearText} shiftHint={shift} visible={settings.showGear} />
+          {grade && (
+            <span className={`cl-grade-chip cl-grade-${grade.dir}`}>
+              {grade.dir === 'up' ? '↗' : '↘'} {grade.label}
+            </span>
+          )}
+        </div>
         {(t.navigationDistance > 50 || t.navigationTime > 0) && (
           <div className="cl-bars-eta">
             <span className="cl-nav-eta-line">
@@ -184,7 +195,7 @@ export function BarsView({ state }: Props) {
                   ? 'linear-gradient(90deg, rgba(255,159,10,0.6), var(--cl-red))'
                   : profile.electric
                     ? 'linear-gradient(90deg, rgba(48,209,88,0.35), var(--cl-green))'
-                    : `linear-gradient(90deg, color-mix(in oklab, ${settings.accentColor} 35%, transparent), ${settings.accentColor})`,
+                    : `linear-gradient(90deg, color-mix(in oklab, ${effectiveAccent} 35%, transparent), ${effectiveAccent})`,
               }}
             />
           </div>

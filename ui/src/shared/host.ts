@@ -101,19 +101,9 @@ export interface Telemetry {
   trailerLength?: number
 }
 
-export type ClusterDesign = 'dials' | 'bars' | 'music' | 'map' | 'mapDials' | 'service' | 'trip' | 'job' | 'assist'
+export type ClusterDesign = 'assist' | 'dials' | 'map' | 'bars' | 'info'
 
-export const CLUSTER_DESIGNS: readonly ClusterDesign[] = [
-  'dials',
-  'bars',
-  'music',
-  'map',
-  'mapDials',
-  'service',
-  'trip',
-  'job',
-  'assist',
-]
+export const CLUSTER_DESIGNS: readonly ClusterDesign[] = ['assist', 'dials', 'map', 'bars', 'info']
 
 export type ClusterBackground =
   | 'none'
@@ -155,6 +145,7 @@ export interface ClusterSettings {
   enabledDesigns: ClusterDesign[]
   background: ClusterBackground
   accentColor: string
+  autoBrandAccent?: boolean
   centerContent: ClusterCenter
   gaugeStyle: ClusterGaugeStyle
   barStyle: ClusterBarStyle
@@ -166,7 +157,10 @@ export interface ClusterSettings {
   showGear: boolean
   showAssistBuildings: boolean
   showAssistTrafficLights: boolean
+  showAssistLdw?: boolean
   nightDimming: boolean
+  /** Global safe-area inset adjustment in percentage points (`-2..=6`). */
+  safeInsetAdjust?: number
 }
 
 export const DEFAULT_CLUSTER_SETTINGS: ClusterSettings = {
@@ -175,6 +169,7 @@ export const DEFAULT_CLUSTER_SETTINGS: ClusterSettings = {
   enabledDesigns: [...CLUSTER_DESIGNS],
   background: 'glow',
   accentColor: '#38BDF8',
+  autoBrandAccent: false,
   centerContent: 'navigation',
   gaugeStyle: 'sport',
   barStyle: 'full',
@@ -186,7 +181,9 @@ export const DEFAULT_CLUSTER_SETTINGS: ClusterSettings = {
   showGear: true,
   showAssistBuildings: true,
   showAssistTrafficLights: true,
+  showAssistLdw: true,
   nightDimming: true,
+  safeInsetAdjust: 0,
 }
 
 export interface ClusterInsets {
@@ -235,6 +232,23 @@ export interface EngineProfile {
   source: EngineBandSource
 }
 
+/** Authoritative `TrafficVehicle.kind` codes matching `westplay_shared::cluster::TRAFFIC_KIND_*`. */
+export const TRAFFIC_KIND_CAR = 0
+export const TRAFFIC_KIND_VAN = 1
+export const TRAFFIC_KIND_TRUCK = 2
+export const TRAFFIC_KIND_BUS = 3
+export const TRAFFIC_KIND_TRAILER = 4
+export const TRAFFIC_KIND_PARKED_CAR = 5
+export const TRAFFIC_KIND_PARKED_TRUCK = 6
+export const TRAFFIC_KIND_PARKED_TRAILER = 7
+
+/** Authoritative `TrafficVehicle.flags` bitmask matching `westplay_shared::cluster::TRAFFIC_FLAG_*`. */
+export const TRAFFIC_FLAG_BRAKING = 1 << 0
+export const TRAFFIC_FLAG_PARKED = 1 << 1
+export const TRAFFIC_FLAG_TRAILER = 1 << 2
+export const TRAFFIC_FLAG_LEFT_BLINKER = 1 << 3
+export const TRAFFIC_FLAG_RIGHT_BLINKER = 1 << 4
+
 /** Single-player AI vehicle published from Prism3D memory (`westplay_shared::cluster::TrafficVehicle`). */
 export interface TrafficVehicle {
   id: number
@@ -247,9 +261,9 @@ export interface TrafficVehicle {
   width: number
   height: number
   length: number
-  /** 0=car, 1=truck, 2=bus, 3=trailer, 4=police/emergency, 5=van */
+  /** `TRAFFIC_KIND_*`: 0=car, 1=van, 2=truck, 3=bus, 4=trailer, 5=parked_car, 6=parked_truck, 7=parked_trailer */
   kind: number
-  /** bit0=braking, bit1=left blinker, bit2=right blinker, bit3=headlights, bit4=parked */
+  /** `TRAFFIC_FLAG_*`: bit0=braking, bit1=parked, bit2=trailer, bit3=leftBlinker, bit4=rightBlinker */
   flags: number
 }
 
@@ -571,6 +585,7 @@ export type HostMessage =
   | { type: 'traffic'; vehicles: TrafficVehicle[] }
   | { type: 'clusterMedia'; data: ClusterMediaSnapshot | null }
   | { type: 'clusterNav'; data: ClusterNavSnapshot | null }
+  | { type: 'clusterTripReset'; target: 'a' | 'b' | 'all' }
   /** The player's own wallpapers and icon sets (shared/customize.ts), their files at `CABIN_FILES`. */
   | { type: 'customize'; wallpapers: CustomWallpaper[]; iconSets: IconSet[] }
   /** The music's spectrum as it plays, while the page asks for it (`spectrum`): bars from the lows to the
@@ -854,6 +869,8 @@ export type PageMessage =
   | { type: 'clusterMedia'; data: ClusterMediaSnapshot | null }
   /** Active navigation guidance snapshot bridged from cabin UI to cluster.html. */
   | { type: 'clusterNav'; data: ClusterNavSnapshot | null }
+  /** Resets Trip A, Trip B, or both on the live digital instrument cluster. */
+  | { type: 'clusterTripReset'; target: 'a' | 'b' | 'all' }
   /** The players' tone, set in Settings › Equalizer: the player's curve, and whether it plays (Custom) or the
    * speakers as tuned (Recommended); kept with WestPlay's settings and played by every player. */
   | ({ type: 'equalizer'; custom: boolean } & Equalizer)

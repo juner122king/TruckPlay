@@ -30,8 +30,33 @@ const MAX_ARC_ANGLE = 1.25 // ~71.6 deg before C1 tangent continuation
 const ROUTE_FULL_DIST = 12.0
 const ROUTE_FADE_DIST = 26.0
 const MAX_LANE_ANCHOR = 8.0
+/** Max ego lateral offset from route centerline kept in world-aligned mode (covers 2/3/4-lane 4.5 m highways). */
+const MAX_WORLD_LANE_ANCHOR = 7.5
+/** Lead-in before the actual bend vertex where ego-lane anchor starts easing into the intersection turn (metres). */
+const WORLD_TURN_LEAD_M = 4.0
+/** Distance past the bend onset over which ego-lane anchor finishes converging to the post-turn world path (metres). */
+const WORLD_TURN_THROUGH_M = 18.0
+/** Slightly wider transition window for shallow highway exit ramps (`exit-*` / `keep-*` / `slight-*`). */
+const WORLD_EXIT_LEAD_M = 14.0
+const WORLD_EXIT_THROUGH_M = 14.0
+/** Minimum heading deflection (cos(18 deg)) inside a `routePaths` junction span to treat it as a turn/exit rather than a straight-on highway prefab. */
+const JUNCTION_TURN_COS = Math.cos((18 * Math.PI) / 180)
+/** Local onset threshold (cos(12 deg)) used to pinpoint the exact vertex where a turn actually begins curving. */
+const BEND_ONSET_COS = Math.cos((12 * Math.PI) / 180)
+/** Minimum heading deflection (cos(30 deg)) across a 16 m span along `poly` to detect an un-pathed sharp intersection/ramp bend. */
+const SHARP_BEND_COS = Math.cos((30 * Math.PI) / 180)
+const SHARP_BEND_WINDOW_M = 16.0
 const TELEPORT_RESET_DIST = 40.0
 const MIN_YAW_STEP_M = 0.15
+
+const SHALLOW_EXIT_NAV_TURNS = new Set([
+  'exit-left',
+  'exit-right',
+  'keep-left',
+  'keep-right',
+  'slight-left',
+  'slight-right',
+])
 
 /** `[x, z, fx, fz, distanceLeft, height]` as sent by the host `route` message. */
 export type RawRouteNode = [number, number, number, number, number, number]
@@ -50,6 +75,8 @@ export interface RoadSpine {
   curvature: number
   sinPitch: number
   maxVisibleS: number
+  /** Remaining arc-length (metres ahead of ego) to the true end of the GPS route (`Infinity` while mid-route; `0` when off-route). */
+  routeEndS: number
 }
 
 export interface SpineSample {
@@ -74,6 +101,10 @@ interface LocalWorldPolyline {
   z: Float64Array
   y: Float64Array
   cumS: Float64Array
+  /** Cumulative arc-length stations (`cumS`) where non-straight `routePaths` junction/turn/exit spans begin. */
+  turnStarts: Float64Array
+  /** True when the local window reaches the final node of the active route. */
+  reachesRouteEnd: boolean
   length: number
 }
 
@@ -115,8 +146,14 @@ export interface BuildRoadSpineParams {
   routeShifts: ReadonlyMap<number, number>
   routeNext: number
   snapSmoothing?: boolean
-  /** When true (real vector map tiles active), keep the route at true world coordinates past s = 18 m. */
+  /** When true (real vector map tiles active), keep the route world-aligned through upcoming turns/exits while preserving ego-lane anchoring on open multi-lane roads. */
   worldAligned?: boolean
+  /** Signed lateral offset (metres, right positive) from ego truck to its current painted lane center, measured from real map tiles. */
+  laneCenterInEgoRight?: number | null
+  /** Upcoming navigation maneuver kind (e.g. `'exit-right'`, `'left'`, `'roundabout'`). */
+  navTurn?: string | null
+  /** Forward distance (metres) to the upcoming navigation maneuver. */
+  navDistanceToTurn?: number | null
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -153,6 +190,7 @@ export function createRoadSpine(): RoadSpine {
     curvature: 0,
     sinPitch: 0,
     maxVisibleS: SPINE_S[SPINE_S.length - 1],
+    routeEndS: 0,
   }
 }
 
@@ -293,6 +331,7 @@ function getLocalRoutePolyline(
   const xs: number[] = []
   const zs: number[] = []
   const ys: number[] = []
+  const turnStartIdx: number[] = []
 
   for (let i = winStart; i < winEnd; i++) {
     const a = routeNodes[i]
@@ -301,8 +340,9 @@ function getLocalRoutePolyline(
       continue
     }
     const path = routePaths.get(i)
+    const isResolvedJunction = Boolean(path && path.length >= 2)
     let pts: Point[]
-    if (path && path.length >= 2) {
+    if (isResolvedJunction && path) {
       pts = path
     } else {
       const f0 = orientedForward(routeNodes, i)
@@ -311,6 +351,60 @@ function getLocalRoutePolyline(
       const s0 = routeShifts.get(i) ?? 0
       const s1 = routeShifts.get(i + 1) ?? 0
       pts = s0 === 0 && s1 === 0 ? curve : offsetLine(curve, s0, s1)
+    }
+
+    // Detect non-straight `routePaths` junction/exit/roundabout spans (ignoring straight-through highway prefabs),
+    // and pinpoint the exact vertex where the bend actually starts rather than the straight prefab entry node.
+    let pendingTurnPtOffset = -1
+    if (isResolvedJunction && pts.length >= 2) {
+      let inTx = 0
+      let inTz = 0
+      if (xs.length >= 2) {
+        const dx = xs[xs.length - 1] - xs[xs.length - 2]
+        const dz = zs[zs.length - 1] - zs[zs.length - 2]
+        const l = Math.hypot(dx, dz)
+        if (l > 0.25) {
+          inTx = dx / l
+          inTz = dz / l
+        }
+      }
+      if (inTx === 0 && inTz === 0) {
+        for (let k = 1; k < pts.length; k++) {
+          const dx = pts[k][0] - pts[k - 1][0]
+          const dz = pts[k][1] - pts[k - 1][1]
+          const l = Math.hypot(dx, dz)
+          if (l > 0.25) {
+            inTx = dx / l
+            inTz = dz / l
+            break
+          }
+        }
+      }
+      if (inTx !== 0 || inTz !== 0) {
+        let minDot = 1
+        let onsetK = -1
+        for (let k = 1; k < pts.length; k++) {
+          const dx = pts[k][0] - pts[k - 1][0]
+          const dz = pts[k][1] - pts[k - 1][1]
+          const l = Math.hypot(dx, dz)
+          if (l < 0.5) continue
+          const dot = (dx / l) * inTx + (dz / l) * inTz
+          if (dot < minDot) minDot = dot
+          if (onsetK < 0 && dot < BEND_ONSET_COS) {
+            onsetK = k - 1
+          }
+        }
+        const chordDx = pts[pts.length - 1][0] - pts[0][0]
+        const chordDz = pts[pts.length - 1][1] - pts[0][1]
+        const chordLen = Math.hypot(chordDx, chordDz)
+        if (chordLen > 0.5) {
+          const chordDot = (chordDx / chordLen) * inTx + (chordDz / chordLen) * inTz
+          if (chordDot < minDot) minDot = chordDot
+        }
+        if (minDot < JUNCTION_TURN_COS) {
+          pendingTurnPtOffset = onsetK >= 0 ? onsetK : 0
+        }
+      }
     }
 
     // Compute cumulative arc length along this span for C1 monotone Hermite height interpolation.
@@ -329,20 +423,23 @@ function getLocalRoutePolyline(
       const px = pts[k][0]
       const pz = pts[k][1]
       if (!Number.isFinite(px) || !Number.isFinite(pz)) continue
-      if (xs.length > 0 && Math.hypot(px - xs[xs.length - 1], pz - zs[zs.length - 1]) < 0.05) {
-        continue
+      const isDup = xs.length > 0 && Math.hypot(px - xs[xs.length - 1], pz - zs[zs.length - 1]) < 0.05
+      if (!isDup) {
+        const u = totalL > 1e-4 ? spanLen[k] / totalL : 0
+        const u2 = u * u
+        const u3 = u2 * u
+        const py =
+          (2 * u3 - 3 * u2 + 1) * h0 +
+          (u3 - 2 * u2 + u) * (m0 * totalL) +
+          (-2 * u3 + 3 * u2) * h1 +
+          (u3 - u2) * (m1 * totalL)
+        xs.push(px)
+        zs.push(pz)
+        ys.push(py)
       }
-      const u = totalL > 1e-4 ? spanLen[k] / totalL : 0
-      const u2 = u * u
-      const u3 = u2 * u
-      const py =
-        (2 * u3 - 3 * u2 + 1) * h0 +
-        (u3 - 2 * u2 + u) * (m0 * totalL) +
-        (-2 * u3 + 3 * u2) * h1 +
-        (u3 - u2) * (m1 * totalL)
-      xs.push(px)
-      zs.push(pz)
-      ys.push(py)
+      if (k === pendingTurnPtOffset && xs.length > 0) {
+        turnStartIdx.push(xs.length - 1)
+      }
     }
   }
 
@@ -363,7 +460,13 @@ function getLocalRoutePolyline(
       y[i] = ys[i]
       cumS[i] = cumS[i - 1] + Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1])
     }
-    polyline = { x, z, y, cumS, length: n }
+    const turnStarts = new Float64Array(turnStartIdx.length)
+    for (let i = 0; i < turnStartIdx.length; i++) {
+      const idx = clamp(turnStartIdx[i], 0, n - 1)
+      turnStarts[i] = cumS[idx]
+    }
+    const reachesRouteEnd = winEnd >= routeNodes.length - 1
+    polyline = { x, z, y, cumS, turnStarts, reachesRouteEnd, length: n }
   }
 
   cache.routeNodes = routeNodes
@@ -548,8 +651,84 @@ function evalFallbackArc(
 
 const arcTmp = { cx: 0, cy: 0, cz: 0 }
 
+const convergeTmp = { s: Infinity, isShallowExit: false }
+
 /**
- * Populates `spine` in-place with 47 ego-space 3D centerline points, tangents, and right-normals.
+ * Finds the exact forward arc-length (`s >= 0` relative to `projS`) where the route actually begins
+ * bending into a turning junction, roundabout, sharp ramp curve, or shallow diverging highway exit.
+ * Never triggers prematurely on straight approach roads before a stop line.
+ */
+function findWorldConvergenceInto(
+  poly: LocalWorldPolyline,
+  projS: number,
+  maxLookaheadS: number,
+  navTurn: string | null | undefined,
+  navDistanceToTurn: number | null | undefined,
+): void {
+  let best = Infinity
+  let isShallowExit = false
+
+  // 1. Exact bend-onset vertices inside non-straight `routePaths` junction/turn/exit spans
+  const turns = poly.turnStarts
+  for (let i = 0; i < turns.length; i++) {
+    const relS = turns[i] - projS
+    if (relS >= -6 && relS <= maxLookaheadS) {
+      const clamped = relS < 0 ? 0 : relS
+      if (clamped < best) {
+        best = clamped
+        isShallowExit = false
+      }
+    }
+  }
+
+  // 2. Shallow highway exit / fork maneuver hint (for gentle diverging ramps whose bend starts subtly)
+  if (
+    navTurn &&
+    SHALLOW_EXIT_NAV_TURNS.has(navTurn) &&
+    typeof navDistanceToTurn === 'number' &&
+    Number.isFinite(navDistanceToTurn) &&
+    navDistanceToTurn >= 0 &&
+    navDistanceToTurn <= maxLookaheadS
+  ) {
+    if (navDistanceToTurn < best) {
+      best = navDistanceToTurn
+      isShallowExit = true
+    }
+  }
+
+  // 3. Geometric sharp-bend scan along `poly` (30 deg deflection within 16 m), then refine to the exact
+  //    bend-onset station (`dot < cos(12 deg)`) so the straight approach road before a corner stays anchored.
+  const totalS = poly.cumS[poly.length - 1]
+  const scanLimit = Math.min(best, maxLookaheadS, totalS - projS - SHARP_BEND_WINDOW_M)
+  for (let s = 0; s <= scanLimit; s += 4) {
+    sampleWorldPolylineInto(poly, projS + s)
+    const tx0 = polyTmp.wtx
+    const tz0 = polyTmp.wtz
+    sampleWorldPolylineInto(poly, projS + s + SHARP_BEND_WINDOW_M)
+    const dot = tx0 * polyTmp.wtx + tz0 * polyTmp.wtz
+    if (dot < SHARP_BEND_COS) {
+      let onsetS = s + SHARP_BEND_WINDOW_M
+      for (let r = s + 2; r <= s + SHARP_BEND_WINDOW_M; r += 2) {
+        sampleWorldPolylineInto(poly, projS + r)
+        if (tx0 * polyTmp.wtx + tz0 * polyTmp.wtz < BEND_ONSET_COS) {
+          onsetS = r
+          break
+        }
+      }
+      if (onsetS < best) {
+        best = onsetS
+        isShallowExit = false
+      }
+      break
+    }
+  }
+
+  convergeTmp.s = best
+  convergeTmp.isShallowExit = isShallowExit
+}
+
+/**
+ * Populates `spine` in-place with ego-space 3D centerline points, tangents, and right-normals.
  * Combines real GPS route Hermite/junction splines (with node heights and lane anchoring) and
  * smooth yaw-rate/steering circular-arc fallback when off-route or in free roam.
  */
@@ -575,6 +754,9 @@ export function buildRoadSpineInto(
     routeNext,
     snapSmoothing = false,
     worldAligned = false,
+    laneCenterInEgoRight = null,
+    navTurn = null,
+    navDistanceToTurn = null,
   } = params
 
   updateRoadMotion(est, px, pz, headingTurns, pitchTurns, speed, steering, dt, paused, routeId, snapSmoothing)
@@ -659,7 +841,15 @@ export function buildRoadSpineInto(
         const etLen0 = Math.hypot(etx0, etz0) || 1
         const rnx0 = etz0 / etLen0
         const rnz0 = -etx0 / etLen0
-        const rawLaneAnchor = clamp(-ex0 * rnx0 - ez0 * rnz0, -MAX_LANE_ANCHOR, MAX_LANE_ANCHOR)
+        const egoAnchor = -ex0 * rnx0 - ez0 * rnz0
+        const laneSnap =
+          worldAligned &&
+          typeof laneCenterInEgoRight === 'number' &&
+          Number.isFinite(laneCenterInEgoRight) &&
+          Math.abs(laneCenterInEgoRight) <= 1.25
+            ? laneCenterInEgoRight
+            : 0
+        const rawLaneAnchor = clamp(egoAnchor + laneSnap, -MAX_LANE_ANCHOR, MAX_LANE_ANCHOR)
 
         if (!est.hasLaneAnchor || snapSmoothing || Math.abs(rawLaneAnchor - est.smoothLaneAnchor) > 4.0) {
           est.smoothLaneAnchor = rawLaneAnchor
@@ -674,13 +864,36 @@ export function buildRoadSpineInto(
   }
 
   const count = SPINE_S.length
+  const maxSpineS = SPINE_S[count - 1]
   const kappa = est.smoothCurvature
   const sinPitch = Math.sin(est.smoothPitch)
   spine.length = count
   spine.routeWeight = routeWeight
   spine.curvature = kappa
   spine.sinPitch = sinPitch
-  spine.maxVisibleS = SPINE_S[count - 1]
+  spine.maxVisibleS = maxSpineS
+  spine.routeEndS =
+    routeWeight > 0.001 && poly
+      ? poly.reachesRouteEnd
+        ? Math.max(0, poly.cumS[poly.length - 1] - projS)
+        : Infinity
+      : 0
+
+  // In world-aligned mode (real vector tiles), keep ego-lane anchoring along straight/curved approach roads
+  // right up to the actual bend onset, then ease smoothly through the turn/ramp into the post-turn world path.
+  if (worldAligned && routeWeight > 0.001 && poly) {
+    findWorldConvergenceInto(poly, projS, maxSpineS, navTurn, navDistanceToTurn)
+  } else {
+    convergeTmp.s = Infinity
+    convergeTmp.isShallowExit = false
+  }
+  const worldConvergeS = convergeTmp.s
+  const leadM = convergeTmp.isShallowExit ? WORLD_EXIT_LEAD_M : WORLD_TURN_LEAD_M
+  const throughM = convergeTmp.isShallowExit ? WORLD_EXIT_THROUGH_M : WORLD_TURN_THROUGH_M
+  const worldTransStart = Number.isFinite(worldConvergeS) ? Math.max(0, worldConvergeS - leadM) : Infinity
+  const worldTransEnd = Number.isFinite(worldConvergeS)
+    ? Math.max(worldTransStart + 8, worldConvergeS + throughM)
+    : Infinity
 
   for (let k = 0; k < count; k++) {
     const s = SPINE_S[k]
@@ -711,11 +924,15 @@ export function buildRoadSpineInto(
 
       let anchorScale = 1
       if (worldAligned) {
-        if (Math.abs(laneAnchor) > 4.2 || s >= 18) {
+        if (Math.abs(laneAnchor) > MAX_WORLD_LANE_ANCHOR) {
           anchorScale = 0
-        } else if (s > 0) {
-          const u = 1 - s / 18
-          anchorScale = u * u * (3 - 2 * u)
+        } else if (Number.isFinite(worldConvergeS)) {
+          if (s >= worldTransEnd) {
+            anchorScale = 0
+          } else if (s > worldTransStart) {
+            const u = 1 - (s - worldTransStart) / (worldTransEnd - worldTransStart)
+            anchorScale = u * u * (3 - 2 * u)
+          }
         }
       }
 

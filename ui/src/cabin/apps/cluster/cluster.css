@@ -238,8 +238,8 @@
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 9px;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
 }
 
 .shell .clapp-design-tile {
@@ -348,6 +348,19 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.shell .clapp-inline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--apple-label-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
 }
 
 .clapp-card-head {

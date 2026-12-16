@@ -1,4 +1,5 @@
 import { AssistCanvas } from '../assist/AssistCanvas'
+import { resolveEffectiveAccent } from '../clusterMeta'
 import { DialGauge, SpeedLimitSign } from '../components/DialGauge'
 import { NavGuidance } from '../components/NavGuidance'
 import {
@@ -31,6 +32,7 @@ export function AssistView({ state, preview = false, sweepProgress = null, topSl
   const shiftHint = computeShiftHint(t, engine, truck?.id)
   const cruiseSpd = t.cruiseControlSpeed > 0.5 ? speedValue(t.cruiseControlSpeed, mph) : null
   const evPower = Math.round(((t.effectiveThrottle ?? 0) - (t.effectiveBrake ?? 0) * 0.65) * 420)
+  const effectiveAccent = resolveEffectiveAccent(settings, truck)
 
   const speedLimitSlot = settings.showSpeedLimit ? (
     <SpeedLimitSign
@@ -52,7 +54,7 @@ export function AssistView({ state, preview = false, sweepProgress = null, topSl
           value={spd}
           max={maxSpd}
           label={speedUnit(mph)}
-          accent={settings.accentColor}
+          accent={effectiveAccent}
           style={settings.gaugeStyle}
           sweepProgress={sweepProgress}
           targetValue={cruiseSpd}
@@ -70,7 +72,7 @@ export function AssistView({ state, preview = false, sweepProgress = null, topSl
             displayValue={String(evPower)}
             label="kW"
             sublabel={evPower < 0 ? (zh ? '能量回收' : 'REGEN') : zh ? '电驱输出' : 'POWER'}
-            accent={settings.accentColor}
+            accent={effectiveAccent}
             style={settings.gaugeStyle}
             sweepProgress={sweepProgress}
             badge={settings.showGear ? gearText : null}
@@ -82,7 +84,7 @@ export function AssistView({ state, preview = false, sweepProgress = null, topSl
             value={Math.round(t.engineRpm)}
             max={rpm.maxRpm}
             label="×100 RPM"
-            accent={settings.accentColor}
+            accent={effectiveAccent}
             style={settings.gaugeStyle}
             sweepProgress={sweepProgress}
             ecoBand={rpm.ecoBand}

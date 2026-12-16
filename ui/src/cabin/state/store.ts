@@ -224,6 +224,7 @@ interface CabinState {
   choosePerformanceMode(mode: PerformanceMode): void
   setClusterSettings(settings: ClusterSettings): void
   cycleClusterDesign(): void
+  resetClusterTrip(target: 'a' | 'b' | 'all'): void
   powerEvent(event: PowerEvent): void
   setTruckScreen(shown: boolean): void
 }
@@ -373,6 +374,9 @@ export const useCabin = create<CabinState>()(
           return { clusterSettings: { ...state.clusterSettings, activeDesign: next } }
         })
         if (isInHost()) postToHost({ type: 'clusterCycle' })
+      },
+      resetClusterTrip: (target) => {
+        if (isInHost()) postToHost({ type: 'clusterTripReset', target })
       },
       powerEvent: (event) =>
         set((state) => {

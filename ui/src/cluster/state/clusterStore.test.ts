@@ -3,8 +3,10 @@ import { DEFAULT_CLUSTER_SETTINGS, type EngineProfile, GAMEPLAY_EVENT_TOLLGATE_P
 import {
   CLUSTER_THEME_PRESETS,
   findMatchingThemePreset,
+  migrateClusterDesign,
   normalizeEnabledDesigns,
   reorderEnabledDesigns,
+  resolveBrandAccentColor,
   toggleEnabledDesign,
 } from '../clusterMeta'
 import { computeSweptRatio } from '../hooks/useClusterStartupSweep'
@@ -14,6 +16,7 @@ import {
   assistLiveRef,
   buildDevIdleState,
   computeMediaPosition,
+  computeRoadGradePct,
   computeRpmScale,
   computeShiftHint,
   createDemoState,
@@ -23,12 +26,14 @@ import {
   formatFuelVolume,
   formatGearLabel,
   formatPressure,
+  formatRoadGrade,
   formatTemperature,
   isOverspeed,
   nextEnabledDesign,
   resetClusterStore,
   resolveBottomBarTones,
   resolveGlobalClusterAlert,
+  setAssistVisualAlert,
   showCheckEngineWarning,
   showOilPressureWarning,
   stepDemoState,
@@ -410,12 +415,13 @@ describe('clusterStore Zustand slices and assistLiveRef isolation', () => {
     expect(formatArrivalClock(18 * 60 + 42, 0, 0)).toBeNull()
   })
 
-  it('resolves global top-center alert priority (gameplay > speedCamera <450m > reverse gear)', () => {
+  it('resolves tiered pure-visual global alerts (L3 critical > L2 warn/camera > L1 info)', () => {
     const base = createDemoState({ language: 'zh_cn' })
     expect(resolveGlobalClusterAlert(base)).toBeNull()
 
     const withReverse = { ...base, telemetry: { ...base.telemetry, gear: -1 } }
     expect(resolveGlobalClusterAlert(withReverse)?.source).toBe('reverse')
+    expect(resolveGlobalClusterAlert(withReverse)?.tier).toBe(2)
 
     const withCameraAndReverse = {
       ...withReverse,
@@ -423,17 +429,35 @@ describe('clusterStore Zustand slices and assistLiveRef isolation', () => {
     }
     const camAlert = resolveGlobalClusterAlert(withCameraAndReverse)
     expect(camAlert?.source).toBe('speedCamera')
-    expect(camAlert?.kind).toBe('danger')
+    expect(camAlert?.tier).toBe(2)
 
-    const withGameplayAndCamera = {
+    // Routine L1 info (toll) never hides an L2 speed camera warning
+    const withInfoAndCamera = {
       ...withCameraAndReverse,
       notifications: [{ id: 9, kind: 'info' as const, title: 'Toll', expiresAt: Date.now() + 5000 }],
     }
-    expect(resolveGlobalClusterAlert(withGameplayAndCamera)?.source).toBe('gameplay')
+    expect(resolveGlobalClusterAlert(withInfoAndCamera)?.source).toBe('speedCamera')
+
+    // L2 danger/warn gameplay notice (fine/cargo damage) outranks camera when notifications enabled
+    const withFineAndCamera = {
+      ...withCameraAndReverse,
+      notifications: [{ id: 10, kind: 'danger' as const, title: 'Fine', expiresAt: Date.now() + 5000 }],
+    }
+    expect(resolveGlobalClusterAlert(withFineAndCamera)?.source).toBe('gameplay')
     expect(
-      resolveGlobalClusterAlert({ ...withGameplayAndCamera, settings: { ...base.settings, showNotifications: false } })
+      resolveGlobalClusterAlert({ ...withFineAndCamera, settings: { ...base.settings, showNotifications: false } })
         ?.source,
     ).toBe('speedCamera')
+
+    // L3 critical emergency air brake pressure or severe brake overheat outranks everything with red edge glow
+    const withAirEmergency = {
+      ...withFineAndCamera,
+      telemetry: { ...withFineAndCamera.telemetry, brakeAirPressureEmergency: true },
+    }
+    const criticalAlert = resolveGlobalClusterAlert(withAirEmergency)
+    expect(criticalAlert?.source).toBe('airEmergency')
+    expect(criticalAlert?.tier).toBe(3)
+    expect(criticalAlert?.edgeGlow).toBe('red')
   })
 
   it('computes startup gauge sweep easing from 0 -> peak 1 -> live target ratio', () => {
@@ -462,7 +486,13 @@ describe('clusterStore Zustand slices and assistLiveRef isolation', () => {
     ).toBeNull()
 
     expect(normalizeEnabledDesigns(['map', 'dials', 'map'])).toEqual(['map', 'dials'])
-    expect(normalizeEnabledDesigns([])).toHaveLength(9)
+    expect(normalizeEnabledDesigns(['mapDials', 'service', 'trip', 'job', 'music'])).toEqual(['dials', 'info'])
+    expect(normalizeEnabledDesigns([])).toHaveLength(5)
+    expect(migrateClusterDesign('mapDials')).toBe('dials')
+    expect(migrateClusterDesign('service')).toBe('info')
+    expect(
+      resolveBrandAccentColor({ brandId: 'daf', brand: 'DAF', id: 'vehicle.daf.2021', name: 'XG+' }, '#38BDF8'),
+    ).toBe('#F59E0B')
 
     expect(reorderEnabledDesigns(['dials', 'map', 'assist'], 'assist', 0)).toEqual(['assist', 'dials', 'map'])
     expect(toggleEnabledDesign(['dials', 'map'], 'map', 1)).toEqual(['dials'])
@@ -619,5 +649,82 @@ describe('clusterStore Zustand slices and assistLiveRef isolation', () => {
       air: 'good',
       water: 'warn',
     })
+  })
+
+  it('tracks Trip A & Trip B independently, handles clusterTripReset, and computes grade & cargo-damage alerts', () => {
+    const t0 = 1_700_000_000_000
+    applyClusterHostMessage(
+      {
+        type: 'job',
+        data: {
+          active: true,
+          cargoLoaded: true,
+          special: false,
+          cargo: 'Glass',
+          cargoMass: 12_000,
+          sourceCity: 'Berlin',
+          sourceCompany: 'A',
+          destinationCity: 'Prague',
+          destinationCompany: 'B',
+          deliveryTime: 2000,
+          plannedDistanceKm: 350,
+          income: 12000,
+        },
+      },
+      t0,
+    )
+    applyClusterHostMessage(
+      {
+        type: 'telemetry',
+        data: {
+          ...EMPTY_TELEMETRY,
+          electricEnabled: true,
+          engineEnabled: true,
+          speed: 20,
+          pitch: 0.008,
+          odometer: 1000,
+          fuel: 500,
+          cargoDamage: 0.01,
+        },
+      },
+      t0 + 100,
+    )
+    applyClusterHostMessage(
+      {
+        type: 'telemetry',
+        data: {
+          ...EMPTY_TELEMETRY,
+          electricEnabled: true,
+          engineEnabled: true,
+          speed: 20,
+          pitch: 0.008,
+          odometer: 1002.5,
+          fuel: 499.2,
+          cargoDamage: 0.04,
+        },
+      },
+      t0 + 1100,
+    )
+
+    const s1 = useClusterStore.getState()
+    expect(s1.trip.distanceKm).toBeCloseTo(2.5, 2)
+    expect(s1.tripB.distanceKm).toBeCloseTo(2.5, 2)
+    expect(s1.notifications.some((n) => n.title.includes('+3%'))).toBe(true)
+    expect(computeRoadGradePct(0.01)).toBeGreaterThan(5)
+    expect(formatRoadGrade(0.4)).toBeNull()
+    expect(formatRoadGrade(-3.2)).toEqual({ dir: 'down', label: '-3.2%' })
+
+    // Reset Trip A only -> Trip B stays intact
+    applyClusterHostMessage({ type: 'clusterTripReset', target: 'a' }, t0 + 1200)
+    expect(useClusterStore.getState().trip.distanceKm).toBe(0)
+    expect(useClusterStore.getState().tripB.distanceKm).toBeCloseTo(2.5, 2)
+
+    // setAssistVisualAlert deduplicates identical alerts
+    setAssistVisualAlert({ source: 'fcw', tier: 3, titleZh: '注意追尾', titleEn: 'BRAKE!' })
+    const ref1 = useClusterStore.getState().assistAlert
+    setAssistVisualAlert({ source: 'fcw', tier: 3, titleZh: '注意追尾', titleEn: 'BRAKE!' })
+    expect(useClusterStore.getState().assistAlert).toBe(ref1)
+    setAssistVisualAlert(null)
+    expect(useClusterStore.getState().assistAlert).toBeNull()
   })
 })

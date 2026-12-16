@@ -16,8 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use westplay_shared::cluster::{
-    CLUSTER_HEIGHT, CLUSTER_SUPPORTED, CLUSTER_UNSUPPORTED, CLUSTER_WIDTH, DEFAULT_DISPLAY_KEY_VK, MAX_CLUSTER_SLOTS,
-    cluster_texture_height,
+    CLUSTER_HEIGHT, CLUSTER_SUPPORTED, CLUSTER_UNSUPPORTED, CLUSTER_WIDTH, MAX_CLUSTER_SLOTS, cluster_texture_height,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_IMMUTABLE,
@@ -27,7 +26,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI
 use windows::core::Interface;
 
 use crate::frame::{FrameSource, StreamKind, copy_with_bottom_repeat};
-use crate::{bridge, input, keyboard, log, telemetry, typing};
+use crate::{bridge, log, telemetry};
 
 const STALE_AFTER_FRAMES: u64 = 600;
 const TRANSPARENT: u64 = u64::MAX;
@@ -85,11 +84,9 @@ static STATE: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared(State
 static FRAME: AtomicU64 = AtomicU64::new(0);
 static LAST_CLUSTER_FRAME: AtomicU64 = AtomicU64::new(0);
 static LAST_PAGE: AtomicU32 = AtomicU32::new(0);
-static OBSERVED_PAGE_MASK: AtomicU32 = AtomicU32::new(0);
 static SETTLE_UNTIL_FRAME: AtomicU64 = AtomicU64::new(0);
 static WAS_ELECTRICS: AtomicBool = AtomicBool::new(false);
-static FALLBACK_KEY_DOWN: AtomicBool = AtomicBool::new(false);
-static LAST_CYCLE_FRAME: AtomicU64 = AtomicU64::new(0);
+static LAST_CYCLE_MS: AtomicU64 = AtomicU64::new(0);
 static CAB_WITHOUT_CLUSTER: AtomicU64 = AtomicU64::new(0);
 
 fn state() -> std::sync::MutexGuard<'static, Shared> {
@@ -110,13 +107,13 @@ pub fn truck_changed() {
     let frame = FRAME.load(Ordering::Relaxed);
     LAST_CLUSTER_FRAME.store(0, Ordering::Release);
     LAST_PAGE.store(0, Ordering::Release);
-    OBSERVED_PAGE_MASK.store(0, Ordering::Release);
     SETTLE_UNTIL_FRAME.store(frame.saturating_add(PAGE_SETTLE_FRAMES), Ordering::Release);
     CAB_WITHOUT_CLUSTER.store(0, Ordering::Release);
     if let Some(bridge) = bridge::get() {
         bridge.plugin.cluster_layout.store(0, Ordering::Release);
         bridge.plugin.cluster_supported.store(0, Ordering::Release);
         bridge.plugin.cluster_page.store(0, Ordering::Release);
+        bridge.plugin.cluster_page_frame.store(0, Ordering::Release);
     }
 }
 
@@ -130,19 +127,15 @@ pub fn on_page_mark_drawn(page: u32) {
         }
         return;
     }
-    if (1..=8).contains(&page) {
-        let bit = 1u32 << (page - 1);
-        if (OBSERVED_PAGE_MASK.load(Ordering::Relaxed) & bit) == 0 {
-            OBSERVED_PAGE_MASK.fetch_or(bit, Ordering::AcqRel);
-        }
-    }
+    bridge.plugin.cluster_page_frame.store(bridge.plugin.heartbeat.load(Ordering::Relaxed), Ordering::Release);
     store_u32_if_changed(&bridge.plugin.cluster_page, page);
     let prev = store_u32_if_changed(&LAST_PAGE, page);
     if prev != 0 && prev != page && frame >= SETTLE_UNTIL_FRAME.load(Ordering::Acquire) {
-        // Debounce rapid duplicate transitions within 6 frames (~100 ms).
-        let last_cycle = LAST_CYCLE_FRAME.load(Ordering::Acquire);
-        if frame.saturating_sub(last_cycle) >= 6 {
-            LAST_CYCLE_FRAME.store(frame, Ordering::Release);
+        // Time-based debounce (120 ms) across frame rates to avoid double-triggers.
+        let now_ms = bridge::tick_count_ms();
+        let last_cycle = LAST_CYCLE_MS.load(Ordering::Acquire);
+        if now_ms.saturating_sub(last_cycle) >= 120 {
+            LAST_CYCLE_MS.store(now_ms, Ordering::Release);
             let total = bridge.plugin.cluster_cycle_presses.fetch_add(1, Ordering::AcqRel) + 1;
             log!("cluster: in-game display page switched ({prev} -> {page}), cycle #{total}");
         }
@@ -280,7 +273,7 @@ unsafe fn create_transparent(device: &ID3D11Device) -> Option<ID3D11Texture2D> {
 }
 
 /// Called once per presented game frame from `screens::on_frame`.
-pub fn on_frame(frame: u64, game_shown: bool) {
+pub fn on_frame(frame: u64, _game_shown: bool) {
     FRAME.store(frame, Ordering::Relaxed);
 
     if let Some(bridge) = bridge::get() {
@@ -312,33 +305,6 @@ pub fn on_frame(frame: u64, game_shown: bool) {
             }
         } else if CAB_WITHOUT_CLUSTER.load(Ordering::Relaxed) != 0 {
             CAB_WITHOUT_CLUSTER.store(0, Ordering::Release);
-        }
-
-        // Fallback for rare single-page full-LCD vehicles (only id: 100 exists, so page-marker transitions cannot
-        // fire): poll the profile's `mix display` keyboard VK (default `I`).
-        let multi_page_seen = OBSERVED_PAGE_MASK.load(Ordering::Acquire).count_ones() >= 2;
-        if cluster_recent
-            && !multi_page_seen
-            && electrics
-            && bridge.host.cluster_enabled.load(Ordering::Acquire) == 1
-            && game_shown
-            && !telemetry::paused()
-            && !typing::typing()
-        {
-            let vk = match bridge.host.display_key_vk.load(Ordering::Acquire) {
-                0 => DEFAULT_DISPLAY_KEY_VK,
-                code => code,
-            };
-            let down = keyboard::raw_async_key_state(vk as i32) as u16 & 0x8000 != 0;
-            if input::newly_down(&FALLBACK_KEY_DOWN, down)
-                && frame.saturating_sub(LAST_CYCLE_FRAME.load(Ordering::Acquire)) >= 6
-            {
-                LAST_CYCLE_FRAME.store(frame, Ordering::Release);
-                let total = bridge.plugin.cluster_cycle_presses.fetch_add(1, Ordering::AcqRel) + 1;
-                log!("cluster: single-page fallback display key ({vk:#x}) pressed, cycle #{total}");
-            }
-        } else if FALLBACK_KEY_DOWN.load(Ordering::Relaxed) {
-            FALLBACK_KEY_DOWN.store(false, Ordering::Release);
         }
     }
 

@@ -1,4 +1,16 @@
-import type { SemaphoreInfo, TrafficVehicle } from '../../shared/host'
+import {
+  TRAFFIC_FLAG_BRAKING,
+  TRAFFIC_FLAG_LEFT_BLINKER,
+  TRAFFIC_FLAG_PARKED,
+  TRAFFIC_FLAG_RIGHT_BLINKER,
+  TRAFFIC_FLAG_TRAILER,
+  TRAFFIC_KIND_PARKED_CAR,
+  TRAFFIC_KIND_PARKED_TRAILER,
+  TRAFFIC_KIND_TRAILER,
+  TRAFFIC_KIND_TRUCK,
+  type SemaphoreInfo,
+  type TrafficVehicle,
+} from '../../shared/host'
 import {
   headingForward,
   LIGHT_ALIGN_MIN,
@@ -32,13 +44,14 @@ export interface AssistVehicle {
   width: number
   height: number
   length: number
-  /** 0=car, 1=truck, 2=bus, 3=trailer, 4=police, 5=van */
+  /** `TRAFFIC_KIND_*`: 0=car, 1=van, 2=truck, 3=bus, 4=trailer, 5=parked_car, 6=parked_truck, 7=parked_trailer */
   kind: number
   braking: boolean
   leftBlinker: boolean
   rightBlinker: boolean
   headlights: boolean
   parked: boolean
+  isTrailer: boolean
   isPlayer: boolean
   /** Arc-length distance along ego road spine (metres). */
   roadS?: number
@@ -62,16 +75,48 @@ export interface ProjectedPoint {
   scale: number
 }
 
+export type FcwLevel = 'none' | 'caution' | 'danger'
+
 const TWO_PI = Math.PI * 2
 export const CAM_BACK = 31.5
 export const CAM_HEIGHT = 9.2
 export const CAM_PITCH = 0.22 // widescreen twin-dial corridor angle: horizon ~35%, full trailer + blue apron framed
 export const CAM_FOCAL_RATIO = 0.64
 export const CAM_CENTER_Y_RATIO = 0.73
-const COS_PITCH = Math.cos(CAM_PITCH)
-const SIN_PITCH = Math.sin(CAM_PITCH)
-const TAN_PITCH = Math.tan(CAM_PITCH)
 const VERTICAL_FILTER_M = 5.5
+
+// Active dynamic camera parameters (updated smoothly per-frame by AssistCanvas based on ego speed)
+let activeCamBack = CAM_BACK
+let activeCamHeight = CAM_HEIGHT
+let activeCosPitch = Math.cos(CAM_PITCH)
+let activeSinPitch = Math.sin(CAM_PITCH)
+let activeTanPitch = Math.tan(CAM_PITCH)
+
+/** Sets speed-adaptive camera parameters for the current AssistCanvas frame. */
+export function setDynamicCamera(camBack: number, camHeight: number, camPitch: number): void {
+  activeCamBack = camBack
+  activeCamHeight = camHeight
+  activeCosPitch = Math.cos(camPitch)
+  activeSinPitch = Math.sin(camPitch)
+  activeTanPitch = Math.tan(camPitch)
+}
+
+/** Resets camera parameters back to baseline static defaults. */
+export function resetDynamicCamera(): void {
+  setDynamicCamera(CAM_BACK, CAM_HEIGHT, CAM_PITCH)
+}
+
+/** Computes speed-adaptive lookahead camera offsets (closer & steeper at low speed, extended horizon on motorways). */
+export function targetDynamicCameraForSpeed(speedMs: number): { back: number; height: number; pitch: number } {
+  const spd = Math.abs(speedMs || 0)
+  // Smooth 0..1 blend from 10 m/s (36 km/h) to 25 m/s (90 km/h)
+  const t = Math.max(0, Math.min(1, (spd - 10) / 15))
+  return {
+    back: CAM_BACK - 1.2 + t * 4.4,
+    height: CAM_HEIGHT + 0.35 - t * 0.65,
+    pitch: CAM_PITCH + 0.014 - t * 0.032,
+  }
+}
 
 const projScratch: SpineProjection = { s: 0, lateral: 0, up: 0, tangentYaw: 0 }
 const beforeSpineScratch: SpineSample = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
@@ -79,7 +124,7 @@ const afterSpineScratch: SpineSample = { right: 0, up: 0, forward: 0, nx: 0, nz:
 
 /** Computes the screen-space Y coordinate of the true level horizon (`forward -> ∞, up = 0`). */
 export function computeHorizonY(width: number, height: number): number {
-  return height * CAM_CENTER_Y_RATIO - TAN_PITCH * (width * CAM_FOCAL_RATIO)
+  return height * CAM_CENTER_Y_RATIO - activeTanPitch * (width * CAM_FOCAL_RATIO)
 }
 
 /**
@@ -121,14 +166,14 @@ export function projectEgoInto(
   height: number,
   out: ProjectedPoint,
 ): boolean {
-  const depth = forward + CAM_BACK
+  const depth = forward + activeCamBack
   if (depth <= 1.2) return false
 
-  const yRel = up - CAM_HEIGHT
-  const zCam = depth * COS_PITCH - yRel * SIN_PITCH
+  const yRel = up - activeCamHeight
+  const zCam = depth * activeCosPitch - yRel * activeSinPitch
   if (zCam <= 0.8) return false
 
-  const yCam = yRel * COS_PITCH + depth * SIN_PITCH
+  const yCam = yRel * activeCosPitch + depth * activeSinPitch
   const scale = (width * CAM_FOCAL_RATIO) / zCam
   out.x = width * 0.5 + right * scale
   out.y = height * CAM_CENTER_Y_RATIO - yCam * scale
@@ -246,6 +291,11 @@ export function analyzeAssistScene(
     }
 
     const relYaw = normalizeAngle((v.heading - headingTurns) * TWO_PI)
+    const parked = (v.flags & TRAFFIC_FLAG_PARKED) !== 0 || v.kind >= TRAFFIC_KIND_PARKED_CAR
+    const isTrailer =
+      (v.flags & TRAFFIC_FLAG_TRAILER) !== 0 ||
+      v.kind === TRAFFIC_KIND_TRAILER ||
+      v.kind === TRAFFIC_KIND_PARKED_TRAILER
     vehicles.push({
       id: v.id,
       right,
@@ -256,11 +306,12 @@ export function analyzeAssistScene(
       height: v.height || 1.6,
       length: v.length || 4.6,
       kind: v.kind,
-      braking: (v.flags & 1) !== 0,
-      leftBlinker: (v.flags & 2) !== 0,
-      rightBlinker: (v.flags & 4) !== 0,
-      headlights: (v.flags & 8) !== 0,
-      parked: (v.flags & 16) !== 0,
+      braking: (v.flags & TRAFFIC_FLAG_BRAKING) !== 0,
+      leftBlinker: (v.flags & TRAFFIC_FLAG_LEFT_BLINKER) !== 0,
+      rightBlinker: (v.flags & TRAFFIC_FLAG_RIGHT_BLINKER) !== 0,
+      headlights: !parked,
+      parked,
+      isTrailer,
       isPlayer: false,
       roadS,
       roadLateral,
@@ -299,12 +350,13 @@ export function analyzeAssistScene(
       width: 2.55,
       height: 3.9,
       length: 7.2,
-      kind: 1,
+      kind: TRAFFIC_KIND_TRUCK,
       braking: false,
       leftBlinker: false,
       rightBlinker: false,
       headlights: true,
       parked: false,
+      isTrailer: false,
       isPlayer: true,
       roadS,
       roadLateral,
@@ -331,13 +383,16 @@ export function analyzeAssistScene(
       tangentYaw = projScratch.tangentYaw
     }
     const sameDirection = Math.abs(normalizeAngle(v.relYaw - tangentYaw)) < Math.PI * 0.45
-    if (sameDirection && vS > 4 && vS < 105 && Math.abs(vLat) < 2.2) {
+    // Parked roadside vehicles only trigger lead lock if directly blocking our lane ahead at close range
+    const leadAllowed = !v.parked || (Math.abs(vLat) < 1.3 && vS < 42)
+    if (leadAllowed && sameDirection && vS > 4 && vS < 105 && Math.abs(vLat) < 2.2) {
       if (!leadVehicle || vS < leadRoadS) {
         leadVehicle = v
         leadRoadS = vS
       }
     }
-    if (vS >= -16 && vS <= 7.5 && Math.abs(vLat) >= 1.9 && Math.abs(vLat) <= 6.2) {
+    // Parked roadside cars never trigger moving blind-spot warnings
+    if (!v.parked && vS >= -16 && vS <= 7.5 && Math.abs(vLat) >= 1.9 && Math.abs(vLat) <= 6.2) {
       if (vLat < 0) leftBlindSpot = true
       else rightBlindSpot = true
     }
@@ -416,6 +471,96 @@ export function analyzeAssistScene(
   const result: AssistAnalysis = { vehicles, leadVehicle, leftBlindSpot, rightBlindSpot, aheadSemaphore }
   cachedScene = { px, py, pz, headingTurns, traffic, nearbyPlayers, semaphores, spineHash: sHash, wantLeft, result }
   return result
+}
+
+/**
+ * Evaluates Forward Collision Warning (FCW) severity using Time-To-Collision (TTC) and closing speed.
+ * Returns `'danger'` (L3 red), `'caution'` (L2 amber), or `'none'`.
+ */
+export function computeFcwLevel(
+  egoSpeedMs: number,
+  leadSpeedMs: number,
+  gapMetres: number,
+  playerBraking: boolean,
+): FcwLevel {
+  if (!Number.isFinite(egoSpeedMs) || !Number.isFinite(gapMetres) || gapMetres <= 0 || egoSpeedMs < 4.2) {
+    return 'none'
+  }
+  const closing = egoSpeedMs - Math.max(0, Number.isFinite(leadSpeedMs) ? leadSpeedMs : 0)
+  if (closing <= 1.2) {
+    // Even without fast closing, warn if tailgating tightly at highway speed
+    if (egoSpeedMs > 16 && gapMetres < 11) return 'caution'
+    return 'none'
+  }
+  const ttc = gapMetres / closing
+  if ((!playerBraking && ttc < 2.0) || (gapMetres < 9.5 && closing > 2.5)) {
+    return 'danger'
+  }
+  if (ttc < 3.6 || (gapMetres < 16 && closing > 1.8)) {
+    return 'caution'
+  }
+  return 'none'
+}
+
+/**
+ * Evaluates Lane Departure Warning (LDW) side when drifting across a lane line at highway speed (>= 55 km/h)
+ * without activating the corresponding turn signal and outside junctions/roundabouts.
+ */
+export function evaluateLdw(
+  enabled: boolean,
+  egoSpeedMs: number,
+  leftBlinker: boolean,
+  rightBlinker: boolean,
+  hazard: boolean,
+  inJunction: boolean,
+  laneCenterOffsetM: number | null,
+  laneWidthM = 3.75,
+): 'left' | 'right' | null {
+  if (!enabled || hazard || inJunction || egoSpeedMs < 15.2 || laneCenterOffsetM === null) return null
+  if (!Number.isFinite(laneCenterOffsetM) || laneWidthM < 2.6) return null
+  const halfLane = laneWidthM * 0.5
+  const absOff = Math.abs(laneCenterOffsetM)
+  // Trigger only in the encroachment band (34%..66% of lane width off center) so deliberate completed changes clear
+  if (absOff < halfLane * 0.68 || absOff > halfLane * 1.25) return null
+  if (laneCenterOffsetM < 0 && !leftBlinker) return 'left'
+  if (laneCenterOffsetM > 0 && !rightBlinker) return 'right'
+  return null
+}
+
+/**
+ * Returns true when approaching a red signal at speed with short stopping distance and no active braking.
+ */
+export function evaluateRedLightBrakeHint(
+  semaphoreState: number | null | undefined,
+  distanceM: number | null | undefined,
+  egoSpeedMs: number,
+  playerBraking: boolean,
+): boolean {
+  if (semaphoreState !== 1 || playerBraking || distanceM == null || !Number.isFinite(distanceM)) return false
+  return distanceM > 4 && distanceM < 58 && egoSpeedMs > 10.5
+}
+
+/**
+ * Determines whether the blue 3D navigation guide ribbon should be shown.
+ * Suppresses the ribbon in non-road areas (depots/yards, garages, repair shops, rest/fuel/parking areas),
+ * when off-route or misaligned with the route, when no navigation route is active, and when reversing.
+ */
+export function shouldShowNavRibbon(params: {
+  hasNavPath: boolean
+  isReversing: boolean
+  routeWeight: number
+  routeEndS: number
+  hasRealTiles: boolean
+  isOnRealRoad: boolean
+  preview?: boolean
+}): boolean {
+  const { hasNavPath, isReversing, routeWeight, routeEndS, hasRealTiles, isOnRealRoad, preview = false } = params
+  if (!hasNavPath || isReversing) return false
+  if (preview) return true
+  if (hasRealTiles && !isOnRealRoad) return false
+  if (routeWeight < 0.55) return false
+  if (Number.isFinite(routeEndS) && routeEndS < 2.0) return false
+  return true
 }
 
 /** Generates reverse-gear curved wheel trajectory polylines (left & right wheel tracks). */

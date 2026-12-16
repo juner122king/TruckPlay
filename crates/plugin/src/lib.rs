@@ -161,6 +161,8 @@ unsafe fn shutdown() {
         bridge.plugin.cluster_frame.store(0, std::sync::atomic::Ordering::Release);
         bridge.plugin.cluster_supported.store(0, std::sync::atomic::Ordering::Release);
         bridge.plugin.cluster_page.store(0, std::sync::atomic::Ordering::Release);
+        bridge.plugin.cluster_page_frame.store(0, std::sync::atomic::Ordering::Release);
+        bridge.plugin.cluster_page_views.store(0, std::sync::atomic::Ordering::Release);
         bridge.plugin.pointer.active.store(0, std::sync::atomic::Ordering::Release);
     }
     // Give any render-thread call that is still inside a detour time to return before the DLL can be unloaded.

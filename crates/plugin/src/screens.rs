@@ -440,9 +440,24 @@ fn register_kept_view(view: &ID3D11ShaderResourceView, texture: ID3D11Texture2D,
             log!("cluster: slot {slot} texture view registered ({} kept)", kept.0.len());
         }
         KeptKind::ClusterPageMark { page } => {
+            update_cluster_page_views(&kept.0);
             log!("cluster: page marker {page} view registered");
         }
         KeptKind::CabMark | KeptKind::ParkingMark => {}
+    }
+}
+
+fn update_cluster_page_views(kept: &[KeptView]) {
+    let mut mask = 0u8;
+    for entry in kept {
+        if let KeptKind::ClusterPageMark { page } = entry.kind
+            && (1..=8).contains(&page)
+        {
+            mask |= 1 << (page - 1);
+        }
+    }
+    if let Some(bridge) = bridge::get() {
+        store_u32_if_changed(&bridge.plugin.cluster_page_views, mask.count_ones());
     }
 }
 
@@ -637,6 +652,7 @@ fn release_views() {
         }
         KEPT_COUNT.store(new_len, Ordering::Release);
         VIEW_BLOOM.store(bloom, Ordering::Release);
+        update_cluster_page_views(&kept.0);
     }
 }
 

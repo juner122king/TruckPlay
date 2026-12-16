@@ -31,7 +31,7 @@ pub fn bridge_name() -> String {
     format!("Local\\WestPlay.Bridge.v{BRIDGE_VERSION}")
 }
 pub const BRIDGE_MAGIC: u32 = u32::from_le_bytes(*b"WPB7");
-pub const BRIDGE_VERSION: u32 = 37;
+pub const BRIDGE_VERSION: u32 = 38;
 
 /// Size of the app's frames, and the base size of the screen textures in the mod (`westplay_setup::game_mod`
 /// builds them from these).
@@ -441,6 +441,10 @@ pub struct PluginBlock {
     pub cluster_supported: AtomicU32,
     /// Most recently observed native dashboard page group (`1..=8` for `id: 100..=800`, 0 = unknown).
     pub cluster_page: AtomicU32,
+    /// Game frame (`heartbeat` value) in which any native dashboard page-ID marker (`cluster_page_1..=8`) was last drawn.
+    pub cluster_page_frame: AtomicU64,
+    /// Number of distinct `ClusterPageMark` views currently registered for the active dashboard (`0..=8`).
+    pub cluster_page_views: AtomicU32,
     /// Incremented every time the player presses the game's Dashboard Display Mode switch key (via keyboard,
     /// steering wheel, or gamepad).
     pub cluster_cycle_presses: AtomicU32,

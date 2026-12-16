@@ -1,3 +1,4 @@
+import { resolveEffectiveAccent } from '../clusterMeta'
 import { ClusterManeuverGlyph, MusicNoteGlyph } from '../components/ClusterGlyphs'
 import { DialGauge, SpeedLimitSign } from '../components/DialGauge'
 import { GearBadge } from '../components/GearBadge'
@@ -154,6 +155,7 @@ export function DialsView({ state, preview = false, sweepProgress = null }: Prop
   }
 
   const evPower = Math.round(((t.effectiveThrottle ?? 0) - (t.effectiveBrake ?? 0) * 0.65) * 420)
+  const effectiveAccent = resolveEffectiveAccent(settings, truck)
 
   return (
     <div className="cl-dials-layout">
@@ -162,7 +164,7 @@ export function DialsView({ state, preview = false, sweepProgress = null }: Prop
           value={spd}
           max={maxSpd}
           label={speedUnit(mph)}
-          accent={settings.accentColor}
+          accent={effectiveAccent}
           style={settings.gaugeStyle}
           sweepProgress={sweepProgress}
           targetValue={cruiseSpd}
@@ -181,7 +183,7 @@ export function DialsView({ state, preview = false, sweepProgress = null }: Prop
             displayValue={String(evPower)}
             label="kW"
             sublabel={evPower < 0 ? (zh ? '能量回收' : 'REGEN') : zh ? '电驱输出' : 'POWER'}
-            accent={settings.accentColor}
+            accent={effectiveAccent}
             style={settings.gaugeStyle}
             sweepProgress={sweepProgress}
             badge={settings.showGear ? gearText : null}
@@ -193,7 +195,7 @@ export function DialsView({ state, preview = false, sweepProgress = null }: Prop
             value={Math.round(t.engineRpm)}
             max={rpm.maxRpm}
             label="×100 RPM"
-            accent={settings.accentColor}
+            accent={effectiveAccent}
             style={settings.gaugeStyle}
             sweepProgress={sweepProgress}
             ecoBand={rpm.ecoBand}

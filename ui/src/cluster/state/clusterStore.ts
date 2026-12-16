@@ -7,6 +7,9 @@ import {
   GAMEPLAY_EVENT_JOB_DELIVERED,
   GAMEPLAY_EVENT_TOLLGATE_PAID,
   GAMEPLAY_EVENT_TRAIN_USED,
+  TRAFFIC_KIND_CAR,
+  TRAFFIC_KIND_TRUCK,
+  TRAFFIC_KIND_VAN,
   type ClusterDesign,
   type ClusterMediaSnapshot,
   type ClusterNavSnapshot,
@@ -26,6 +29,7 @@ import {
   postToHost,
   subscribeHostMessages,
 } from '../../shared/host'
+import { migrateClusterDesign, normalizeEnabledDesigns } from '../clusterMeta'
 
 export { computeClusterMediaPosition as computeMediaPosition }
 
@@ -69,6 +73,16 @@ export const assistLiveRef: AssistLiveData = {
   version: 0,
 }
 
+export interface AssistVisualAlert {
+  source: 'fcw' | 'blindSpotBlinker' | 'ldw' | 'redLight'
+  tier: 2 | 3
+  side?: 'left' | 'right' | null
+  titleZh: string
+  titleEn: string
+  subtitleZh?: string
+  subtitleEn?: string
+}
+
 export interface ClusterState {
   connected: boolean
   devPreview?: boolean
@@ -99,7 +113,20 @@ export interface ClusterState {
   mediaIsDemo?: boolean
   nav: ClusterNavSnapshot | null
   notifications: ClusterNotificationItem[]
+  /** Trip A (current session / manually resettable, persisted across restarts). */
   trip: TripStats
+  /** Trip B (long-haul cumulative / manually resettable, persisted across restarts). */
+  tripB: TripStats
+  /** Smoothed road slope percentage derived from `telemetry.pitch` (positive = uphill). */
+  roadGradePct: number
+  /** Rolling-window instantaneous fuel consumption (L/100km when moving, null when idling or EV). */
+  instantFuelL100: number | null
+  /** Rolling-window instantaneous fuel flow (L/h when engine running & near-stationary, null otherwise). */
+  instantFuelLh: number | null
+  /** Debounced optical night color-temperature state (hysteresis prevents tunnel flicker). */
+  nightMode: boolean
+  /** Active high-priority visual ADAS alert fed from AssistCanvas only when severity changes. */
+  assistAlert: AssistVisualAlert | null
   engineStartedAt: number
   electricsTurnedOnAt: number
   startupActive?: boolean
@@ -154,8 +181,47 @@ export const EMPTY_TELEMETRY: Telemetry = {
 const STARTUP_DURATION_MS = 2800
 const STARTUP_FADE_MS = STARTUP_DURATION_MS - 600
 const OIL_GRACE_MS = 4000
+const NIGHT_HYSTERESIS_MS = 1500
+const TRIP_STORAGE_KEY = 'westplay.cluster.trips.v1'
+const TRIP_PERSIST_INTERVAL_MS = 5000
 const DEMO_STEER_CURV_GAIN = 0.025
 const DEMO_TWO_PI = Math.PI * 2
+
+export const EMPTY_TRIP_STATS: TripStats = { distanceKm: 0, fuelUsedL: 0, elapsedSeconds: 0, maxSpeedKmh: 0 }
+
+function loadPersistedTrips(): { trip: TripStats; tripB: TripStats } {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return { trip: { ...EMPTY_TRIP_STATS }, tripB: { ...EMPTY_TRIP_STATS } }
+    }
+    const raw = localStorage.getItem(TRIP_STORAGE_KEY)
+    if (!raw) return { trip: { ...EMPTY_TRIP_STATS }, tripB: { ...EMPTY_TRIP_STATS } }
+    const parsed = JSON.parse(raw) as { a?: Partial<TripStats>; b?: Partial<TripStats> }
+    const sanitize = (t?: Partial<TripStats>): TripStats => ({
+      distanceKm:
+        typeof t?.distanceKm === 'number' && Number.isFinite(t.distanceKm) && t.distanceKm >= 0 ? t.distanceKm : 0,
+      fuelUsedL: typeof t?.fuelUsedL === 'number' && Number.isFinite(t.fuelUsedL) && t.fuelUsedL >= 0 ? t.fuelUsedL : 0,
+      elapsedSeconds:
+        typeof t?.elapsedSeconds === 'number' && Number.isFinite(t.elapsedSeconds) && t.elapsedSeconds >= 0
+          ? t.elapsedSeconds
+          : 0,
+      maxSpeedKmh:
+        typeof t?.maxSpeedKmh === 'number' && Number.isFinite(t.maxSpeedKmh) && t.maxSpeedKmh >= 0 ? t.maxSpeedKmh : 0,
+    })
+    return { trip: sanitize(parsed.a), tripB: sanitize(parsed.b) }
+  } catch {
+    return { trip: { ...EMPTY_TRIP_STATS }, tripB: { ...EMPTY_TRIP_STATS } }
+  }
+}
+
+function savePersistedTrips(trip: TripStats, tripB: TripStats): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.setItem(TRIP_STORAGE_KEY, JSON.stringify({ a: trip, b: tripB }))
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
 
 function demoPoseOnArc(
   px: number,
@@ -317,8 +383,8 @@ export function createDemoState(overrides?: Partial<ClusterState>): ClusterState
         width: 2.0,
         height: 1.55,
         length: 4.6,
-        kind: 0,
-        flags: 8,
+        kind: TRAFFIC_KIND_CAR,
+        flags: 0,
       },
       {
         id: 102,
@@ -331,8 +397,8 @@ export function createDemoState(overrides?: Partial<ClusterState>): ClusterState
         width: 2.55,
         height: 3.9,
         length: 6.8,
-        kind: 1,
-        flags: 8,
+        kind: TRAFFIC_KIND_TRUCK,
+        flags: 0,
       },
       {
         id: 103,
@@ -345,8 +411,8 @@ export function createDemoState(overrides?: Partial<ClusterState>): ClusterState
         width: 1.9,
         height: 1.5,
         length: 4.4,
-        kind: 0,
-        flags: 8,
+        kind: TRAFFIC_KIND_CAR,
+        flags: 0,
       },
       {
         id: 104,
@@ -356,11 +422,11 @@ export function createDemoState(overrides?: Partial<ClusterState>): ClusterState
         heading: oncoming.heading,
         speed: 21.0,
         accel: 0,
-        width: 2.0,
-        height: 1.6,
-        length: 4.7,
-        kind: 5,
-        flags: 8,
+        width: 2.1,
+        height: 2.3,
+        length: 5.4,
+        kind: TRAFFIC_KIND_VAN,
+        flags: 0,
       },
     ],
     routeId: null,
@@ -406,6 +472,12 @@ export function createDemoState(overrides?: Partial<ClusterState>): ClusterState
     },
     notifications: [],
     trip: { distanceKm: 184.6, fuelUsedL: 57.4, elapsedSeconds: 8340, maxSpeedKmh: 90 },
+    tripB: { distanceKm: 2418.2, fuelUsedL: 749.6, elapsedSeconds: 106_200, maxSpeedKmh: 92 },
+    roadGradePct: 1.9,
+    instantFuelL100: 29.4,
+    instantFuelLh: null,
+    nightMode: true,
+    assistAlert: null,
     engineStartedAt: now - 60_000,
     electricsTurnedOnAt: now - 60_000,
     startupActive: false,
@@ -672,41 +744,165 @@ export function formatFuelVolume(liters: number, mph: boolean): { value: string;
   return { value: liters.toFixed(1), unit: 'L' }
 }
 
+/** Converts SCS `pitch` (turns, nose-up positive) to road grade percentage (`tan(2π·pitch) × 100`), clamped to ±25%. */
+export function computeRoadGradePct(pitchTurns: number): number {
+  if (!Number.isFinite(pitchTurns)) return 0
+  const rad = pitchTurns * DEMO_TWO_PI
+  const pct = Math.tan(Math.max(-0.25, Math.min(0.25, rad))) * 100
+  return Math.max(-25, Math.min(25, pct))
+}
+
+/** Formats road grade percentage for HUD display; returns `null` on nearly flat terrain (`|grade| < 0.8%`). */
+export function formatRoadGrade(gradePct: number): { dir: 'up' | 'down'; label: string } | null {
+  if (!Number.isFinite(gradePct) || Math.abs(gradePct) < 0.8) return null
+  const up = gradePct > 0
+  const abs = Math.abs(gradePct).toFixed(1)
+  return { dir: up ? 'up' : 'down', label: `${up ? '+' : '-'}${abs}%` }
+}
+
+/** Evaluates whether raw telemetry indicates optical night conditions (lowBeam + evening/night hours, or lowBeam alone). */
+export function isRawNightCondition(
+  settings: Pick<ClusterSettings, 'nightDimming'>,
+  telemetry: Pick<Telemetry, 'lowBeam' | 'gameTime' | 'multiplayerTimeOffset'>,
+): boolean {
+  if (!settings.nightDimming) return false
+  if (!telemetry.lowBeam) return false
+  const clockMin = ((Math.floor(telemetry.gameTime + telemetry.multiplayerTimeOffset) % 1440) + 1440) % 1440
+  const isEveningOrNight = clockMin >= 19 * 60 + 30 || clockMin < 6 * 60
+  return isEveningOrNight || telemetry.lowBeam
+}
+
 export type GlobalClusterAlert = {
-  source: 'gameplay' | 'speedCamera' | 'reverse'
+  source:
+    | 'airEmergency'
+    | 'brakeOverheat'
+    | 'engineCritical'
+    | 'assist'
+    | 'gameplay'
+    | 'speedCamera'
+    | 'speedDrop'
+    | 'fatigue'
+    | 'brakeWarm'
+    | 'reverse'
+  /** Pure-visual severity tier: 3 = Critical (red pill + edge glow), 2 = Warning (amber), 1 = Info/Success. */
+  tier: 1 | 2 | 3
   kind: 'info' | 'warn' | 'danger' | 'success'
+  edgeGlow?: 'red' | 'amber' | null
   title: string
   subtitle?: string
   key: string
 }
 
 /**
- * Resolves the highest-priority global top-center alert pill:
- * 1. Active gameplay notification (fine, toll, ferry, train, job delivery) when enabled
- * 2. Upcoming speed camera within 450m
- * 3. Reverse gear engaged
+ * Resolves the highest-priority global pure-visual alert pill (zero audio chimes):
+ * L3 Critical: emergency air brake pressure, severe brake overheat, coolant/oil critical, high-risk ADAS (FCW / blind-spot blinker)
+ * L2 Warning: speed camera (< 450m), warn/danger gameplay/cargo-damage events, sharp speed-limit drop, reverse gear, fatigue (< 60m), warm brakes, LDW/red-light
+ * L1 Info: routine gameplay notifications (toll, ferry, train, job delivered)
  */
 export function resolveGlobalClusterAlert(
-  state: Pick<ClusterState, 'notifications' | 'nav' | 'telemetry' | 'settings' | 'mph' | 'language'>,
+  state: Pick<
+    ClusterState,
+    | 'notifications'
+    | 'nav'
+    | 'telemetry'
+    | 'settings'
+    | 'mph'
+    | 'language'
+    | 'engineStartedAt'
+    | 'oilGraceElapsed'
+    | 'nowMs'
+  > & { assistAlert?: AssistVisualAlert | null },
 ): GlobalClusterAlert | null {
-  const { notifications, nav, telemetry, settings, mph, language } = state
+  const { notifications, nav, telemetry, settings, mph, language, assistAlert } = state
   const zh = isZhLang(language)
 
+  // ── L3 Critical (Red) ───────────────────────────────────────────────────────
+  if (telemetry.electricEnabled && telemetry.brakeAirPressureEmergency) {
+    return {
+      source: 'airEmergency',
+      tier: 3,
+      kind: 'danger',
+      edgeGlow: 'red',
+      title: zh ? '制动气压紧急过低' : 'Emergency Low Air Pressure',
+      subtitle: zh ? '驻车制动即将锁止，请立即靠边打气' : 'Spring brakes imminent — pull over',
+      key: 'air-emergency',
+    }
+  }
+
+  if (assistAlert && assistAlert.tier === 3) {
+    return {
+      source: 'assist',
+      tier: 3,
+      kind: 'danger',
+      edgeGlow: 'red',
+      title: zh ? assistAlert.titleZh : assistAlert.titleEn,
+      subtitle: zh ? assistAlert.subtitleZh : assistAlert.subtitleEn,
+      key: `assist-${assistAlert.source}-${assistAlert.side ?? 'c'}`,
+    }
+  }
+
+  const brakeTemp = telemetry.brakeTemperature ?? 0
+  if (telemetry.electricEnabled && brakeTemp >= 380) {
+    const fmt = formatTemperature(brakeTemp, mph)
+    return {
+      source: 'brakeOverheat',
+      tier: 3,
+      kind: 'danger',
+      edgeGlow: 'red',
+      title: `${zh ? '制动器严重过热' : 'Brake Overheat'} · ${fmt.value}${fmt.unit}`,
+      subtitle: zh ? '请改用缓速器或发动机制动' : 'Use retarder or engine brake',
+      key: 'brake-overheat',
+    }
+  }
+
+  const oilCritical =
+    state.oilGraceElapsed !== undefined
+      ? Boolean(
+          telemetry.electricEnabled && telemetry.engineEnabled && telemetry.oilPressureWarning && state.oilGraceElapsed,
+        )
+      : showOilPressureWarning(telemetry, state.engineStartedAt ?? 0, state.nowMs ?? Date.now())
+  if (telemetry.electricEnabled && (telemetry.waterTemperatureWarning || oilCritical)) {
+    return {
+      source: 'engineCritical',
+      tier: 3,
+      kind: 'danger',
+      edgeGlow: 'red',
+      title: telemetry.waterTemperatureWarning
+        ? zh
+          ? '冷却液温度过高'
+          : 'Coolant Overheat'
+        : zh
+          ? '机油压力过低'
+          : 'Low Oil Pressure',
+      subtitle: zh ? '请减速检查车辆状态' : 'Reduce load and check diagnostics',
+      key: telemetry.waterTemperatureWarning ? 'water-critical' : 'oil-critical',
+    }
+  }
+
+  // ── L2 Important Warnings (Amber / Red Camera) ──────────────────────────────
   if (settings.showNotifications && notifications.length > 0) {
     const latest = notifications[notifications.length - 1]
-    return {
-      source: 'gameplay',
-      kind: latest.kind,
-      title: latest.title,
-      subtitle: latest.subtitle,
-      key: `gameplay-${latest.id}`,
+    if (latest.kind === 'danger' || latest.kind === 'warn') {
+      return {
+        source: 'gameplay',
+        tier: 2,
+        kind: latest.kind,
+        edgeGlow: latest.kind === 'danger' ? 'red' : 'amber',
+        title: latest.title,
+        subtitle: latest.subtitle,
+        key: `gameplay-${latest.id}`,
+      }
     }
   }
 
   if (nav?.speedCameraDistance != null && nav.speedCameraDistance > 0 && nav.speedCameraDistance < 450) {
     return {
       source: 'speedCamera',
+      tier: 2,
       kind: 'danger',
+      edgeGlow: isOverspeed(telemetry.speed, nav.speedCameraLimit ?? telemetry.navigationSpeedLimit, mph)
+        ? 'red'
+        : 'amber',
       title: `${zh ? '测速拍照' : 'Speed Camera'} · ${formatDistance(nav.speedCameraDistance, mph)}`,
       subtitle:
         nav.speedCameraLimit && nav.speedCameraLimit > 0
@@ -716,13 +912,86 @@ export function resolveGlobalClusterAlert(
     }
   }
 
+  if (assistAlert && assistAlert.tier === 2) {
+    return {
+      source: 'assist',
+      tier: 2,
+      kind: 'warn',
+      edgeGlow: 'amber',
+      title: zh ? assistAlert.titleZh : assistAlert.titleEn,
+      subtitle: zh ? assistAlert.subtitleZh : assistAlert.subtitleEn,
+      key: `assist-${assistAlert.source}-${assistAlert.side ?? 'c'}`,
+    }
+  }
+
+  if (
+    settings.showSpeedLimit &&
+    nav?.nextSpeedLimit != null &&
+    nav.nextSpeedLimit > 0 &&
+    telemetry.navigationSpeedLimit > 0 &&
+    telemetry.navigationSpeedLimit - nav.nextSpeedLimit >= 5.5 &&
+    Math.abs(telemetry.speed) > nav.nextSpeedLimit + 2.5
+  ) {
+    return {
+      source: 'speedDrop',
+      tier: 2,
+      kind: 'warn',
+      edgeGlow: null,
+      title: `${zh ? '前方限速降至' : 'Speed Limit Drops to'} ${speedValue(nav.nextSpeedLimit, mph)} ${speedUnit(mph)}`,
+      subtitle: zh ? '请提前收油减速' : 'Prepare to slow down',
+      key: `speed-drop-${Math.round(nav.nextSpeedLimit)}`,
+    }
+  }
+
   if (telemetry.gear < 0) {
     return {
       source: 'reverse',
+      tier: 2,
       kind: 'warn',
+      edgeGlow: null,
       title: zh ? 'R · 倒车中' : 'R · Reverse',
       subtitle: zh ? '注意车尾与盲区' : 'Check mirrors & rear',
       key: 'reverse-gear',
+    }
+  }
+
+  const restMin = telemetry.nextRestStop ?? 0
+  if (telemetry.electricEnabled && telemetry.engineEnabled && restMin > 0 && restMin <= 60) {
+    return {
+      source: 'fatigue',
+      tier: 2,
+      kind: 'warn',
+      edgeGlow: null,
+      title: `${zh ? '疲劳提醒 · 距休息' : 'Rest Required in'} ${formatDuration(restMin * 60)}`,
+      subtitle: zh ? '请留意沿途服务区或停车点' : 'Plan a rest stop soon',
+      key: 'fatigue-warn',
+    }
+  }
+
+  if (telemetry.electricEnabled && brakeTemp >= 260) {
+    const fmt = formatTemperature(brakeTemp, mph)
+    return {
+      source: 'brakeWarm',
+      tier: 2,
+      kind: 'warn',
+      edgeGlow: null,
+      title: `${zh ? '制动温度偏高' : 'Brakes Warm'} · ${fmt.value}${fmt.unit}`,
+      subtitle: zh ? '建议配合缓速器控速' : 'Assist with retarder',
+      key: 'brake-warm',
+    }
+  }
+
+  // ── L1 Routine Info / Success ───────────────────────────────────────────────
+  if (settings.showNotifications && notifications.length > 0) {
+    const latest = notifications[notifications.length - 1]
+    return {
+      source: 'gameplay',
+      tier: 1,
+      kind: latest.kind,
+      edgeGlow: null,
+      title: latest.title,
+      subtitle: latest.subtitle,
+      key: `gameplay-${latest.id}`,
     }
   }
 
@@ -1289,7 +1558,12 @@ function createInitialState(inHost: boolean): ClusterState {
       mediaIsDemo: false,
       nav: null,
       notifications: [],
-      trip: { distanceKm: 0, fuelUsedL: 0, elapsedSeconds: 0, maxSpeedKmh: 0 },
+      ...loadPersistedTrips(),
+      roadGradePct: 0,
+      instantFuelL100: null,
+      instantFuelLh: null,
+      nightMode: false,
+      assistAlert: null,
       engineStartedAt: 0,
       electricsTurnedOnAt: 0,
       startupActive: false,
@@ -1317,6 +1591,44 @@ let notifId = 1
 let lastOdometer: number | null = null
 let lastFuel: number | null = null
 let lastTickMs = Date.now()
+let lastTripPersistMs = 0
+let lastCargoDamage: number | null = null
+let nightPendingTarget: boolean | null = null
+let nightPendingSince = 0
+let fuelWindowDistKm = 0
+let fuelWindowFuelL = 0
+let fuelWindowSec = 0
+
+/**
+ * Updates the active visual ADAS alert (from AssistCanvas rAF) with strict equality gating
+ * so React only re-renders on actual severity/source transitions (0 re-renders in steady state).
+ */
+export function setAssistVisualAlert(next: AssistVisualAlert | null): void {
+  const prev = useClusterStore.getState().assistAlert
+  if (prev === next) return
+  if (
+    prev &&
+    next &&
+    prev.source === next.source &&
+    prev.tier === next.tier &&
+    prev.side === next.side &&
+    prev.titleZh === next.titleZh &&
+    prev.subtitleZh === next.subtitleZh
+  ) {
+    return
+  }
+  useClusterStore.setState({ assistAlert: next })
+}
+
+/** Resets Trip A, Trip B, or both, persisting immediately to localStorage. */
+export function resetClusterTripStats(target: 'a' | 'b' | 'all' = 'a'): void {
+  const prev = useClusterStore.getState()
+  const trip = target === 'a' || target === 'all' ? { ...EMPTY_TRIP_STATS } : prev.trip
+  const tripB = target === 'b' || target === 'all' ? { ...EMPTY_TRIP_STATS } : prev.tripB
+  savePersistedTrips(trip, tripB)
+  lastTripPersistMs = Date.now()
+  useClusterStore.setState({ trip, tripB })
+}
 
 let startupFadeTimer: ReturnType<typeof setTimeout> | null = null
 let startupEndTimer: ReturnType<typeof setTimeout> | null = null
@@ -1623,10 +1935,21 @@ export function applyClusterHostMessage(msg: HostMessage, now = Date.now()): voi
         changed = true
       }
       if (msg.cluster) {
-        patch.settings = { ...DEFAULT_CLUSTER_SETTINGS, ...msg.cluster }
+        const merged = { ...DEFAULT_CLUSTER_SETTINGS, ...msg.cluster }
+        const activeDesign = migrateClusterDesign(merged.activeDesign) ?? DEFAULT_CLUSTER_SETTINGS.activeDesign
+        const enabledDesigns = normalizeEnabledDesigns(merged.enabledDesigns ?? CLUSTER_DESIGNS)
+        patch.settings = { ...merged, activeDesign, enabledDesigns }
+        if (!merged.nightDimming && prev.nightMode) {
+          patch.nightMode = false
+          nightPendingTarget = null
+        }
         changed = true
       }
       if (changed) useClusterStore.setState(patch)
+      return
+    }
+    case 'clusterTripReset': {
+      resetClusterTripStats(msg.target)
       return
     }
     case 'clusterProfile': {
@@ -1701,8 +2024,92 @@ export function applyClusterHostMessage(msg: HostMessage, now = Date.now()): voi
             maxSpeedKmh: Math.max(prev.trip.maxSpeedKmh, kmh),
           }
         : prev.trip
+      const tripBChanged = distDelta > 0 || fuelDelta > 0 || elapsedDelta > 0 || kmh > prev.tripB.maxSpeedKmh
+      const tripB = tripBChanged
+        ? {
+            distanceKm: prev.tripB.distanceKm + distDelta,
+            fuelUsedL: prev.tripB.fuelUsedL + fuelDelta,
+            elapsedSeconds: prev.tripB.elapsedSeconds + elapsedDelta,
+            maxSpeedKmh: Math.max(prev.tripB.maxSpeedKmh, kmh),
+          }
+        : prev.tripB
+      if ((tripChanged || tripBChanged) && now - lastTripPersistMs >= TRIP_PERSIST_INTERVAL_MS) {
+        savePersistedTrips(trip, tripB)
+        lastTripPersistMs = now
+      }
 
-      const notifications = pruneExpiredNotifications(prev.notifications, now)
+      // Smoothed road grade percentage (EMA)
+      const rawGrade = computeRoadGradePct(t.pitch)
+      const nextGrade =
+        Math.abs(rawGrade - prev.roadGradePct) < 0.02
+          ? rawGrade
+          : prev.roadGradePct + (rawGrade - prev.roadGradePct) * 0.22
+      const roadGradePct = Math.round(nextGrade * 10) / 10
+
+      // Rolling-window instantaneous fuel consumption (~2.5s decay)
+      let instantFuelL100 = prev.instantFuelL100
+      let instantFuelLh = prev.instantFuelLh
+      if (prev.profile.electric || !t.engineEnabled) {
+        instantFuelL100 = null
+        instantFuelLh = null
+        fuelWindowDistKm = 0
+        fuelWindowFuelL = 0
+        fuelWindowSec = 0
+      } else if (!t.paused && dtSec > 0) {
+        const decay = Math.exp(-dtSec / 2.5)
+        fuelWindowDistKm = fuelWindowDistKm * decay + distDelta
+        fuelWindowFuelL = fuelWindowFuelL * decay + fuelDelta
+        fuelWindowSec = fuelWindowSec * decay + dtSec
+        if (kmh >= 6 && fuelWindowDistKm > 0.002) {
+          const rawL100 = (fuelWindowFuelL / fuelWindowDistKm) * 100
+          if (rawL100 >= 0 && rawL100 <= 250) {
+            instantFuelL100 = Math.round(rawL100 * 10) / 10
+            instantFuelLh = null
+          }
+        } else if (kmh < 6 && fuelWindowSec > 0.4) {
+          const rawLh = (fuelWindowFuelL / fuelWindowSec) * 3600
+          instantFuelL100 = null
+          instantFuelLh = rawLh >= 0 && rawLh <= 40 ? Math.round(rawLh * 10) / 10 : prev.instantFuelLh
+        }
+      }
+
+      // Optical night mode with 1.5s hysteresis to avoid daytime tunnel flicker
+      const rawNight = isRawNightCondition(prev.settings, t)
+      let nightMode = prev.nightMode
+      if (rawNight === prev.nightMode) {
+        nightPendingTarget = null
+      } else if (!prev.settings.nightDimming) {
+        nightMode = false
+        nightPendingTarget = null
+      } else if (nightPendingTarget !== rawNight) {
+        nightPendingTarget = rawNight
+        nightPendingSince = now
+      } else if (now - nightPendingSince >= NIGHT_HYSTERESIS_MS) {
+        nightMode = rawNight
+        nightPendingTarget = null
+      }
+
+      // Detect sudden cargo damage increases while delivering a job (pure-visual L2 warning)
+      let notifications = pruneExpiredNotifications(prev.notifications, now)
+      const curCargoDamage = t.cargoDamage ?? 0
+      if (prev.job?.active && prev.job.cargoLoaded) {
+        if (lastCargoDamage !== null && curCargoDamage - lastCargoDamage >= 0.01) {
+          const deltaPct = Math.max(1, Math.round((curCargoDamage - lastCargoDamage) * 100))
+          const totalPct = Math.round(curCargoDamage * 100)
+          const zh = isZhLang(prev.language)
+          const dmgItem: ClusterNotificationItem = {
+            id: notifId++,
+            kind: totalPct >= 10 ? 'danger' : 'warn',
+            title: zh ? `新增货损 +${deltaPct}%` : `Cargo Damaged +${deltaPct}%`,
+            subtitle: zh ? `当前累计货损 ${totalPct}%` : `Total cargo damage ${totalPct}%`,
+            expiresAt: now + 6000,
+          }
+          notifications = [...notifications.slice(-2), dmgItem]
+        }
+        lastCargoDamage = curCargoDamage
+      } else {
+        lastCargoDamage = null
+      }
       if (notifications !== prev.notifications) {
         scheduleNotifExpiry(notifications, now)
       }
@@ -1712,7 +2119,12 @@ export function applyClusterHostMessage(msg: HostMessage, now = Date.now()): voi
         gameRunning: true,
         telemetry: t,
         trip,
+        tripB,
       }
+      if (roadGradePct !== prev.roadGradePct) patch.roadGradePct = roadGradePct
+      if (instantFuelL100 !== prev.instantFuelL100) patch.instantFuelL100 = instantFuelL100
+      if (instantFuelLh !== prev.instantFuelLh) patch.instantFuelLh = instantFuelLh
+      if (nightMode !== prev.nightMode) patch.nightMode = nightMode
       if (engineStartedAt !== prev.engineStartedAt) patch.engineStartedAt = engineStartedAt
       if (oilGraceElapsed !== prev.oilGraceElapsed) patch.oilGraceElapsed = oilGraceElapsed
       if (electricsTurnedOnAt !== prev.electricsTurnedOnAt) patch.electricsTurnedOnAt = electricsTurnedOnAt
@@ -1739,6 +2151,7 @@ export function applyClusterHostMessage(msg: HostMessage, now = Date.now()): voi
       return
     }
     case 'job': {
+      if (!msg.data.active) lastCargoDamage = null
       useClusterStore.setState({ job: msg.data })
       return
     }
@@ -1880,7 +2293,16 @@ export function resetClusterStore(overrides?: Partial<ClusterState>): void {
   lastOdometer = null
   lastFuel = null
   lastTickMs = Date.now()
+  lastTripPersistMs = 0
+  lastCargoDamage = null
+  nightPendingTarget = null
+  nightPendingSince = 0
+  fuelWindowDistKm = 0
+  fuelWindowFuelL = 0
+  fuelWindowSec = 0
   const base = createInitialState(true)
+  base.trip = { ...EMPTY_TRIP_STATS }
+  base.tripB = { ...EMPTY_TRIP_STATS }
   const next = overrides ? { ...base, ...overrides } : base
   assistLiveRef.traffic = next.traffic
   assistLiveRef.nearbyPlayers = next.nearbyPlayers

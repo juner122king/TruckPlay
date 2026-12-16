@@ -264,4 +264,330 @@ describe('roadSpine', () => {
     expect(hint!.dirSign).toBe(-1)
     expect(sampleGroundUp(spine, 20)).toBeCloseTo(0, 2)
   })
+
+  it('keeps worldAligned guide ribbon in ego lane on open 2-lane and 3-lane highways (never drifting to centerline)', () => {
+    // Gently curving 200 m radius motorway heading north, curving right.
+    const nodes: RawRouteNode[] = [
+      [0, 40, 0, -1, 4500, 0],
+      [0, -40, 0, -1, 4420, 0],
+      [20, -180, 0.28, -0.96, 4280, 0],
+      [80, -320, 0.5, -0.866, 4120, 0],
+    ]
+
+    for (const laneOffset of [2.25, 4.5]) {
+      const spine = createRoadSpine()
+      const cache = createLocalRouteCache()
+      const est = createRoadMotionEstimator()
+
+      buildRoadSpineInto(spine, cache, est, {
+        px: laneOffset,
+        py: 0,
+        pz: 0,
+        headingTurns: 0,
+        pitchTurns: 0,
+        speed: 22,
+        steering: 0,
+        dt: 0.016,
+        paused: false,
+        routeId: 20 + laneOffset,
+        routeNodes: nodes,
+        routePaths: new Map(),
+        routeShifts: new Map(),
+        routeNext: 1,
+        snapSmoothing: true,
+        worldAligned: true,
+        navTurn: 'right',
+        navDistanceToTurn: 4300,
+      })
+
+      // On the straight section (s = 0..40 m), spine stays anchored under ego lane (right ≈ 0), NOT swinging left to -laneOffset!
+      const s0 = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+      const s25 = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+      const s40 = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+      sampleRoadSpineInto(spine, 0, 0, s0)
+      sampleRoadSpineInto(spine, 25, 0, s25)
+      sampleRoadSpineInto(spine, 40, 0, s40)
+      expect(Math.abs(s0.right)).toBeLessThan(0.15)
+      expect(Math.abs(s25.right)).toBeLessThan(0.15)
+      expect(Math.abs(s40.right)).toBeLessThan(0.25)
+    }
+  })
+
+  it('does not collapse to centerline when passing a straight-through motorway prefab in routePaths', () => {
+    const nodes: RawRouteNode[] = [
+      [0, 30, 0, -1, 2000, 0],
+      [0, -30, 0, -1, 1940, 0],
+      [0, -90, 0, -1, 1880, 0],
+      [0, -220, 0, -1, 1750, 0],
+    ]
+    // Straight-through highway interchange prefab (span 1: no turn deflection)
+    const paths = new Map<number, [number, number][]>([
+      [
+        1,
+        [
+          [0, -30],
+          [0, -50],
+          [0, -70],
+          [0, -90],
+        ],
+      ],
+    ])
+    const spine = createRoadSpine()
+    const cache = createLocalRouteCache()
+    const est = createRoadMotionEstimator()
+
+    buildRoadSpineInto(spine, cache, est, {
+      px: 2.25,
+      py: 0,
+      pz: 0,
+      headingTurns: 0,
+      pitchTurns: 0,
+      speed: 24,
+      steering: 0,
+      dt: 0.016,
+      paused: false,
+      routeId: 30,
+      routeNodes: nodes,
+      routePaths: paths,
+      routeShifts: new Map(),
+      routeNext: 1,
+      snapSmoothing: true,
+      worldAligned: true,
+    })
+
+    const s60 = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+    const s120 = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+    sampleRoadSpineInto(spine, 60, 0, s60)
+    sampleRoadSpineInto(spine, 120, 0, s120)
+    expect(Math.abs(s60.right)).toBeLessThan(0.15)
+    expect(Math.abs(s120.right)).toBeLessThan(0.15)
+  })
+
+  it('smoothly converges ego-lane anchor into world path ahead of an upcoming highway exit', () => {
+    const nodes: RawRouteNode[] = [
+      [0, 30, 0, -1, 500, 0],
+      [0, -80, 0, -1, 390, 0],
+      [25, -180, 0.24, -0.97, 285, 0],
+    ]
+    const spine = createRoadSpine()
+    const cache = createLocalRouteCache()
+    const est = createRoadMotionEstimator()
+
+    // Ego in left lane (-2.25 m), exiting right at 80 m ahead
+    buildRoadSpineInto(spine, cache, est, {
+      px: -2.25,
+      py: 0,
+      pz: 0,
+      headingTurns: 0,
+      pitchTurns: 0,
+      speed: 22,
+      steering: 0,
+      dt: 0.016,
+      paused: false,
+      routeId: 31,
+      routeNodes: nodes,
+      routePaths: new Map(),
+      routeShifts: new Map(),
+      routeNext: 1,
+      snapSmoothing: true,
+      worldAligned: true,
+      navTurn: 'exit-right',
+      navDistanceToTurn: 80,
+    })
+
+    const s30 = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+    const s80 = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+    const s96 = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+    sampleRoadSpineInto(spine, 30, 0, s30)
+    sampleRoadSpineInto(spine, 80, 0, s80)
+    sampleRoadSpineInto(spine, 96, 0, s96)
+
+    // Well before exit opening (s = 30 <= 66): stays in ego's left lane (right ≈ 0)
+    expect(Math.abs(s30.right)).toBeLessThan(0.15)
+    // At exit mouth (s = 80, midpoint of 66..94 transition): partially shifted toward the ramp
+    expect(s80.right).toBeGreaterThan(0.6)
+    expect(s80.right).toBeLessThan(2.0)
+    // Into the exit ramp (s = 96 >= 94): converged onto world ramp path
+    expect(s96.right).toBeGreaterThan(2.2)
+  })
+
+  it('stays centered in ego lane along the entire straight approach before a T-junction stop line', () => {
+    // 2-lane city approach heading north to a T-junction at z = -36 (36 m ahead), turning 90 deg right.
+    // Prefab routePaths starts 24 m early at z = -12 with a straight approach then turns right at z = -36.
+    const nodes: RawRouteNode[] = [
+      [0, 30, 0, -1, 180, 0],
+      [0, -12, 0, -1, 138, 0],
+      [60, -36, 1, 0, 54, 0],
+    ]
+    const paths = new Map<number, [number, number][]>([
+      [
+        1,
+        [
+          [0, -12],
+          [0, -24],
+          [0, -36],
+          [10, -36],
+          [30, -36],
+          [60, -36],
+        ],
+      ],
+    ])
+    const spine = createRoadSpine()
+    const cache = createLocalRouteCache()
+    const est = createRoadMotionEstimator()
+
+    // Ego stopped in the LEFT lane (-2.25 m from carriageway dashed center line) at (x = -2.25, z = 0)
+    buildRoadSpineInto(spine, cache, est, {
+      px: -2.25,
+      py: 0,
+      pz: 0,
+      headingTurns: 0,
+      pitchTurns: 0,
+      speed: 0,
+      steering: 0,
+      dt: 0.016,
+      paused: false,
+      routeId: 33,
+      routeNodes: nodes,
+      routePaths: paths,
+      routeShifts: new Map(),
+      routeNext: 1,
+      snapSmoothing: true,
+      worldAligned: true,
+      navTurn: 'right',
+      navDistanceToTurn: 130,
+    })
+
+    // Along the entire straight approach up to 4 m before the corner (s = 0..30 m),
+    // the blue guide ribbon must stay dead-center in the left lane (right ≈ 0), NOT drift onto the dashed center line (+2.25)!
+    for (const sProbe of [0, 10, 20, 28, 30]) {
+      const sample = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+      sampleRoadSpineInto(spine, sProbe, 0, sample)
+      expect(Math.abs(sample.right)).toBeLessThan(0.15)
+    }
+
+    // After turning right onto z = -36 (s = 65 m), spine aligns cleanly with the post-turn eastbound road (forward ≈ 36 m).
+    const afterTurn = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+    sampleRoadSpineInto(spine, 65, 0, afterTurn)
+    expect(afterTurn.forward).toBeCloseTo(36, 1)
+    expect(afterTurn.right).toBeGreaterThan(20)
+  })
+
+  it('snaps worldAligned spine cleanly to painted lane center using laneCenterInEgoRight', () => {
+    const nodes: RawRouteNode[] = [
+      [0, 30, 0, -1, 1000, 0],
+      [0, -200, 0, -1, 770, 0],
+    ]
+    const spine = createRoadSpine()
+    const cache = createLocalRouteCache()
+    const est = createRoadMotionEstimator()
+
+    // Right lane center is at x = +2.25; truck drifted +0.40 m right to px = +2.65,
+    // so lane center sits -0.40 m to the left in ego coordinates.
+    buildRoadSpineInto(spine, cache, est, {
+      px: 2.65,
+      py: 0,
+      pz: 0,
+      headingTurns: 0,
+      pitchTurns: 0,
+      speed: 20,
+      steering: 0,
+      dt: 0.016,
+      paused: false,
+      routeId: 32,
+      routeNodes: nodes,
+      routePaths: new Map(),
+      routeShifts: new Map(),
+      routeNext: 1,
+      snapSmoothing: true,
+      worldAligned: true,
+      laneCenterInEgoRight: -0.4,
+    })
+
+    const s0 = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+    const s60 = { right: 0, up: 0, forward: 0, nx: 0, nz: 0, yaw: 0 }
+    sampleRoadSpineInto(spine, 0, 0, s0)
+    sampleRoadSpineInto(spine, 60, 0, s60)
+    // Spine stays dead-center on the painted lane (x = +2.25 => -0.40 m in ego frame)
+    expect(s0.right).toBeCloseTo(-0.4, 2)
+    expect(s60.right).toBeCloseTo(-0.4, 2)
+  })
+
+  it('reports exact remaining routeEndS near destination and Infinity mid-route (0 when off-route)', () => {
+    const spine = createRoadSpine()
+    const cache = createLocalRouteCache()
+    const est = createRoadMotionEstimator()
+
+    // Short route ending 42 m ahead at z = -42 (reaches final node)
+    const shortNodes: RawRouteNode[] = [
+      [0, 20, 0, -1, 62, 0],
+      [0, -42, 0, -1, 0, 0],
+    ]
+    buildRoadSpineInto(spine, cache, est, {
+      px: 0,
+      py: 0,
+      pz: 0,
+      headingTurns: 0,
+      pitchTurns: 0,
+      speed: 10,
+      steering: 0,
+      dt: 0.016,
+      paused: false,
+      routeId: 40,
+      routeNodes: shortNodes,
+      routePaths: new Map(),
+      routeShifts: new Map(),
+      routeNext: 1,
+      snapSmoothing: true,
+      worldAligned: true,
+    })
+    expect(spine.routeEndS).toBeCloseTo(42, 1)
+
+    // Long route extending beyond the 260 m local window => Infinity
+    const longNodes: RawRouteNode[] = []
+    for (let i = 0; i < 12; i++) {
+      longNodes.push([0, 20 - i * 40, 0, -1, (11 - i) * 40, 0])
+    }
+    buildRoadSpineInto(spine, cache, est, {
+      px: 0,
+      py: 0,
+      pz: 0,
+      headingTurns: 0,
+      pitchTurns: 0,
+      speed: 20,
+      steering: 0,
+      dt: 0.016,
+      paused: false,
+      routeId: 41,
+      routeNodes: longNodes,
+      routePaths: new Map(),
+      routeShifts: new Map(),
+      routeNext: 1,
+      snapSmoothing: true,
+      worldAligned: true,
+    })
+    expect(spine.routeEndS).toBe(Infinity)
+
+    // Off-route inside a depot 40 m off the street => routeWeight = 0 and routeEndS = 0
+    buildRoadSpineInto(spine, cache, est, {
+      px: 40,
+      py: 0,
+      pz: 0,
+      headingTurns: 0.25,
+      pitchTurns: 0,
+      speed: 0,
+      steering: 0,
+      dt: 0.016,
+      paused: false,
+      routeId: 41,
+      routeNodes: longNodes,
+      routePaths: new Map(),
+      routeShifts: new Map(),
+      routeNext: 1,
+      snapSmoothing: true,
+      worldAligned: true,
+    })
+    expect(spine.routeWeight).toBe(0)
+    expect(spine.routeEndS).toBe(0)
+  })
 })

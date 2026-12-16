@@ -161,7 +161,8 @@ pub fn current(marks: &Marks, built: &Path) -> bool {
             let Some(actual) = read(path) else { return false };
             actual == *bytes
                 || std::str::from_utf8(&actual).is_ok_and(|text| {
-                    text.contains("_nameless.westplay.cluster") && text.contains("_nameless.westplay.cab")
+                    text.contains("_nameless.westplay.cab")
+                        && (text.contains("_nameless.westplay.cluster") || text.contains("_nameless.westplay.cpage"))
                 })
         })
 }

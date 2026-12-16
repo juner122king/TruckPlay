@@ -57,34 +57,23 @@ pub struct WindowSettings {
     pub keep_in_tray: bool,
 }
 
-/// One of the 9 digital instrument cluster designs (cycled via the in-game Dashboard Display Mode key).
+/// One of the 5 consolidated digital instrument cluster designs (cycled via the in-game Dashboard Display Mode key).
+/// Legacy 9-view identifiers (`mapDials`, `service`, `trip`, `job`, `music`) are transparently migrated on load.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ClusterDesign {
-    #[default]
-    Dials,
-    Bars,
-    Music,
-    Map,
-    MapDials,
-    Service,
-    Trip,
-    Job,
     Assist,
+    #[default]
+    #[serde(alias = "mapDials")]
+    Dials,
+    Map,
+    Bars,
+    #[serde(alias = "service", alias = "trip", alias = "job", alias = "music")]
+    Info,
 }
 
 impl ClusterDesign {
-    pub const ALL: [Self; 9] = [
-        Self::Dials,
-        Self::Bars,
-        Self::Music,
-        Self::Map,
-        Self::MapDials,
-        Self::Service,
-        Self::Trip,
-        Self::Job,
-        Self::Assist,
-    ];
+    pub const ALL: [Self; 5] = [Self::Assist, Self::Dials, Self::Map, Self::Bars, Self::Info];
 }
 
 /// Digital cluster background / wallpaper theme.
@@ -154,46 +143,145 @@ pub enum ClusterIndicatorsMode {
 
 /// Digital Instrument Cluster (CabPlay Ultra-style) configuration, persisted in `settings.json` and edited live from
 /// the in-cabin Cluster app or the Companion window.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClusterSettings {
-    #[serde(deserialize_with = "lenient")]
     pub enabled: bool,
-    #[serde(deserialize_with = "lenient")]
     pub active_design: ClusterDesign,
-    #[serde(deserialize_with = "lenient_designs")]
     pub enabled_designs: Vec<ClusterDesign>,
-    #[serde(deserialize_with = "lenient")]
     pub background: ClusterBackground,
-    #[serde(deserialize_with = "lenient_accent")]
     pub accent_color: String,
-    #[serde(deserialize_with = "lenient")]
+    pub auto_brand_accent: bool,
     pub center_content: ClusterCenter,
-    #[serde(deserialize_with = "lenient")]
     pub gauge_style: ClusterGaugeStyle,
-    #[serde(deserialize_with = "lenient")]
     pub bar_style: ClusterBarStyle,
-    #[serde(deserialize_with = "lenient")]
     pub indicators_mode: ClusterIndicatorsMode,
-    #[serde(deserialize_with = "lenient_true")]
     pub show_startup: bool,
-    #[serde(deserialize_with = "lenient_true")]
     pub show_speed_limit: bool,
-    #[serde(deserialize_with = "lenient_true")]
     pub show_warnings: bool,
-    #[serde(deserialize_with = "lenient_true")]
     pub show_notifications: bool,
-    #[serde(deserialize_with = "lenient_true")]
     pub show_gear: bool,
-    #[serde(deserialize_with = "lenient_true")]
     pub show_assist_buildings: bool,
-    #[serde(deserialize_with = "lenient_true")]
     pub show_assist_traffic_lights: bool,
-    #[serde(deserialize_with = "lenient_true")]
+    pub show_assist_ldw: bool,
     pub night_dimming: bool,
+    /// Global safe-area inset adjustment in percentage points (`-2..=6`), applied uniformly on top of per-truck insets.
+    pub safe_inset_adjust: i8,
 }
 
 const DEFAULT_CLUSTER_ACCENT: &str = "#38BDF8";
+pub const MIN_SAFE_INSET_ADJUST: i8 = -2;
+pub const MAX_SAFE_INSET_ADJUST: i8 = 6;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct RawClusterSettings {
+    #[serde(deserialize_with = "lenient")]
+    enabled: bool,
+    #[serde(default)]
+    active_design: serde_json::Value,
+    #[serde(deserialize_with = "lenient_designs")]
+    enabled_designs: Vec<ClusterDesign>,
+    #[serde(deserialize_with = "lenient")]
+    background: ClusterBackground,
+    #[serde(deserialize_with = "lenient_accent")]
+    accent_color: String,
+    #[serde(deserialize_with = "lenient")]
+    auto_brand_accent: bool,
+    #[serde(default)]
+    center_content: Option<serde_json::Value>,
+    #[serde(deserialize_with = "lenient")]
+    gauge_style: ClusterGaugeStyle,
+    #[serde(deserialize_with = "lenient")]
+    bar_style: ClusterBarStyle,
+    #[serde(deserialize_with = "lenient")]
+    indicators_mode: ClusterIndicatorsMode,
+    #[serde(deserialize_with = "lenient_true")]
+    show_startup: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    show_speed_limit: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    show_warnings: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    show_notifications: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    show_gear: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    show_assist_buildings: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    show_assist_traffic_lights: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    show_assist_ldw: bool,
+    #[serde(deserialize_with = "lenient_true")]
+    night_dimming: bool,
+    #[serde(deserialize_with = "lenient_inset_adjust")]
+    safe_inset_adjust: i8,
+}
+
+impl Default for RawClusterSettings {
+    fn default() -> Self {
+        let d = ClusterSettings::default();
+        Self {
+            enabled: d.enabled,
+            active_design: serde_json::Value::Null,
+            enabled_designs: d.enabled_designs,
+            background: d.background,
+            accent_color: d.accent_color,
+            auto_brand_accent: d.auto_brand_accent,
+            center_content: None,
+            gauge_style: d.gauge_style,
+            bar_style: d.bar_style,
+            indicators_mode: d.indicators_mode,
+            show_startup: d.show_startup,
+            show_speed_limit: d.show_speed_limit,
+            show_warnings: d.show_warnings,
+            show_notifications: d.show_notifications,
+            show_gear: d.show_gear,
+            show_assist_buildings: d.show_assist_buildings,
+            show_assist_traffic_lights: d.show_assist_traffic_lights,
+            show_assist_ldw: d.show_assist_ldw,
+            night_dimming: d.night_dimming,
+            safe_inset_adjust: d.safe_inset_adjust,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ClusterSettings {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawClusterSettings::deserialize(deserializer)?;
+        let was_map_dials = raw.active_design.as_str() == Some("mapDials");
+        let active_design = ClusterDesign::deserialize(raw.active_design).unwrap_or_default();
+        let explicit_center = raw.center_content.and_then(|v| ClusterCenter::deserialize(v).ok());
+        let center_content = match explicit_center {
+            Some(ClusterCenter::Navigation) | None if was_map_dials => ClusterCenter::Map,
+            Some(c) => c,
+            None => ClusterCenter::default(),
+        };
+        Ok(Self {
+            enabled: raw.enabled,
+            active_design,
+            enabled_designs: raw.enabled_designs,
+            background: raw.background,
+            accent_color: raw.accent_color,
+            auto_brand_accent: raw.auto_brand_accent,
+            center_content,
+            gauge_style: raw.gauge_style,
+            bar_style: raw.bar_style,
+            indicators_mode: raw.indicators_mode,
+            show_startup: raw.show_startup,
+            show_speed_limit: raw.show_speed_limit,
+            show_warnings: raw.show_warnings,
+            show_notifications: raw.show_notifications,
+            show_gear: raw.show_gear,
+            show_assist_buildings: raw.show_assist_buildings,
+            show_assist_traffic_lights: raw.show_assist_traffic_lights,
+            show_assist_ldw: raw.show_assist_ldw,
+            night_dimming: raw.night_dimming,
+            safe_inset_adjust: raw.safe_inset_adjust.clamp(MIN_SAFE_INSET_ADJUST, MAX_SAFE_INSET_ADJUST),
+        }
+        .normalized())
+    }
+}
 
 impl Default for ClusterSettings {
     fn default() -> Self {
@@ -203,6 +291,7 @@ impl Default for ClusterSettings {
             enabled_designs: ClusterDesign::ALL.to_vec(),
             background: ClusterBackground::Glow,
             accent_color: DEFAULT_CLUSTER_ACCENT.to_owned(),
+            auto_brand_accent: false,
             center_content: ClusterCenter::Navigation,
             gauge_style: ClusterGaugeStyle::Sport,
             bar_style: ClusterBarStyle::Full,
@@ -214,7 +303,9 @@ impl Default for ClusterSettings {
             show_gear: true,
             show_assist_buildings: true,
             show_assist_traffic_lights: true,
+            show_assist_ldw: true,
             night_dimming: true,
+            safe_inset_adjust: 0,
         }
     }
 }
@@ -240,11 +331,12 @@ impl ClusterSettings {
         }
     }
 
-    /// Normalizes invalid accent colors or empty design cycle lists before persisting.
+    /// Normalizes invalid accent colors, inset bounds, or empty design cycle lists before persisting.
     pub fn normalized(mut self) -> Self {
         if !is_hex_color(&self.accent_color) {
             self.accent_color = DEFAULT_CLUSTER_ACCENT.to_owned();
         }
+        self.safe_inset_adjust = self.safe_inset_adjust.clamp(MIN_SAFE_INSET_ADJUST, MAX_SAFE_INSET_ADJUST);
         let mut deduped = Vec::with_capacity(self.enabled_designs.len());
         for d in self.enabled_designs {
             if !deduped.contains(&d) {
@@ -267,6 +359,11 @@ fn is_hex_color(value: &str) -> bool {
 fn lenient_true<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(bool::deserialize(value).unwrap_or(true))
+}
+
+fn lenient_inset_adjust<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i8, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(i8::deserialize(value).unwrap_or(0).clamp(MIN_SAFE_INSET_ADJUST, MAX_SAFE_INSET_ADJUST))
 }
 
 fn lenient_accent<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
@@ -922,18 +1019,50 @@ mod tests {
         let defaults = parse("{}").unwrap().cluster;
         assert!(!defaults.enabled);
         assert_eq!(defaults.active_design, ClusterDesign::Dials);
-        assert_eq!(defaults.enabled_designs.len(), 9);
-        assert_eq!(defaults.next_design(), ClusterDesign::Bars);
+        assert_eq!(defaults.enabled_designs.len(), 5);
+        assert_eq!(defaults.enabled_designs, ClusterDesign::ALL.to_vec());
+        assert_eq!(defaults.next_design(), ClusterDesign::Map);
+        assert!(!defaults.auto_brand_accent);
+        assert!(defaults.show_assist_ldw);
+        assert_eq!(defaults.safe_inset_adjust, 0);
 
         let custom = parse(
-            r#"{"cluster":{"enabled":true,"activeDesign":"map","enabledDesigns":["dials","map","assist","invalid"],"accentColor":"bad"}}"#,
+            r#"{"cluster":{"enabled":true,"activeDesign":"map","enabledDesigns":["dials","map","assist","invalid"],"accentColor":"bad","autoBrandAccent":true,"showAssistLdw":false,"safeInsetAdjust":99}}"#,
         )
         .unwrap()
         .cluster;
         assert!(custom.enabled);
         assert_eq!(custom.accent_color, "#38BDF8");
+        assert!(custom.auto_brand_accent);
+        assert!(!custom.show_assist_ldw);
+        assert_eq!(custom.safe_inset_adjust, MAX_SAFE_INSET_ADJUST);
         assert_eq!(custom.enabled_designs, vec![ClusterDesign::Dials, ClusterDesign::Map, ClusterDesign::Assist]);
         assert_eq!(custom.next_design(), ClusterDesign::Assist);
+    }
+
+    #[test]
+    fn cluster_settings_migrates_legacy_nine_designs_to_five() {
+        let migrated = parse(
+            r#"{"cluster":{"activeDesign":"mapDials","enabledDesigns":["dials","bars","music","map","mapDials","service","trip","job","assist"]}}"#,
+        )
+        .unwrap()
+        .cluster;
+        assert_eq!(migrated.active_design, ClusterDesign::Dials);
+        assert_eq!(migrated.center_content, ClusterCenter::Map);
+        assert_eq!(
+            migrated.enabled_designs,
+            vec![
+                ClusterDesign::Dials,
+                ClusterDesign::Bars,
+                ClusterDesign::Info,
+                ClusterDesign::Map,
+                ClusterDesign::Assist
+            ]
+        );
+
+        let migrated_info = parse(r#"{"cluster":{"activeDesign":"service"}}"#).unwrap().cluster;
+        assert_eq!(migrated_info.active_design, ClusterDesign::Info);
+        assert_eq!(migrated_info.center_content, ClusterCenter::Navigation);
     }
 
     #[test]

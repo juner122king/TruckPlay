@@ -23,7 +23,9 @@ use westplay_setup::{game, places};
 use westplay_shared::{BridgeMapping, GAME_ACTION_KEY_COUNT, TruckInfo};
 
 use crate::fitted::{self, SavedTruck};
-use crate::game_action::{parse_controls_keybinds, parse_display_keybind, vk_display_name};
+use crate::game_action::{
+    DisplayBindings, parse_controls_keybinds, parse_display_bindings, parse_display_keybind, vk_display_name,
+};
 use crate::speakers::{self, Speaker};
 
 /// How often to look for a newer save during normal driving.
@@ -43,6 +45,8 @@ pub struct Player {
     pub keybinds: [u32; GAME_ACTION_KEY_COUNT],
     /// Keyboard VK bound to `mix display` (Dashboard Display Mode) in `controls.sii` (`0` = game default `I`).
     pub display_key_vk: u32,
+    /// Full `mix display` bindings (keyboard, mouse, DirectInput wheels, XInput gamepads) parsed from `controls.sii`.
+    pub display_bindings: DisplayBindings,
     /// The player's profile plays on a map by HVT (Heavy Vehicles Turkey), which WestPlay doesn't allow.
     pub hvt_map: bool,
     /// The game's language (`tr_tr`…), from its config.
@@ -166,7 +170,9 @@ impl PlayerWatch {
                 // The profile's options and keybinds are saved apart from its saves.
                 let options = stamped.as_ref().and_then(|(_, path)| profile_config(path));
                 let options_written = options.as_deref().and_then(|file| std::fs::metadata(file).ok()?.modified().ok());
-                let controls_path = stamped.as_ref().and_then(|(_, path)| profile_controls(path));
+                let controls_path = stamped
+                    .as_ref()
+                    .and_then(|(_, path)| profile_controls(path, documents.as_deref()));
                 let controls_written =
                     controls_path.as_deref().and_then(|file| std::fs::metadata(file).ok()?.modified().ok());
 
@@ -191,12 +197,22 @@ impl PlayerWatch {
                                 controls_path.as_deref().and_then(|file| std::fs::read_to_string(file).ok());
                             let keybinds = controls_text.as_deref().map(parse_controls_keybinds).unwrap_or_default();
                             let display_key_vk = controls_text.as_deref().map(parse_display_keybind).unwrap_or(0);
+                            let display_bindings =
+                                controls_text.as_deref().map(parse_display_bindings).unwrap_or_default();
+                            if let Some(cp) = &controls_path {
+                                log!(
+                                    "cluster: display bindings from {}: {}",
+                                    cp.display(),
+                                    display_bindings.summary()
+                                );
+                            }
                             let game_lang = documents.as_deref().and_then(game_language);
                             let player = Player {
                                 garages: save::garages(&units),
                                 company: save::company_snapshot(&units, profile_units.as_deref()),
                                 keybinds,
                                 display_key_vk,
+                                display_bindings,
                                 hvt_map,
                                 language: game_lang.clone(),
                                 time_zones: config.as_deref().is_some_and(time_zones),
@@ -477,9 +493,23 @@ fn profile_config(save: &Path) -> Option<PathBuf> {
     Some(save::profile_of(save)?.parent()?.join("config.cfg"))
 }
 
-/// The keybindings file of a save's profile (`profiles/<profile>/controls.sii`).
-fn profile_controls(save: &Path) -> Option<PathBuf> {
-    Some(save::profile_of(save)?.parent()?.join("controls.sii"))
+/// The keybindings file of a save's profile (`profiles/<profile>/controls.sii`, or for Steam Cloud saves
+/// `Documents/<Game>/steam_profiles/<profile>/controls.sii`).
+fn profile_controls(save: &Path, documents: Option<&Path>) -> Option<PathBuf> {
+    let profile_dir = save::profile_of(save)?.parent()?.to_path_buf();
+    let local = profile_dir.join("controls.sii");
+    if local.is_file() {
+        return Some(local);
+    }
+    if let (Some(docs), Some(folder)) = (documents, profile_dir.file_name()) {
+        for kind in ["steam_profiles", "profiles"] {
+            let candidate = docs.join(kind).join(folder).join("controls.sii");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    Some(local)
 }
 
 /// Whether a profile's options (its `config.cfg`) are in miles: `uset g_mph "1"` (the game's UK and USA regional
@@ -549,5 +579,21 @@ uset g_lang_init \"tr_tr\"
             super::profile_config(Path::new("profiles/57/save/autosave/game.sii")),
             Some(PathBuf::from("profiles/57/config.cfg"))
         );
+    }
+
+    #[test]
+    fn finds_steam_cloud_controls_in_documents_steam_profiles() {
+        let root = std::env::temp_dir().join(format!("westplay-cloud-controls-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let save_path = root.join("userdata/123/227300/remote/profiles/ABCD/save/autosave/game.sii");
+        let docs_dir = root.join("Documents/Euro Truck Simulator 2");
+        let steam_controls = docs_dir.join("steam_profiles/ABCD/controls.sii");
+        std::fs::create_dir_all(save_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(steam_controls.parent().unwrap()).unwrap();
+        std::fs::write(save_path.parent().unwrap().parent().unwrap().parent().unwrap().join("profile.sii"), "").unwrap();
+        std::fs::write(&steam_controls, "SiiNunit { }").unwrap();
+
+        assert_eq!(super::profile_controls(&save_path, Some(&docs_dir)), Some(steam_controls));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

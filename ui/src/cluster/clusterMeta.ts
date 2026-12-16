@@ -4,6 +4,7 @@ import {
   type ClusterDesign,
   type ClusterGaugeStyle,
   type ClusterSettings,
+  type TruckInfo,
 } from '../shared/host'
 
 export interface ClusterDesignMeta {
@@ -17,30 +18,21 @@ export interface ClusterDesignMeta {
 }
 
 export const CLUSTER_DESIGN_META: Record<ClusterDesign, ClusterDesignMeta> = {
+  assist: {
+    id: 'assist',
+    labelZh: '驾驶辅助',
+    labelEn: 'Assist',
+    hasDial: true,
+    hasCenterWidget: false,
+    isFullBleed: true,
+    supportsBackground: false,
+  },
   dials: {
     id: 'dials',
     labelZh: '经典双表',
     labelEn: 'Dials',
     hasDial: true,
     hasCenterWidget: true,
-    isFullBleed: false,
-    supportsBackground: true,
-  },
-  bars: {
-    id: 'bars',
-    labelZh: '线性仪表',
-    labelEn: 'Bars',
-    hasDial: false,
-    hasCenterWidget: false,
-    isFullBleed: false,
-    supportsBackground: true,
-  },
-  music: {
-    id: 'music',
-    labelZh: '媒体音乐',
-    labelEn: 'Media',
-    hasDial: false,
-    hasCenterWidget: false,
     isFullBleed: false,
     supportsBackground: true,
   },
@@ -53,51 +45,88 @@ export const CLUSTER_DESIGN_META: Record<ClusterDesign, ClusterDesignMeta> = {
     isFullBleed: true,
     supportsBackground: false,
   },
-  mapDials: {
-    id: 'mapDials',
-    labelZh: '地图表盘',
-    labelEn: 'Map + Dial',
-    hasDial: true,
-    hasCenterWidget: false,
-    isFullBleed: false,
-    supportsBackground: true,
-  },
-  service: {
-    id: 'service',
-    labelZh: '车况诊断',
-    labelEn: 'Service',
+  bars: {
+    id: 'bars',
+    labelZh: '线性仪表',
+    labelEn: 'Bars',
     hasDial: false,
     hasCenterWidget: false,
     isFullBleed: false,
     supportsBackground: true,
   },
-  trip: {
-    id: 'trip',
-    labelZh: '行车电脑',
-    labelEn: 'Trip',
+  info: {
+    id: 'info',
+    labelZh: '综合信息',
+    labelEn: 'Overview',
     hasDial: false,
     hasCenterWidget: false,
     isFullBleed: false,
     supportsBackground: true,
   },
-  job: {
-    id: 'job',
-    labelZh: '货运任务',
-    labelEn: 'Job',
-    hasDial: false,
-    hasCenterWidget: false,
-    isFullBleed: false,
-    supportsBackground: true,
-  },
-  assist: {
-    id: 'assist',
-    labelZh: '驾驶辅助',
-    labelEn: 'Assist',
-    hasDial: true,
-    hasCenterWidget: false,
-    isFullBleed: true,
-    supportsBackground: false,
-  },
+}
+
+/**
+ * Optical cockpit brand accent colors used when `settings.autoBrandAccent` is enabled.
+ * Matched against `truck.brandId` / `truck.id` (case-insensitive substring).
+ */
+const BRAND_ACCENT_TABLE: readonly [string, string][] = [
+  ['scania', '#38BDF8'],
+  ['volvo', '#5EEAD4'],
+  ['man', '#60A5FA'],
+  ['daf', '#F59E0B'],
+  ['mercedes', '#7DD3FC'],
+  ['renault', '#E2E8F0'],
+  ['iveco', '#22D3EE'],
+  ['kenworth', '#F87171'],
+  ['peterbilt', '#FB7185'],
+  ['freightliner', '#93C5FD'],
+  ['westernstar', '#FB923C'],
+  ['mack', '#FBBF24'],
+  ['international', '#38BDF8'],
+  ['intnational', '#38BDF8'],
+  ['ford', '#60A5FA'],
+]
+
+export function resolveBrandAccentColor(truck: TruckInfo | null | undefined, fallback: string): string {
+  if (!truck) return fallback
+  const hay = `${truck.brandId ?? ''} ${truck.brand ?? ''} ${truck.id ?? ''}`.toLowerCase()
+  for (const [needle, color] of BRAND_ACCENT_TABLE) {
+    if (hay.includes(needle)) return color
+  }
+  return fallback
+}
+
+export function resolveEffectiveAccent(
+  settings: Pick<ClusterSettings, 'accentColor' | 'autoBrandAccent'>,
+  truck: TruckInfo | null | undefined,
+): string {
+  if (settings.autoBrandAccent) {
+    return resolveBrandAccentColor(truck, settings.accentColor)
+  }
+  return settings.accentColor
+}
+
+/** Maps a current or legacy (pre-5-view) design identifier onto one of the 5 canonical `ClusterDesign` values. */
+export function migrateClusterDesign(raw: string | null | undefined): ClusterDesign | null {
+  switch (raw) {
+    case 'assist':
+      return 'assist'
+    case 'dials':
+    case 'mapDials':
+      return 'dials'
+    case 'map':
+      return 'map'
+    case 'bars':
+      return 'bars'
+    case 'info':
+    case 'service':
+    case 'trip':
+    case 'job':
+    case 'music':
+      return 'info'
+    default:
+      return null
+  }
 }
 
 export interface ClusterThemePreset {
@@ -161,7 +190,7 @@ export const CLUSTER_THEME_PRESETS: readonly ClusterThemePreset[] = [
 ]
 
 export function getDesignLabel(design: ClusterDesign, zh: boolean): string {
-  const meta = CLUSTER_DESIGN_META[design]
+  const meta = CLUSTER_DESIGN_META[design] ?? CLUSTER_DESIGN_META.dials
   return zh ? meta.labelZh : meta.labelEn
 }
 
@@ -179,14 +208,14 @@ export function findMatchingThemePreset(
   )
 }
 
-export function normalizeEnabledDesigns(enabledDesigns: readonly ClusterDesign[]): ClusterDesign[] {
+export function normalizeEnabledDesigns(enabledDesigns: readonly (ClusterDesign | string)[]): ClusterDesign[] {
   const seen = new Set<ClusterDesign>()
-  const valid = new Set<ClusterDesign>(CLUSTER_DESIGNS)
   const out: ClusterDesign[] = []
-  for (const d of enabledDesigns) {
-    if (valid.has(d) && !seen.has(d)) {
-      seen.add(d)
-      out.push(d)
+  for (const raw of enabledDesigns) {
+    const mapped = migrateClusterDesign(raw)
+    if (mapped && !seen.has(mapped)) {
+      seen.add(mapped)
+      out.push(mapped)
     }
   }
   return out.length > 0 ? out : [...CLUSTER_DESIGNS]

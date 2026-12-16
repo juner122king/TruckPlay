@@ -96,6 +96,14 @@
       <button id="mode-cabin-btn" class="pill-btn" type="button" aria-pressed="false">中控屏</button>
       <button id="mode-cluster-btn" class="pill-btn" type="button" aria-pressed="false">数字仪表盘</button>
     </div>
+    <div id="cluster-views" class="seg-group" role="group" aria-label="快速切换仪表视图" hidden>
+      <button class="pill-btn" type="button" data-design="assist">辅助</button>
+      <button class="pill-btn" type="button" data-design="dials">双表</button>
+      <button class="pill-btn" type="button" data-design="map">地图</button>
+      <button class="pill-btn" type="button" data-design="bars">线性</button>
+      <button class="pill-btn" type="button" data-design="info">信息</button>
+    </div>
+    <button id="trip-reset-btn" class="pill-btn pill-action" type="button" hidden>清零 A</button>
     <button id="fit-btn" class="pill-btn pill-action" type="button" hidden>完整</button>
     <button id="fs-btn" class="pill-btn pill-action" type="button" hidden>全屏</button>
   </div>
@@ -131,6 +139,8 @@ const toolbar = document.getElementById('toolbar');
 const fsHandle = document.getElementById('fs-handle');
 const fsBtn = document.getElementById('fs-btn');
 const fitBtn = document.getElementById('fit-btn');
+const clusterViews = document.getElementById('cluster-views');
+const tripResetBtn = document.getElementById('trip-reset-btn');
 const modeCabinBtn = document.getElementById('mode-cabin-btn');
 const modeClusterBtn = document.getElementById('mode-cluster-btn');
 const gateCabinBtn = document.getElementById('gate-cabin-btn');
@@ -211,6 +221,8 @@ function syncUi() {
   enterTitle.textContent = isCluster ? '点击进入全屏横屏仪表盘' : '点击进入全屏横屏车机';
   enterSub.textContent = isCluster ? '左右滑动画面切换视图 · 顶部细条可随时切回中控' : '自动隐藏浏览器栏并锁定横屏操作';
   fitBtn.hidden = !isCluster;
+  if (clusterViews) clusterViews.hidden = !isCluster;
+  if (tripResetBtn) tripResetBtn.hidden = !isCluster;
   fitBtn.textContent = clusterFit === 'cover' ? '铺满' : '完整';
   fitBtn.setAttribute('aria-pressed', String(clusterFit === 'cover'));
   const canFs = supportsFullscreen();
@@ -537,6 +549,20 @@ fitBtn?.addEventListener('click', () => {
   saveClusterFit(clusterFit);
   updateMirrorLayout();
   syncUi();
+  scheduleToolbarAutoHide();
+});
+clusterViews?.addEventListener('click', event => {
+  const btn = event.target instanceof Element ? event.target.closest('[data-design]') : null;
+  const design = btn?.getAttribute('data-design');
+  if (!design || socket?.readyState !== WebSocket.OPEN) return;
+  socket.send(JSON.stringify({ type: 'clusterSelect', design }));
+  void keepAwake();
+  scheduleToolbarAutoHide();
+});
+tripResetBtn?.addEventListener('click', () => {
+  if (socket?.readyState !== WebSocket.OPEN) return;
+  socket.send(JSON.stringify({ type: 'clusterTripReset', target: 'a' }));
+  showStatus('已清零 Trip A', 1500);
   scheduleToolbarAutoHide();
 });
 
