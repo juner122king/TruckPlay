@@ -3,6 +3,12 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.5.0 (2026-12-16)
+- **全液晶数字座舱 5 视图全新重构**：将仪表视图精简整合为 5 大核心布局（驾驶辅助、双表盘、地图、柱状进度与行车信息总览），支持白天/夜间双色温自适应、卡车品牌主题强调色自动匹配、小计里程（Trip A/B）一键清零，以及更直观的分级警示提示。
+- **3D 驾驶辅助与方向盘仪表键深度同步**：升级 3D 驾驶辅助视野的交通车辆识别、前车碰撞预警、车道偏离与红灯提示，蓝色导航引导线在路口、货场与倒车场景下更加贴合真实行驶车道；原生支持游戏内绑定的方向盘/手柄仪表切换键直接控制数字仪表盘，并新增手机端快速切换视图与小计里程清零按钮，同时兼容更多原版及扩展车型。
+- **Apple Music 深浅色主题与对比度优化**：优化 Apple Music 在深色与浅色模式下的视觉对比度与界面层次，浏览歌单与播放控制更清晰舒适。
+- Redesigned the **Digital Instrument Cluster** into 5 streamlined views (Assist, Dials, Map, Bars, and Info overview) with adaptive day/night color temperatures, brand-matched accent colors, Trip A/B reset, and clearer tiered alerts; upgraded 3D Assist traffic visuals, forward collision, lane departure, and red-light alerts alongside maneuver-aware navigation ribbon anchoring; added steering-wheel/controller display-key synchronization, LAN quick view selection & Trip A reset, broader vanilla/DLC truck support, and optimized **Apple Music** light/dark themes and adaptive contrast.
+
 ## 1.4.5 (2026-12-15)
 - **Bilibili 车机版全新升级**：全面重构播放器与浏览体验，视频起播更快、画质与直播流切换更稳定；采用驾驶优先的简洁界面设计，整合首页推荐与「我的」页面，优化全屏播放控制栏、选集抽屉、倍速/清晰度调节与搜索体验。
 - Rebuilt the in-cabin **Bilibili** experience with faster, more reliable video & live-stream playback and a driving-first interface, featuring streamlined Home and Mine tabs alongside upgraded fullscreen player controls, episode drawer, quality/speed menu, and search.
