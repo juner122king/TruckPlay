@@ -657,12 +657,15 @@ export const strings: Strings = {
   messages: {
     title: '信息',
     emptyTitle: '暂无车载信息',
-    emptyDesc: '开始驾驶或接取货运任务后，调度派单、路政罚单、ETC 账单与车况提醒将自动送达这里。',
+    emptyDesc: '开始驾驶或接取货运任务后，调度派单、路政罚单、ETC 账单、车况提醒与公司动态将自动送达这里。',
     previewBadge: '演示预览',
     back: '返回',
     clearAll: '清空',
+    clearThread: '清空当前',
+    clearAllAction: '清空全部',
     confirmClear: '确认清空',
     cancel: '取消',
+    markAllRead: '全部已读',
     dndBadge: '免打扰',
     dndToggleOn: '开启驾驶免打扰',
     dndToggleOff: '关闭驾驶免打扰',
@@ -670,18 +673,23 @@ export const strings: Strings = {
     jumpToLatest: '回到底部',
     newMessages: (count) => `${count} 条新消息`,
     unreadBadge: (count) => `${count} 条未读`,
+    queueCount: (remaining) => `+${remaining} 条待读`,
+    bannerRegion: '车载消息通知',
+    actionsAvailableHint: '包含可执行操作',
     noMessagesInThread: '该会话暂无消息。',
     quickReplyHeading: '快捷回复',
     threads: {
       dispatch: { name: '调度中心', role: '货主与运单调度' },
       traffic: { name: '交通与路政', role: '罚单 · ETC · 渡轮' },
       fleet: { name: '车队管家', role: '油量 · 工时 · 维保' },
+      company: { name: '公司与财务', role: '银行 · 司机 · 二手车' },
       convoy: { name: '联机频道', role: 'Convoy / TMP 路况' },
     },
     emptyByThread: {
       dispatch: '接取新运单、装货完成、时效变化或交单结算时，调度中心消息将送达这里。',
       traffic: '通过收费站、乘坐渡轮或铁路摆渡、收到电子违章罚单时，回执将自动送达这里。',
-      fleet: '当油量续航偏低、接近强制休整、气压不足或部件损耗较高时，车队管家会在此提醒。',
+      fleet: '当油量续航偏低、接近强制休整、油压/水温/气压异常或车辆挂车损耗较高时，车队管家会在此提醒。',
+      company: '存档刷新后，银行透支与低余额预警、贷款变动、雇佣司机结算汇总及精选二手车源将送达这里。',
       convoy: '加入联机模式或 TruckersMP 且周边车流变化时，路况播报将显示在这里。',
     },
     alerts: {
@@ -693,16 +701,51 @@ export const strings: Strings = {
     status: {
       idle: '空闲待命',
       fleetOk: '车况正常',
+      fleetEmergency: '系统告警',
       trafficClear: '通行顺畅',
+      companyBalance: (balance) => `余额 ${balance}`,
+      companyOverdraft: '账户透支',
+      companyStandby: '运营正常',
       convoyOnline: '联机在线',
       convoyNearby: (count) => `周边 ${count} 车`,
       rangeLeft: (range) => `续航 ${range}`,
       recordCount: (count) => `${count} 条记录`,
     },
+    cardLabels: {
+      route: '路线',
+      cargo: '货物',
+      deadline: '截止时间',
+      income: '实收运费',
+      xp: '获得经验',
+      distance: '实跑里程',
+      fine: '违章扣款',
+      fare: '票款结算',
+      toll: 'ETC 扣费',
+      penalty: '取消违约金',
+      range: '预计续航',
+      restLeft: '距强制休整',
+      wear: '部件损耗',
+      damage: '货物破损',
+      buffer: '时间缓冲',
+      balance: '账户余额',
+      dailyLoan: '日还贷款',
+      driverNet: '车队净收益',
+      driverCount: (count) => `${count} 名司机`,
+      price: '车源报价',
+      odometer: '表显里程',
+      trailerPart: {
+        chassis: '挂车底盘',
+        wheels: '挂车轮胎',
+        body: '挂车厢体',
+      },
+    },
     actions: {
       addFuelStop: '添加最近加油站为途经点',
       addRestStop: '添加最近休息站为途经点',
       addServiceStop: '添加最近服务站为途经点',
+      addFuelShort: '加加油站',
+      addRestShort: '加休息站',
+      addServiceShort: '加维修站',
       addingStop: '正在添加到路线...',
       stopAddedLabel: '已加入路线',
       viewOnMap: '查看地图',
@@ -710,15 +753,39 @@ export const strings: Strings = {
       addedStopDistance: (name, distance) => `已添加 ${name}（前方 ${distance}）`,
       stopNoPlaces: '当前地图附近暂无匹配停靠点',
       stopFailed: '游戏当前无法添加该停靠点',
+      callRoadside: '呼叫道路救援',
+      callRoadsideShort: '道路救援',
+      callBank: '致电银行经理',
+      callUsedTrucks: '致电二手车行',
+      callShipper: '致电发货方',
+      callReceiver: '致电收货方',
+      openFreight: '查看电子运单',
+      openCalendar: '查看行车日志',
+      actionDoneCall: '已发起通话',
     },
     quickReplies: {
       ackOnWay: '收到，正在路上',
       planRest: '需中途休整 8 小时',
+      etaUpdate: '保持配速，预计准点',
+      callShipper: '致电货主',
       findFuel: '最近加油站',
       findRest: '最近休息站',
       findService: '最近维修站',
+      callRoadside: '呼叫救援',
       confirmFine: '已查收，注意规范驾驶',
+      viewLogbook: '查看日志',
+      callBank: '致电银行',
+      callUsedTrucks: '咨询二手车',
+      checkCompanyOk: '已知晓，持续关注',
       driveSafe: '收到，保持车距通行',
+    },
+    autoReplies: {
+      ackOnWay: '调度已确认，请保持稳健车速，注意沿途路况。',
+      planRest: '休整计划已同步至行车日历，请择机驶入服务区休息。',
+      etaUpdate: '已向收货方同步最新预计到达时间，祝一路顺风。',
+      confirmFine: '该记录已归档至行车日志，请注意限速与信号指示。',
+      checkCompanyOk: '财务动态已确认，下次存档刷新将继续为你追踪。',
+      driveSafe: '已同步至联机频道，请注意保持安全车距与车道秩序。',
     },
     events: {
       jobAssigned: (from, to, cargo, deadline) =>
@@ -741,9 +808,42 @@ export const strings: Strings = {
       restSoon: (remaining) => `驾驶工时提醒：距强制休息仅剩 ${remaining}，请提前规划进入休息区。`,
       restOverdue: '疲劳驾驶警报：连续驾驶工时已达上限！请立即驶入最近休息区休整，避免高额罚款。',
       airPressureLow: '制动系统告警：储气筒气压偏低，请停车怠速补气检查。',
+      airPressureEmergency: '紧急制动警报：储气筒气压严重不足，刹车效能受限！请立即靠边停车或呼叫道路救援。',
+      oilPressureWarn: '机油压力异常警报：发动机机油压力过低，请尽快熄火检修或联系道路救援。',
+      waterTempWarn: (tempC) =>
+        typeof tempC === 'number'
+          ? `冷却液高温警报：当前水温已达 ${Math.round(tempC)}°C，请减速降温并前往服务站检修。`
+          : '冷却液高温警报：发动机水温过高，请减速降温并前往服务站检修。',
+      batteryWarn: (voltage) =>
+        typeof voltage === 'number'
+          ? `电瓶供电告警：车载电压异常（${voltage.toFixed(1)}V），建议尽快前往服务站检修充电系统。`
+          : '电瓶供电告警：车载电源电压异常，建议尽快前往服务站检修充电系统。',
+      adblueLow: '尿素液位偏低：AdBlue 余量不足，建议在下次进站加油时一并补足。',
       highWear: (component, percent) => `车况维保提醒：「${component}」损耗已达 ${percent}，建议前往服务站检修。`,
+      trailerWear: (component, percent) => `挂车维保提醒：「${component}」损耗已达 ${percent}，建议前往服务站检修。`,
       rainTurning: '气象提醒：前方正在转雨，路面即将变滑，请控制车速并开启雨刷。',
       rainStarted: '气象提醒：已开始降雨，路面湿滑，请减速慢行并保持安全车距。',
+      companyOverdraft: (balance, dailyLoan) =>
+        dailyLoan
+          ? `银行透支警报：当前账户余额 ${balance}（日还贷款 ${dailyLoan}），请尽快接单创收或致电银行调整贷款。`
+          : `银行透支警报：当前账户余额已透支（${balance}），请尽快接单回笼资金。`,
+      companyLowBalance: (balance, dailyLoan) =>
+        `资金紧张提醒：当前账户余额 ${balance}，接近次日贷款扣款（${dailyLoan}/日），请注意资金周转。`,
+      companyLoanPaidOff: (remainingLoans) =>
+        remainingLoans > 0
+          ? `银行还款捷报：已结清一笔贷款，当前剩余 ${remainingLoans} 笔在还贷款。`
+          : '银行还款捷报：所有银行贷款已全部结清，公司目前零负债运营。',
+      companyLoanAdded: (activeLoans, dailyLoan) =>
+        `贷款放款通知：新贷款已到账，当前共 ${activeLoans} 笔在还贷款，合计日还 ${dailyLoan}。`,
+      companyDriverReport: (count, net, topNote) =>
+        topNote
+          ? `车队运营简报：${count} 名雇佣司机完成最新结算，合计净收益 ${net}（${topNote}）。`
+          : `车队运营简报：${count} 名雇佣司机完成最新结算，合计净收益 ${net}。`,
+      companyDriverTopNote: (driverId, city) => `最佳表现：司机 #${driverId} · ${city}`,
+      companyUsedTruck: (model, price, wearPercent, odometer, extraCount) =>
+        extraCount > 0
+          ? `精选二手车上新：${model}（损耗 ${wearPercent}% · ${odometer}），报价 ${price}，另有 ${extraCount} 台优质车源在售。`
+          : `精选二手车上新：${model}（损耗 ${wearPercent}% · ${odometer}），报价 ${price}，车况良好值得关注。`,
       convoyJoined: '已接入联机路况频道，祝车队编队行车安全。',
       convoyBusy: (count) => `前方路段车流密集，雷达探测周边共有 ${count} 辆在线车辆，请注意避让。`,
       bannerTitle: (sender) => `${sender}`,

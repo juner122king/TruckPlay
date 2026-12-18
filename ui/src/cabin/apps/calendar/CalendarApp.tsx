@@ -107,7 +107,10 @@ export function CalendarApp() {
 
   const [stopFeedback, setStopFeedback] = useState<Record<string, StopFeedback>>({})
 
-  const hasOverdueHosAlert = useMemo(() => storeMessages.some((m) => m.id.startsWith('rest-overdue')), [storeMessages])
+  const hasOverdueHosAlert = useMemo(
+    () => storeMessages.some((m) => m.kind === 'rest_overdue' || m.id.startsWith('rest-overdue')),
+    [storeMessages],
+  )
 
   const liveContext = useMemo(
     () => ({

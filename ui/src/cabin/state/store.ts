@@ -727,6 +727,11 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
           previous.engineEnabled !== message.data.engineEnabled ||
           previous.paused !== message.data.paused ||
           previous.brakeAirPressureWarning !== message.data.brakeAirPressureWarning ||
+          previous.brakeAirPressureEmergency !== message.data.brakeAirPressureEmergency ||
+          previous.oilPressureWarning !== message.data.oilPressureWarning ||
+          previous.waterTemperatureWarning !== message.data.waterTemperatureWarning ||
+          previous.batteryVoltageWarning !== message.data.batteryVoltageWarning ||
+          previous.adblueWarning !== message.data.adblueWarning ||
           previous.cargoDamage !== message.data.cargoDamage ||
           live.job !== lastSimJobRef
         if (stateEdge || t - lastSimEvalAt >= 500) {
@@ -788,9 +793,14 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
       case 'garages':
         useLive.setState({ ownedGarages: message.owned, headquarters: message.headquarters })
         break
-      case 'company':
+      case 'company': {
         useLive.setState({ company: message.data })
+        const live = useLive.getState()
+        useSimulation
+          .getState()
+          .ingestCompany(message.data, live.telemetry, live.clockShift, live.mph, simStrings(), simOptions())
         break
+      }
       case 'jobMarket':
         useLive.setState({ jobMarket: message.data, jobMarketReceivedAt: Date.now() })
         break

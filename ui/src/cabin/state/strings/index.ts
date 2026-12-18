@@ -638,7 +638,7 @@ export interface Strings {
       resetFooter: string
     }
   }
-  /** Messages app: dispatcher, traffic/tolls, fleet assist, convoy, quick replies, and 14 SCS offences. */
+  /** Messages app: dispatcher, traffic/tolls, fleet assist, company/finance, convoy, quick replies, and 14 SCS offences. */
   messages: {
     title: string
     emptyTitle: string
@@ -646,8 +646,11 @@ export interface Strings {
     previewBadge: string
     back: string
     clearAll: string
+    clearThread: string
+    clearAllAction: string
     confirmClear: string
     cancel: string
+    markAllRead: string
     dndBadge: string
     dndToggleOn: string
     dndToggleOff: string
@@ -655,18 +658,23 @@ export interface Strings {
     jumpToLatest: string
     newMessages: (count: number) => string
     unreadBadge: (count: number) => string
+    queueCount: (remaining: number) => string
+    bannerRegion: string
+    actionsAvailableHint: string
     noMessagesInThread: string
     quickReplyHeading: string
     threads: {
       dispatch: { name: string; role: string }
       traffic: { name: string; role: string }
       fleet: { name: string; role: string }
+      company: { name: string; role: string }
       convoy: { name: string; role: string }
     }
     emptyByThread: {
       dispatch: string
       traffic: string
       fleet: string
+      company: string
       convoy: string
     }
     alerts: {
@@ -678,16 +686,51 @@ export interface Strings {
     status: {
       idle: string
       fleetOk: string
+      fleetEmergency: string
       trafficClear: string
+      companyBalance: (balance: string) => string
+      companyOverdraft: string
+      companyStandby: string
       convoyOnline: string
       convoyNearby: (count: number) => string
       rangeLeft: (range: string) => string
       recordCount: (count: number) => string
     }
+    cardLabels: {
+      route: string
+      cargo: string
+      deadline: string
+      income: string
+      xp: string
+      distance: string
+      fine: string
+      fare: string
+      toll: string
+      penalty: string
+      range: string
+      restLeft: string
+      wear: string
+      damage: string
+      buffer: string
+      balance: string
+      dailyLoan: string
+      driverNet: string
+      driverCount: (count: number) => string
+      price: string
+      odometer: string
+      trailerPart: {
+        chassis: string
+        wheels: string
+        body: string
+      }
+    }
     actions: {
       addFuelStop: string
       addRestStop: string
       addServiceStop: string
+      addFuelShort: string
+      addRestShort: string
+      addServiceShort: string
       addingStop: string
       stopAddedLabel: string
       viewOnMap: string
@@ -695,14 +738,38 @@ export interface Strings {
       addedStopDistance: (name: string, distance: string) => string
       stopNoPlaces: string
       stopFailed: string
+      callRoadside: string
+      callRoadsideShort: string
+      callBank: string
+      callUsedTrucks: string
+      callShipper: string
+      callReceiver: string
+      openFreight: string
+      openCalendar: string
+      actionDoneCall: string
     }
     quickReplies: {
       ackOnWay: string
       planRest: string
+      etaUpdate: string
+      callShipper: string
       findFuel: string
       findRest: string
       findService: string
+      callRoadside: string
       confirmFine: string
+      viewLogbook: string
+      callBank: string
+      callUsedTrucks: string
+      checkCompanyOk: string
+      driveSafe: string
+    }
+    autoReplies: {
+      ackOnWay: string
+      planRest: string
+      etaUpdate: string
+      confirmFine: string
+      checkCompanyOk: string
       driveSafe: string
     }
     events: {
@@ -732,9 +799,28 @@ export interface Strings {
       restSoon: (remaining: string) => string
       restOverdue: string
       airPressureLow: string
+      airPressureEmergency: string
+      oilPressureWarn: string
+      waterTempWarn: (tempC?: number) => string
+      batteryWarn: (voltage?: number) => string
+      adblueLow: string
       highWear: (component: string, percent: string) => string
+      trailerWear: (component: string, percent: string) => string
       rainTurning: string
       rainStarted: string
+      companyOverdraft: (balance: string, dailyLoan: string) => string
+      companyLowBalance: (balance: string, dailyLoan: string) => string
+      companyLoanPaidOff: (remainingLoans: number) => string
+      companyLoanAdded: (activeLoans: number, dailyLoan: string) => string
+      companyDriverReport: (count: number, net: string, topNote?: string) => string
+      companyDriverTopNote: (driverId: string, city: string) => string
+      companyUsedTruck: (
+        model: string,
+        price: string,
+        wearPercent: number,
+        odometer: string,
+        extraCount: number,
+      ) => string
       convoyJoined: string
       convoyBusy: (count: number) => string
       bannerTitle: (sender: string) => string

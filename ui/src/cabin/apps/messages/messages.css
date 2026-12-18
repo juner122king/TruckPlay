@@ -1,14 +1,19 @@
 /* ==========================================================================
-   Messages App — Apple CarPlay iOS 26 Liquid Glass Styling
-   Two-column layout (conversation list + active thread), floating frosted
-   header, corner-safe geometry, iMessage bubble clusters, semantic priority
-   badges, structured stop cards, and single-row swipeable quick replies.
+   Messages App — Pure Apple iOS 26 / iPadOS / CarPlay Native Styling
+   Aligned with WestPlay SettingsApp (`settings.css`) & Apple HIG:
+   - Pure `--apple-background` canvas (zero neon auras, zero tinted borders)
+   - Native inset-separator conversation list with solid `--apple-blue` selection
+   - Borderless flat iMessage bubbles & single-layer Apple rich cards with
+     edge-to-edge hairline action footers (zero nested boxes)
+   - Quiet borderless chrome, Lite mode fallback, and ultra-short cabin sizing
    ========================================================================== */
 
 .shell .messages-app {
   --msg-corner-clear: calc(var(--panel-radius) * var(--corner-inset) + 10px);
-  --msg-head-h: 78px;
-  --msg-aura-color: var(--apple-blue);
+  --msg-head-h: 72px;
+  --msg-bubble-in: #262629;
+  --msg-card-bg: #1c1c1e;
+  --msg-card-hairline: rgb(255 255 255 / 0.09);
 
   border-radius: var(--panel-radius);
   background: var(--apple-background);
@@ -18,53 +23,20 @@
   container: messages / size;
 }
 
+.shell.appearance-light .messages-app {
+  --msg-bubble-in: #e9e9eb;
+  --msg-card-bg: #ffffff;
+  --msg-card-hairline: rgb(60 60 67 / 0.14);
+}
+
 .shell .msg-layout {
   width: 100%;
   height: 100%;
   display: grid;
-  grid-template-columns: minmax(304px, 35%) 1fr;
+  grid-template-columns: minmax(292px, 33%) 1fr;
 }
 
-.shell .messages-app[data-thread='dispatch'] {
-  --msg-aura-color: var(--apple-blue);
-}
-
-.shell .messages-app[data-thread='fleet'] {
-  --msg-aura-color: var(--apple-green);
-}
-
-.shell .messages-app[data-thread='traffic'] {
-  --msg-aura-color: var(--apple-orange);
-}
-
-.shell .messages-app[data-thread='convoy'] {
-  --msg-aura-color: var(--apple-purple);
-}
-
-/* Subtle top-right atmospheric glow keyed to active channel */
-.shell .messages-app::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto;
-  height: 180px;
-  z-index: 0;
-  pointer-events: none;
-  background: radial-gradient(
-    70% 100% at 72% 0%,
-    color-mix(in oklab, var(--msg-aura-color) 11%, transparent),
-    transparent 74%
-  );
-}
-
-.shell.appearance-light .messages-app::before {
-  background: radial-gradient(
-    70% 100% at 72% 0%,
-    color-mix(in oklab, var(--msg-aura-color) 6%, transparent),
-    transparent 74%
-  );
-}
-
-/* --- Left Sidebar: Thread List & Controls --------------------------------- */
+/* --- Left Sidebar: Native Apple Split-View Conversation List -------------- */
 
 .shell .msg-sidebar {
   position: relative;
@@ -73,19 +45,15 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: color-mix(in oklab, var(--apple-card) 74%, var(--apple-background));
-  border-right: 1px solid color-mix(in oklab, var(--apple-separator) 75%, transparent);
-}
-
-.shell.appearance-light .msg-sidebar {
-  background: color-mix(in oklab, var(--apple-card) 86%, var(--apple-background));
+  background: var(--apple-background);
+  border-right: 1px solid var(--apple-separator);
 }
 
 .shell .msg-side-head {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: max(20px, calc(var(--msg-corner-clear) * 0.78)) 14px 12px max(22px, var(--msg-corner-clear));
+  padding: max(20px, calc(var(--msg-corner-clear) * 0.78)) 12px 10px max(22px, var(--msg-corner-clear));
   flex: none;
 }
 
@@ -97,125 +65,108 @@
   min-width: 0;
 }
 
-.shell .msg-side-subrow {
+.shell .msg-side-heading {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: baseline;
   gap: 8px;
-  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .shell .msg-side-title {
   margin: 0;
-  font-size: calc(28px * var(--text-scale, 1));
+  flex: none;
+  font-size: calc(30px * var(--text-scale, 1));
   font-weight: 750;
   letter-spacing: -0.02em;
   line-height: 1.15;
-  text-wrap: balance;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.shell .msg-preview-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--apple-orange) 16%, transparent);
-  border: 1px solid color-mix(in oklab, var(--apple-orange) 38%, transparent);
-  color: var(--apple-orange);
-  font-size: 12px;
-  font-weight: 650;
+.shell .msg-preview-caption {
+  font-size: calc(12.5px * var(--text-scale, 1));
+  font-weight: 550;
+  color: var(--apple-label-tertiary);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .shell .msg-side-controls {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   flex: none;
 }
 
-.shell .msg-dnd-btn,
-.shell .msg-clear-btn {
-  min-width: 40px;
-  min-height: 40px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
+/* Quiet borderless Apple navigation-bar icon buttons */
+.shell .msg-icon-btn {
+  min-inline-size: 40px;
+  min-block-size: 40px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: none;
   color: var(--apple-label-secondary);
-  background: var(--apple-fill-tertiary);
-  border: 1px solid color-mix(in oklab, var(--apple-separator) 40%, transparent);
   transition:
-    background-color 160ms var(--motion-ease),
-    color 160ms var(--motion-ease);
+    background-color 140ms var(--motion-ease),
+    color 140ms var(--motion-ease);
 }
 
-.shell .msg-dnd-btn {
-  padding: 0 11px;
-  font-size: 13px;
-  font-weight: 650;
-  white-space: nowrap;
+.shell .msg-icon-btn.accent {
+  color: var(--apple-blue);
 }
 
-.shell .msg-dnd-btn:not(.active) {
-  padding: 0;
-  width: 40px;
-}
-
-.shell .msg-dnd-btn.active {
-  background: color-mix(in oklab, var(--apple-indigo) 22%, transparent);
-  border-color: color-mix(in oklab, var(--apple-indigo) 48%, transparent);
+.shell .msg-icon-btn.dnd-active {
   color: var(--apple-indigo);
 }
 
-.shell .msg-dnd-btn:hover,
-.shell .msg-clear-btn:hover {
-  background: var(--apple-fill-secondary);
+.shell .msg-icon-btn:hover {
+  background: var(--apple-fill-tertiary);
   color: var(--apple-label);
 }
 
+.shell .msg-icon-btn.accent:hover {
+  color: var(--apple-blue);
+}
+
+.shell .msg-icon-btn.dnd-active:hover {
+  color: var(--apple-indigo);
+}
+
+/* Clean segmented confirmation strip (borderless, no gaudy badges) */
 .shell .msg-clear-confirm {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 4px;
   padding: 3px;
-  border-radius: 999px;
+  border-radius: 12px;
   background: var(--apple-fill-tertiary);
-  border: 1px solid color-mix(in oklab, var(--apple-separator) 55%, transparent);
 }
 
-.shell .msg-confirm-clear-btn,
-.shell .msg-cancel-clear-btn {
-  min-height: 34px;
-  padding: 0 11px;
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 650;
-  white-space: nowrap;
-  transition: background-color 150ms var(--motion-ease);
-}
-
-.shell .msg-confirm-clear-btn {
-  background: var(--apple-red);
-  color: #fff;
-}
-
-.shell .msg-confirm-clear-btn:hover {
-  background: color-mix(in oklab, var(--apple-red) 86%, black);
-}
-
-.shell .msg-cancel-clear-btn {
-  color: var(--apple-label-secondary);
-}
-
-.shell .msg-cancel-clear-btn:hover {
-  background: var(--apple-fill-secondary);
+.shell .msg-clear-opt {
+  flex: 1;
+  min-block-size: 34px;
+  padding: 0 8px;
+  border-radius: 9px;
+  font-size: calc(13px * var(--text-scale, 1));
+  font-weight: 600;
   color: var(--apple-label);
+  white-space: nowrap;
+  transition: background-color 140ms var(--motion-ease);
+}
+
+.shell .msg-clear-opt:hover {
+  background: var(--apple-fill-secondary);
+}
+
+.shell .msg-clear-opt.destructive {
+  color: var(--apple-red);
+}
+
+.shell .msg-clear-opt.cancel {
+  color: var(--apple-label-secondary);
 }
 
 .shell .msg-thread-list {
@@ -224,10 +175,9 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
-  padding: 6px 12px max(18px, var(--msg-corner-clear));
+  padding: 4px 12px max(18px, var(--msg-corner-clear));
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 
 .shell .msg-thread-list::-webkit-scrollbar,
@@ -242,48 +192,44 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 76px;
-  padding: 11px 14px 11px 10px;
-  border-radius: 20px;
+  min-block-size: 74px;
+  padding: 10px 14px 10px 8px;
+  border-radius: 14px;
+  border: none;
   text-align: left;
-  border: 1px solid transparent;
-  transition:
-    background-color 180ms var(--motion-ease),
-    border-color 180ms var(--motion-ease);
+  background: transparent;
+  transition: background-color 150ms var(--motion-ease);
 }
 
-.shell .msg-thread-row.selected {
-  background: color-mix(in oklab, var(--apple-blue) 18%, var(--apple-card-raised));
-  border-color: color-mix(in oklab, var(--apple-blue) 36%, transparent);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.16),
-    var(--shadow-raised);
-}
-
-.shell.appearance-light .msg-thread-row.selected {
-  background: #fff;
-  border-color: color-mix(in oklab, var(--apple-blue) 32%, transparent);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.9),
-    0 2px 10px rgb(0 0 0 / 0.08);
-}
-
-.shell .msg-thread-row.selected::before {
+/* Authentic iOS/iPadOS Messages inset hairline separator aligned to text start */
+.shell .msg-thread-row::after {
   content: '';
   position: absolute;
-  left: 3px;
-  top: 18px;
-  bottom: 18px;
-  width: 3.5px;
-  border-radius: 999px;
+  left: 72px;
+  right: 14px;
+  bottom: 0;
+  height: 1px;
+  background: color-mix(in oklab, var(--apple-separator) 60%, transparent);
+  pointer-events: none;
+}
+
+.shell .msg-thread-row:last-child::after,
+.shell .msg-thread-row.selected::after,
+.shell .msg-thread-row.before-selected::after {
+  opacity: 0;
+}
+
+/* Solid Apple Blue selection matching SettingsApp (`settings.css`) */
+.shell .msg-thread-row.selected {
   background: var(--apple-blue);
+  color: #fff;
 }
 
 .shell .msg-thread-row:not(.selected):hover {
   background: var(--apple-fill-quaternary);
 }
 
-/* Signature CarPlay / iOS Messages left unread dot */
+/* Flat crisp Apple Messages unread indicator dot (zero neon glow) */
 .shell .msg-unread-dot {
   width: 9px;
   height: 9px;
@@ -294,46 +240,55 @@
 
 .shell .msg-unread-dot.active {
   background: var(--apple-blue);
-  box-shadow: 0 0 8px color-mix(in oklab, var(--apple-blue) 60%, transparent);
 }
 
+.shell .msg-thread-row.selected .msg-unread-dot.active {
+  background: #fff;
+}
+
+/* Solid Apple system-color avatars (no loud two-color gradients) */
 .shell .msg-avatar {
-  width: 46px;
-  height: 46px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   display: grid;
   place-items: center;
   color: #fff;
   flex: none;
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.28),
-    var(--shadow-raised);
 }
 
 .shell .msg-avatar.small {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
 }
 
 .shell .msg-avatar.large {
-  width: 72px;
-  height: 72px;
+  width: 68px;
+  height: 68px;
 }
 
 .shell .msg-avatar.tone-dispatch {
-  background: linear-gradient(155deg, color-mix(in oklab, var(--apple-blue) 82%, white), var(--apple-indigo));
+  background: var(--apple-blue);
 }
 
 .shell .msg-avatar.tone-traffic {
-  background: linear-gradient(155deg, var(--apple-orange), var(--apple-red));
+  background: var(--apple-orange);
 }
 
 .shell .msg-avatar.tone-fleet {
-  background: linear-gradient(155deg, var(--apple-green), var(--apple-teal));
+  background: var(--apple-green);
+}
+
+.shell .msg-avatar.tone-company {
+  background: var(--apple-teal);
 }
 
 .shell .msg-avatar.tone-convoy {
-  background: linear-gradient(155deg, var(--apple-purple), var(--apple-indigo));
+  background: var(--apple-indigo);
+}
+
+.shell .msg-thread-row.selected .msg-avatar {
+  background: rgb(255 255 255 / 0.22);
 }
 
 .shell .msg-thread-body {
@@ -344,10 +299,9 @@
   gap: 3px;
 }
 
-.shell .msg-thread-top,
-.shell .msg-thread-bottom {
+.shell .msg-thread-top {
   display: flex;
-  align-items: flex-start;
+  align-items: baseline;
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
@@ -363,26 +317,18 @@
 }
 
 .shell .msg-thread-row.unread .msg-thread-name {
-  font-weight: 750;
+  font-weight: 720;
 }
 
 .shell .msg-thread-time {
-  font-size: calc(12.5px * var(--text-scale, 1));
+  font-size: calc(13px * var(--text-scale, 1));
   font-variant-numeric: tabular-nums;
   color: var(--apple-label-secondary);
   white-space: nowrap;
   flex: none;
-  padding-top: 2px;
-}
-
-.shell .msg-thread-row.unread .msg-thread-time {
-  color: var(--apple-blue);
-  font-weight: 650;
 }
 
 .shell .msg-thread-snippet {
-  flex: 1;
-  min-width: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -392,28 +338,16 @@
   color: var(--apple-label-secondary);
 }
 
-.shell .msg-thread-row.unread .msg-thread-snippet {
-  color: var(--apple-label);
-  font-weight: 550;
-}
-
-.shell .msg-unread-count {
-  min-width: 22px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--apple-blue);
+.shell .msg-thread-row.selected .msg-thread-name {
   color: #fff;
-  font-size: 12px;
-  font-weight: 750;
-  font-variant-numeric: tabular-nums;
-  display: grid;
-  place-items: center;
-  flex: none;
-  margin-top: 1px;
 }
 
-/* --- Right Column: Active Conversation & Floating Header ------------------ */
+.shell .msg-thread-row.selected .msg-thread-time,
+.shell .msg-thread-row.selected .msg-thread-snippet {
+  color: rgb(255 255 255 / 0.82);
+}
+
+/* --- Right Column: Calm Native Conversation Canvas & Header --------------- */
 
 .shell .msg-detail {
   position: relative;
@@ -422,6 +356,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  background: var(--apple-background);
 }
 
 .shell .msg-detail-head {
@@ -434,46 +369,31 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px max(22px, var(--msg-corner-clear)) 12px 20px;
-  border-radius: 0;
-  background: color-mix(in oklab, var(--apple-card) 74%, transparent);
-  backdrop-filter: blur(28px) saturate(175%);
+  padding: 12px max(22px, var(--msg-corner-clear)) 12px 22px;
+  background: color-mix(in oklab, var(--apple-background) 82%, transparent);
+  backdrop-filter: blur(24px) saturate(160%);
   border-bottom: 1px solid color-mix(in oklab, var(--apple-separator) 65%, transparent);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
 }
 
-.shell.appearance-light .msg-detail-head {
-  background: color-mix(in oklab, var(--apple-card) 84%, transparent);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.85);
-}
-
-/* Soft blur fade scrim below header so scrolling messages tuck cleanly under it */
-.shell .msg-detail-head::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 100%;
-  height: 18px;
-  pointer-events: none;
-  background: linear-gradient(var(--apple-background), transparent);
-  opacity: 0.72;
+.shell[data-lite] .msg-detail-head {
+  backdrop-filter: none;
+  background: var(--apple-background);
 }
 
 .shell .msg-back-btn {
   display: none;
-  width: 44px;
-  height: 44px;
+  min-inline-size: 40px;
+  min-block-size: 40px;
   border-radius: 50%;
   place-items: center;
-  background: var(--apple-fill-tertiary);
-  border: 1px solid color-mix(in oklab, var(--apple-separator) 50%, transparent);
+  background: transparent;
+  border: none;
   color: var(--apple-blue);
   flex: none;
 }
 
 .shell .msg-back-btn:hover {
-  background: var(--apple-fill-secondary);
+  background: var(--apple-fill-tertiary);
 }
 
 .shell .msg-detail-meta {
@@ -483,78 +403,36 @@
 
 .shell .msg-detail-name {
   margin: 0;
-  font-size: calc(19.5px * var(--text-scale, 1));
+  font-size: calc(18.5px * var(--text-scale, 1));
   font-weight: 700;
   line-height: 1.2;
+  letter-spacing: -0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.shell .msg-detail-role {
-  font-size: calc(13.5px * var(--text-scale, 1));
-  color: var(--apple-label-secondary);
+.shell .msg-detail-sub {
   margin-top: 2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.shell .msg-live-pill {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 42%;
-  padding: 6px 12px;
-  border-radius: 999px;
-  font-size: calc(13px * var(--text-scale, 1));
-  font-weight: 650;
-  line-height: 1.15;
-  background: var(--apple-fill-tertiary);
+  font-size: calc(13.5px * var(--text-scale, 1));
+  font-variant-numeric: tabular-nums;
   color: var(--apple-label-secondary);
-  border: 1px solid transparent;
-}
-
-.shell .msg-live-label {
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.shell .msg-live-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-  background: currentColor;
-}
-
-.shell .msg-live-pill.tone-info {
-  background: color-mix(in oklab, var(--apple-blue) 16%, transparent);
-  border-color: color-mix(in oklab, var(--apple-blue) 32%, transparent);
-  color: var(--apple-blue);
-}
-
-.shell .msg-live-pill.tone-good {
-  background: color-mix(in oklab, var(--apple-green) 16%, transparent);
-  border-color: color-mix(in oklab, var(--apple-green) 32%, transparent);
-  color: var(--apple-green);
-}
-
-.shell .msg-live-pill.tone-warn {
-  background: color-mix(in oklab, var(--apple-orange) 17%, transparent);
-  border-color: color-mix(in oklab, var(--apple-orange) 36%, transparent);
+.shell .msg-detail-sub.tone-warn {
   color: var(--apple-orange);
+  font-weight: 600;
 }
 
-.shell .msg-live-pill.tone-bad {
-  background: color-mix(in oklab, var(--apple-red) 18%, transparent);
-  border-color: color-mix(in oklab, var(--apple-red) 38%, transparent);
+.shell .msg-detail-sub.tone-bad {
   color: var(--apple-red);
+  font-weight: 650;
 }
 
-/* --- Message Stream & Grouped Bubbles ------------------------------------- */
+/* --- Message Stream: Pure iMessage Bubbles & Single-Layer Apple Cards ----- */
 
 .shell .msg-stream {
   flex: 1;
@@ -562,8 +440,8 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
-  scroll-padding-top: calc(var(--msg-head-h) + 24px);
-  padding: calc(var(--msg-head-h) + 18px) max(22px, var(--msg-corner-clear)) 20px 24px;
+  scroll-padding-top: calc(var(--msg-head-h) + 20px);
+  padding: calc(var(--msg-head-h) + 18px) max(24px, var(--msg-corner-clear)) 20px 24px;
   display: flex;
   flex-direction: column;
 }
@@ -574,24 +452,22 @@
   margin-top: auto;
 }
 
+/* Pure iMessage centered plain-text time divider (no pill background) */
 .shell .msg-time-divider {
   display: flex;
   justify-content: center;
-  margin: 14px 0 10px;
+  margin: 18px 0 12px;
 }
 
 .shell .msg-time-divider:first-child {
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
 .shell .msg-time-divider span {
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: var(--apple-fill-quaternary);
-  color: var(--apple-label-secondary);
   font-size: calc(12.5px * var(--text-scale, 1));
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  color: var(--apple-label-secondary);
 }
 
 .shell .msg-row {
@@ -612,279 +488,247 @@
   justify-content: flex-end;
 }
 
+/* Pure borderless flat iMessage bubbles */
 .shell .msg-bubble {
-  max-width: min(78%, 580px);
-  padding: 12px 16px 10px;
+  max-width: min(74%, 520px);
+  padding: 11px 16px;
   border-radius: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  box-shadow: var(--shadow-raised);
+  border: none;
 }
 
 .shell .msg-bubble.them {
-  background: color-mix(in oklab, var(--apple-card-raised) 86%, var(--apple-card));
-  border: 1px solid color-mix(in oklab, var(--apple-separator) 55%, transparent);
+  background: var(--msg-bubble-in);
   color: var(--apple-label);
 }
 
-.shell.appearance-light .msg-bubble.them {
-  background: #ffffff;
-  border-color: rgb(0 0 0 / 0.08);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.9),
-    0 2px 8px rgb(0 0 0 / 0.06);
-}
-
 .shell .msg-bubble.me {
-  background: linear-gradient(160deg, color-mix(in oklab, var(--apple-blue) 88%, white), var(--apple-blue));
+  background: var(--apple-blue);
   color: #fff;
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.24),
-    var(--shadow-raised);
 }
 
-/* iMessage bubble corner chaining for grouped clusters */
+/* Authentic iMessage grouped corner radius chaining */
 .shell .msg-row.them.pos-first .msg-bubble.them {
-  border-bottom-left-radius: 7px;
-}
-
-.shell .msg-row.them.pos-middle .msg-bubble.them {
-  border-top-left-radius: 7px;
-  border-bottom-left-radius: 7px;
-}
-
-.shell .msg-row.them.pos-last .msg-bubble.them {
-  border-top-left-radius: 7px;
   border-bottom-left-radius: 6px;
 }
 
+.shell .msg-row.them.pos-middle .msg-bubble.them {
+  border-top-left-radius: 6px;
+  border-bottom-left-radius: 6px;
+}
+
+.shell .msg-row.them.pos-last .msg-bubble.them,
 .shell .msg-row.them.pos-single .msg-bubble.them {
   border-bottom-left-radius: 6px;
 }
 
+.shell .msg-row.them.pos-last .msg-bubble.them {
+  border-top-left-radius: 6px;
+}
+
 .shell .msg-row.me.pos-first .msg-bubble.me {
-  border-bottom-right-radius: 7px;
-}
-
-.shell .msg-row.me.pos-middle .msg-bubble.me {
-  border-top-right-radius: 7px;
-  border-bottom-right-radius: 7px;
-}
-
-.shell .msg-row.me.pos-last .msg-bubble.me {
-  border-top-right-radius: 7px;
   border-bottom-right-radius: 6px;
 }
 
+.shell .msg-row.me.pos-middle .msg-bubble.me {
+  border-top-right-radius: 6px;
+  border-bottom-right-radius: 6px;
+}
+
+.shell .msg-row.me.pos-last .msg-bubble.me,
 .shell .msg-row.me.pos-single .msg-bubble.me {
   border-bottom-right-radius: 6px;
 }
 
-/* Semantic Priority Alert Tones & Header Tags */
-.shell .msg-bubble.them.alert-critical {
-  border-color: color-mix(in oklab, var(--apple-red) 46%, transparent);
-  background: color-mix(in oklab, var(--apple-red) 10%, var(--apple-card-raised));
-}
-
-.shell.appearance-light .msg-bubble.them.alert-critical {
-  background: color-mix(in oklab, var(--apple-red) 7%, #fff);
-}
-
-.shell .msg-bubble.them.alert-warning {
-  border-color: color-mix(in oklab, var(--apple-orange) 46%, transparent);
-  background: color-mix(in oklab, var(--apple-orange) 9%, var(--apple-card-raised));
-}
-
-.shell.appearance-light .msg-bubble.them.alert-warning {
-  background: color-mix(in oklab, var(--apple-orange) 7%, #fff);
-}
-
-.shell .msg-bubble.them.alert-info {
-  border-color: color-mix(in oklab, var(--apple-blue) 40%, transparent);
-}
-
-.shell .msg-bubble.them.alert-success {
-  border-color: color-mix(in oklab, var(--apple-green) 42%, transparent);
-  background: color-mix(in oklab, var(--apple-green) 9%, var(--apple-card-raised));
-}
-
-.shell.appearance-light .msg-bubble.them.alert-success {
-  background: color-mix(in oklab, var(--apple-green) 7%, #fff);
-}
-
-.shell .msg-alert-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  align-self: flex-start;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1.15;
-}
-
-.shell .msg-alert-tag.tone-critical {
-  background: color-mix(in oklab, var(--apple-red) 18%, transparent);
-  color: var(--apple-red);
-}
-
-.shell .msg-alert-tag.tone-warning {
-  background: color-mix(in oklab, var(--apple-orange) 18%, transparent);
-  color: var(--apple-orange);
-}
-
-.shell .msg-alert-tag.tone-info {
-  background: color-mix(in oklab, var(--apple-blue) 16%, transparent);
-  color: var(--apple-blue);
-}
-
-.shell .msg-alert-tag.tone-success {
-  background: color-mix(in oklab, var(--apple-green) 18%, transparent);
-  color: var(--apple-green);
+.shell .msg-row.me.pos-last .msg-bubble.me {
+  border-top-right-radius: 6px;
 }
 
 .shell .msg-text {
   margin: 0;
-  font-size: calc(17.5px * var(--text-scale, 1));
-  line-height: 1.44;
+  font-size: calc(16.5px * var(--text-scale, 1));
+  line-height: 1.4;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   text-wrap: pretty;
 }
 
-.shell .msg-stamp {
-  font-size: calc(12px * var(--text-scale, 1));
-  font-variant-numeric: tabular-nums;
-  opacity: 0.68;
-  align-self: flex-end;
+/* Single-layer Apple Rich Attachment Card (zero nested boxes, clean hairline footer) */
+.shell .msg-card {
+  width: min(100%, 480px);
+  border-radius: 20px;
+  border-bottom-left-radius: 6px;
+  background: var(--msg-card-bg);
+  border: 1px solid var(--msg-card-hairline);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
-/* --- Structured CarPlay Route-Stop Action Card ---------------------------- */
+.shell.appearance-light .msg-card {
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.05);
+}
 
-.shell .msg-stop-card {
+.shell .msg-card-body {
+  padding: 15px 18px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 2px;
-  padding: 10px 12px;
-  border-radius: 15px;
-  background: var(--apple-fill-quaternary);
-  border: 1px solid color-mix(in oklab, var(--apple-separator) 45%, transparent);
 }
 
-.shell .msg-stop-card.done {
-  border-color: color-mix(in oklab, var(--apple-green) 42%, transparent);
-  background: color-mix(in oklab, var(--apple-green) 9%, var(--apple-fill-quaternary));
+/* Plain-text semantic eyebrow — zero pill background */
+.shell .msg-eyebrow {
+  font-size: calc(12.5px * var(--text-scale, 1));
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
 }
 
-.shell .msg-stop-main {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
+.shell .msg-eyebrow.tone-critical {
+  color: var(--apple-red);
 }
 
-.shell .msg-stop-tile {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  flex: none;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28);
-}
-
-.shell .msg-stop-tile.category-fuel {
-  background: linear-gradient(155deg, var(--apple-orange), color-mix(in oklab, var(--apple-yellow) 75%, orange));
-}
-
-.shell .msg-stop-tile.category-rest {
-  background: linear-gradient(155deg, var(--apple-indigo), var(--apple-blue));
-}
-
-.shell .msg-stop-tile.category-service {
-  background: linear-gradient(155deg, var(--apple-green), var(--apple-teal));
-}
-
-.shell .msg-stop-status {
-  font-size: calc(13.5px * var(--text-scale, 1));
-  font-weight: 600;
-  line-height: 1.3;
-  padding-left: 46px;
-}
-
-.shell .msg-stop-status.ok {
-  color: var(--apple-green);
-}
-
-.shell .msg-stop-status.error {
+.shell .msg-eyebrow.tone-warning {
   color: var(--apple-orange);
 }
 
-.shell .msg-stop-status.loading {
-  color: var(--apple-label-secondary);
+.shell .msg-eyebrow.tone-success {
+  color: var(--apple-green);
 }
 
-.shell .msg-stop-actions {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.shell .msg-action-btn,
-.shell .msg-map-jump-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 40px;
-  padding: 0 14px;
-  border-radius: 12px;
-  font-size: calc(14.5px * var(--text-scale, 1));
-  font-weight: 650;
-  transition:
-    background-color 160ms var(--motion-ease),
-    color 160ms var(--motion-ease);
-}
-
-.shell .msg-action-btn {
-  background: color-mix(in oklab, var(--apple-blue) 17%, transparent);
+.shell .msg-eyebrow.tone-info {
   color: var(--apple-blue);
 }
 
-.shell .msg-action-btn:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--apple-blue) 26%, transparent);
+.shell .msg-card-headline {
+  font-size: calc(19px * var(--text-scale, 1));
+  font-weight: 720;
+  letter-spacing: -0.015em;
+  line-height: 1.22;
+  color: var(--apple-label);
 }
 
-.shell .msg-action-btn.done {
-  background: color-mix(in oklab, var(--apple-green) 18%, transparent);
+/* Clean borderless typographic metrics — no nested gray rectangle */
+.shell .msg-metrics {
+  margin: 2px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+}
+
+.shell .msg-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.shell .msg-metric-label {
+  font-size: calc(12px * var(--text-scale, 1));
+  font-weight: 550;
+  color: var(--apple-label-secondary);
+}
+
+.shell .msg-metric-value {
+  margin: 0;
+  font-size: calc(21px * var(--text-scale, 1));
+  font-weight: 730;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+  color: var(--apple-label);
+}
+
+.shell .msg-metric-value.tone-positive {
   color: var(--apple-green);
+}
+
+.shell .msg-metric-value.tone-negative {
+  color: var(--apple-red);
+}
+
+.shell .msg-metric-value.tone-warn {
+  color: var(--apple-orange);
+}
+
+.shell .msg-metric-value.tone-accent {
+  color: var(--apple-blue);
+}
+
+.shell .msg-card-copy {
+  margin: 2px 0 0;
+  font-size: calc(14.5px * var(--text-scale, 1));
+  line-height: 1.44;
+  color: var(--apple-label-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.shell .msg-card-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: calc(13.5px * var(--text-scale, 1));
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.shell .msg-card-status.ok {
+  color: var(--apple-green);
+}
+
+.shell .msg-card-status.error {
+  color: var(--apple-orange);
+}
+
+.shell .msg-card-status.loading {
+  color: var(--apple-label-secondary);
+}
+
+/* Native iOS edge-to-edge hairline action footer */
+.shell .msg-card-footer {
+  display: flex;
+  border-top: 1px solid var(--msg-card-hairline);
+}
+
+.shell .msg-footer-btn {
+  flex: 1;
+  min-width: 0;
+  min-block-size: 46px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  font-size: calc(15.5px * var(--text-scale, 1));
+  font-weight: 600;
+  color: var(--apple-blue);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 140ms var(--motion-ease);
+}
+
+.shell .msg-footer-btn + .msg-footer-btn {
+  border-left: 1px solid var(--msg-card-hairline);
+}
+
+.shell .msg-footer-btn.call {
+  color: var(--apple-green);
+}
+
+.shell .msg-footer-btn:hover:not(:disabled) {
+  background: var(--apple-fill-quaternary);
+}
+
+.shell .msg-footer-btn:disabled {
+  color: var(--apple-label-secondary);
   cursor: default;
 }
 
-.shell .msg-map-jump-btn {
-  background: var(--apple-blue);
-  color: #fff;
-  box-shadow: var(--shadow-raised);
-}
-
-.shell .msg-map-jump-btn:hover {
-  background: color-mix(in oklab, var(--apple-blue) 88%, black);
-}
-
-.shell .msg-map-jump-btn.inline {
-  min-height: 32px;
-  padding: 0 11px;
-  border-radius: 999px;
-  font-size: calc(13.5px * var(--text-scale, 1));
-}
-
-/* --- Smart Jump-to-Latest Floating Pill ----------------------------------- */
+/* --- Smart Jump-to-Latest Pill -------------------------------------------- */
 
 .shell .msg-jump-wrap {
   position: relative;
@@ -902,23 +746,23 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 38px;
-  padding: 0 15px;
+  min-block-size: 38px;
+  padding: 0 16px;
   border-radius: 999px;
-  background: color-mix(in oklab, var(--apple-card-raised) 86%, transparent);
-  border: 1px solid color-mix(in oklab, var(--glass-rim) 70%, transparent);
-  color: var(--apple-blue);
+  background: var(--apple-card-raised);
+  border: 1px solid var(--msg-card-hairline);
+  color: var(--apple-label);
   font-size: calc(14px * var(--text-scale, 1));
-  font-weight: 700;
-  box-shadow: var(--shadow-raised-large);
+  font-weight: 650;
+  box-shadow: var(--shadow-raised);
 }
 
 .shell.appearance-light .msg-jump-btn {
-  background: color-mix(in oklab, #fff 90%, transparent);
+  background: #fff;
 }
 
 .shell .msg-jump-btn:hover {
-  background: color-mix(in oklab, var(--apple-blue) 14%, var(--apple-card-raised));
+  background: var(--apple-fill-secondary);
 }
 
 /* --- Empty States --------------------------------------------------------- */
@@ -930,24 +774,24 @@
   align-items: center;
   justify-content: center;
   text-align: center;
-  gap: 12px;
+  gap: 10px;
   padding: 24px 32px;
   color: var(--apple-label-secondary);
 }
 
 .shell .msg-empty-icon {
-  width: 74px;
-  height: 74px;
+  width: 68px;
+  height: 68px;
   border-radius: 50%;
   display: grid;
   place-items: center;
   background: var(--apple-fill-tertiary);
-  color: var(--apple-blue);
+  color: var(--apple-label-secondary);
 }
 
 .shell .msg-empty-title {
   margin: 4px 0 0;
-  font-size: calc(22px * var(--text-scale, 1));
+  font-size: calc(21px * var(--text-scale, 1));
   font-weight: 700;
   color: var(--apple-label);
   text-wrap: balance;
@@ -955,23 +799,28 @@
 
 .shell .msg-empty-desc {
   margin: 0;
-  max-width: 440px;
-  font-size: calc(16px * var(--text-scale, 1));
+  max-width: 420px;
+  font-size: calc(15.5px * var(--text-scale, 1));
   line-height: 1.48;
   text-wrap: pretty;
 }
 
-/* --- Bottom Single-Row Swipeable Quick Reply Bar -------------------------- */
+/* --- Bottom Borderless Quick Reply Suggestion Bar ------------------------- */
 
 .shell .msg-reply-bar {
   flex: none;
-  padding: 10px max(24px, calc(var(--msg-corner-clear) + 4px)) max(14px, calc(var(--msg-corner-clear) * 0.78)) 18px;
-  border-top: 1px solid color-mix(in oklab, var(--apple-separator) 72%, transparent);
-  background: color-mix(in oklab, var(--apple-card) 80%, transparent);
-  backdrop-filter: blur(22px) saturate(160%);
+  padding: 10px max(24px, calc(var(--msg-corner-clear) + 2px)) max(14px, calc(var(--msg-corner-clear) * 0.75)) 22px;
+  border-top: 1px solid color-mix(in oklab, var(--apple-separator) 60%, transparent);
+  background: color-mix(in oklab, var(--apple-background) 86%, transparent);
+  backdrop-filter: blur(20px) saturate(150%);
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.shell[data-lite] .msg-reply-bar {
+  backdrop-filter: none;
+  background: var(--apple-background);
 }
 
 .shell .msg-reply-feedback {
@@ -979,7 +828,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  font-size: calc(14px * var(--text-scale, 1));
+  font-size: calc(13.5px * var(--text-scale, 1));
   font-weight: 600;
 }
 
@@ -995,18 +844,29 @@
   color: var(--apple-label-secondary);
 }
 
+.shell .msg-reply-map-link {
+  padding: 2px 4px;
+  font-size: calc(13.5px * var(--text-scale, 1));
+  font-weight: 650;
+  color: var(--apple-blue);
+  background: transparent;
+  border: none;
+}
+
+.shell .msg-reply-map-link:hover {
+  text-decoration: underline;
+}
+
 .shell .msg-reply-pills {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
   scroll-snap-type: x proximity;
-  scroll-padding-inline: 2px;
   scrollbar-width: none;
-  padding: 2px;
 }
 
 .shell .msg-reply-pill {
@@ -1014,29 +874,26 @@
   scroll-snap-align: start;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  min-height: 40px;
-  padding: 0 11px;
+  gap: 6px;
+  min-block-size: 40px;
+  padding: 0 15px;
   border-radius: 999px;
-  background: var(--apple-fill-secondary);
-  border: 1px solid color-mix(in oklab, var(--apple-separator) 36%, transparent);
+  border: none;
+  background: var(--apple-fill-tertiary);
   color: var(--apple-label);
-  font-size: calc(13.5px * var(--text-scale, 1));
-  font-weight: 600;
+  font-size: calc(14px * var(--text-scale, 1));
+  font-weight: 580;
   white-space: nowrap;
-  transition:
-    background-color 160ms var(--motion-ease),
-    border-color 160ms var(--motion-ease);
+  transition: background-color 140ms var(--motion-ease);
 }
 
-.shell .msg-reply-pill svg {
-  color: var(--apple-blue);
+.shell .msg-reply-pill.utility svg {
+  color: var(--apple-label-secondary);
   flex: none;
 }
 
 .shell .msg-reply-pill:hover {
-  background: color-mix(in oklab, var(--apple-blue) 20%, var(--apple-fill));
-  border-color: color-mix(in oklab, var(--apple-blue) 36%, transparent);
+  background: var(--apple-fill-secondary);
 }
 
 /* --- Focus Ring Compliance (WCAG 2.4.7 / 1.4.11) -------------------------- */
@@ -1046,57 +903,52 @@
   outline-offset: 2px;
 }
 
-.shell .messages-app .msg-map-jump-btn:focus-visible,
-.shell .messages-app .msg-confirm-clear-btn:focus-visible {
-  outline: 3px solid var(--apple-label);
-  outline-offset: 2px;
+.shell .messages-app .msg-thread-row.selected:focus-visible {
+  outline-color: var(--apple-label);
 }
 
 /* --- Motion (strictly inside prefers-reduced-motion: no-preference) ------- */
 
 @media (prefers-reduced-motion: no-preference) {
-  .shell .msg-dnd-btn,
-  .shell .msg-clear-btn,
-  .shell .msg-confirm-clear-btn,
-  .shell .msg-cancel-clear-btn,
+  .shell .msg-icon-btn,
+  .shell .msg-clear-opt,
   .shell .msg-thread-row,
   .shell .msg-back-btn,
-  .shell .msg-action-btn,
-  .shell .msg-map-jump-btn,
+  .shell .msg-footer-btn,
   .shell .msg-jump-btn,
   .shell .msg-reply-pill {
     transition:
-      background-color 160ms var(--motion-ease),
-      border-color 160ms var(--motion-ease),
-      color 160ms var(--motion-ease),
-      scale 140ms var(--motion-ease);
+      background-color 140ms var(--motion-ease),
+      color 140ms var(--motion-ease),
+      scale 130ms var(--motion-ease);
   }
 
-  .shell .msg-dnd-btn:active,
-  .shell .msg-clear-btn:active,
-  .shell .msg-confirm-clear-btn:active,
-  .shell .msg-cancel-clear-btn:active,
+  .shell .msg-icon-btn:active,
+  .shell .msg-clear-opt:active,
   .shell .msg-back-btn:active,
-  .shell .msg-action-btn:active:not(:disabled),
-  .shell .msg-map-jump-btn:active,
   .shell .msg-jump-btn:active,
   .shell .msg-reply-pill:active {
     scale: 0.96;
   }
 
   .shell .msg-thread-row:active {
-    scale: 0.985;
+    scale: 0.988;
   }
 
-  .shell .msg-row {
-    animation: msg-bubble-in 220ms var(--motion-ease) both;
+  /* Animate ONLY newly arrived messages; switching threads stays crisp and instant. */
+  .shell .msg-row[data-fresh='true'] {
+    opacity: 1;
+    translate: 0 0;
+    transition:
+      opacity 220ms var(--motion-ease),
+      translate 220ms var(--motion-ease);
   }
-}
 
-@keyframes msg-bubble-in {
-  from {
-    opacity: 0;
-    translate: 0 8px;
+  @starting-style {
+    .shell .msg-row[data-fresh='true'] {
+      opacity: 0;
+      translate: 0 10px;
+    }
   }
 }
 
@@ -1119,38 +971,55 @@
     display: grid;
   }
 
-  .shell .msg-live-pill {
-    max-width: 44%;
+  .shell .msg-card {
+    width: 100%;
   }
 }
 
-@container messages (max-height: 500px) {
+@container messages (max-height: 520px) {
   .shell .msg-layout {
-    --msg-head-h: 64px;
+    --msg-head-h: 60px;
   }
 
   .shell .msg-side-head {
-    padding-top: max(14px, calc(var(--msg-corner-clear) * 0.65));
-    padding-bottom: 8px;
+    padding-top: max(12px, calc(var(--msg-corner-clear) * 0.6));
+    padding-bottom: 6px;
   }
 
   .shell .msg-side-title {
     font-size: calc(24px * var(--text-scale, 1));
   }
 
+  .shell .msg-preview-caption {
+    display: none;
+  }
+
+  .shell .msg-thread-list {
+    padding-bottom: max(10px, calc(var(--msg-corner-clear) * 0.65));
+  }
+
   .shell .msg-thread-row {
-    min-height: 62px;
-    padding: 8px 12px 8px 8px;
+    min-block-size: 56px;
+    padding: 7px 12px 7px 8px;
+    border-radius: 12px;
+  }
+
+  .shell .msg-thread-row::after {
+    left: 66px;
+  }
+
+  .shell .msg-thread-snippet {
+    -webkit-line-clamp: 1;
   }
 
   .shell .msg-avatar {
-    width: 40px;
-    height: 40px;
+    width: 38px;
+    height: 38px;
   }
 
   .shell .msg-avatar.small {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
   }
 
   .shell .msg-detail-head {
@@ -1162,8 +1031,21 @@
     padding-bottom: 12px;
   }
 
+  .shell .msg-card-body {
+    padding: 12px 15px 11px;
+    gap: 6px;
+  }
+
+  .shell .msg-metric-value {
+    font-size: calc(18.5px * var(--text-scale, 1));
+  }
+
+  .shell .msg-footer-btn {
+    min-block-size: 42px;
+  }
+
   .shell .msg-reply-bar {
     padding-top: 8px;
-    padding-bottom: max(10px, calc(var(--msg-corner-clear) * 0.65));
+    padding-bottom: max(10px, calc(var(--msg-corner-clear) * 0.6));
   }
 }

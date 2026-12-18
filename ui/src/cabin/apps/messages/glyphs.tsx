@@ -1,5 +1,5 @@
 import type { QuickStopCategory } from '../../maps/quickStop'
-import type { QuickReplyId, ThreadId } from '../../state/simulation'
+import type { MessageAction, QuickReplyId, ThreadId } from '../../state/simulation'
 
 export function ThreadAvatarGlyph({ thread, size = 22 }: { thread: ThreadId; size?: number }) {
   switch (thread) {
@@ -55,6 +55,24 @@ export function ThreadAvatarGlyph({ thread, size = 22 }: { thread: ThreadId; siz
           />
         </svg>
       )
+    case 'company':
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          width={size}
+          height={size}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M4 20h16" />
+          <path d="M6 20V7.5L12 4l6 3.5V20" />
+          <path d="M10 11h4M10 15h4" />
+        </svg>
+      )
     case 'convoy':
       return (
         <svg
@@ -74,24 +92,7 @@ export function ThreadAvatarGlyph({ thread, size = 22 }: { thread: ThreadId; siz
   }
 }
 
-export function PinRouteGlyph({ size = 18 }: { size?: number }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      width={size}
-      height={size}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.1"
-      aria-hidden="true"
-    >
-      <path d="M12 21s6-5.7 6-10.5a6 6 0 1 0-12 0C6 15.3 12 21 12 21Z" strokeLinejoin="round" />
-      <circle cx="12" cy="10.5" r="2.2" />
-    </svg>
-  )
-}
-
-export function FuelGlyph({ size = 18 }: { size?: number }) {
+function FuelGlyph({ size = 18 }: { size?: number }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -112,7 +113,7 @@ export function FuelGlyph({ size = 18 }: { size?: number }) {
   )
 }
 
-export function RestBedGlyph({ size = 18 }: { size?: number }) {
+function RestBedGlyph({ size = 18 }: { size?: number }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -130,7 +131,7 @@ export function RestBedGlyph({ size = 18 }: { size?: number }) {
   )
 }
 
-export function WrenchGlyph({ size = 18 }: { size?: number }) {
+function WrenchGlyph({ size = 18 }: { size?: number }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -148,7 +149,7 @@ export function WrenchGlyph({ size = 18 }: { size?: number }) {
   )
 }
 
-export function AlertTriangleGlyph({ size = 14 }: { size?: number }) {
+function PhoneCallGlyph({ size = 16 }: { size?: number }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -156,14 +157,69 @@ export function AlertTriangleGlyph({ size = 14 }: { size?: number }) {
       height={size}
       fill="none"
       stroke="currentColor"
-      strokeWidth="2.2"
+      strokeWidth="2"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      <path d="M10.4 4.3 3.2 17a1.8 1.8 0 0 0 1.6 2.7h14.4a1.8 1.8 0 0 0 1.6-2.7L13.6 4.3a1.8 1.8 0 0 0-3.2 0Z" />
-      <path d="M12 9.5v4" />
-      <circle cx="12" cy="16.2" r="0.9" fill="currentColor" stroke="none" />
+      <path d="M6.6 4.8h2.6l1.3 4-1.9 1.5a12.5 12.5 0 0 0 5.1 5.1l1.5-1.9 4 1.3v2.6a2 2 0 0 1-2.2 2A15.2 15.2 0 0 1 4.6 7a2 2 0 0 1 2-2.2Z" />
+    </svg>
+  )
+}
+
+function WaybillGlyph({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="5" y="4" width="14" height="16" rx="2.5" />
+      <path d="M9 9h6M9 13h6M9 17h3.5" />
+    </svg>
+  )
+}
+
+function CalendarLogGlyph({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="4" y="5.5" width="16" height="14.5" rx="2.5" />
+      <path d="M8 3.5v3.5M16 3.5v3.5M4 10h16" />
+    </svg>
+  )
+}
+
+export function CheckDoubleGlyph({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="m2.5 12.5 4.2 4.2L15 8.4" />
+      <path d="m9.5 15.5 1.7 1.2L20.5 7.4" />
     </svg>
   )
 }
@@ -187,26 +243,6 @@ export function CheckCircleGlyph({ size = 15 }: { size?: number }) {
   )
 }
 
-export function InfoCircleGlyph({ size = 14 }: { size?: number }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      width={size}
-      height={size}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="12" cy="12" r="9" />
-      <path d="M12 11v5" />
-      <circle cx="12" cy="8" r="0.9" fill="currentColor" stroke="none" />
-    </svg>
-  )
-}
-
 export function ChevronDownGlyph({ size = 16 }: { size?: number }) {
   return (
     <svg
@@ -225,7 +261,7 @@ export function ChevronDownGlyph({ size = 16 }: { size?: number }) {
   )
 }
 
-export function MapArrowGlyph({ size = 15 }: { size?: number }) {
+function MapArrowGlyph({ size = 15 }: { size?: number }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -243,7 +279,7 @@ export function MapArrowGlyph({ size = 15 }: { size?: number }) {
   )
 }
 
-export function StopCategoryGlyph({ category, size = 18 }: { category: QuickStopCategory; size?: number }) {
+function StopCategoryGlyph({ category, size = 18 }: { category: QuickStopCategory; size?: number }) {
   switch (category) {
     case 'fuel':
       return <FuelGlyph size={size} />
@@ -251,6 +287,19 @@ export function StopCategoryGlyph({ category, size = 18 }: { category: QuickStop
       return <RestBedGlyph size={size} />
     case 'service':
       return <WrenchGlyph size={size} />
+  }
+}
+
+export function MessageActionGlyph({ action, size = 16 }: { action: MessageAction; size?: number }) {
+  switch (action.kind) {
+    case 'addStop':
+      return <StopCategoryGlyph category={action.stopType} size={size} />
+    case 'callContact':
+      return <PhoneCallGlyph size={size} />
+    case 'openApp':
+      if (action.app === 'freight') return <WaybillGlyph size={size} />
+      if (action.app === 'calendar') return <CalendarLogGlyph size={size} />
+      return <MapArrowGlyph size={size} />
   }
 }
 
@@ -263,8 +312,17 @@ export function QuickReplyGlyph({ replyId, size = 16 }: { replyId: QuickReplyId;
       return <RestBedGlyph size={size} />
     case 'find_service':
       return <WrenchGlyph size={size} />
+    case 'call_shipper':
+    case 'call_roadside':
+    case 'call_bank':
+    case 'call_used_trucks':
+      return <PhoneCallGlyph size={size} />
+    case 'view_logbook':
+      return <CalendarLogGlyph size={size} />
     case 'ack_on_way':
+    case 'eta_update':
     case 'confirm_fine':
+    case 'check_company_ok':
     case 'drive_safe':
       return <CheckCircleGlyph size={size} />
   }

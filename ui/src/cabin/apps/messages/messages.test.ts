@@ -3,8 +3,11 @@ import { HOURS_24 } from '../../../shared/format'
 import type { SimMessage } from '../../state/simulation'
 import { strings as enStrings } from '../../state/strings/en_us'
 import { strings as zhStrings } from '../../state/strings/zh_cn'
+import { createPreviewCompany } from '../../state/phone'
 import { createPreviewData } from '../freight/freight'
+import { formatMessage, formatPersistedActionState } from './formatMessage'
 import {
+  buildContextQuickReplies,
   buildThreadLiveStatus,
   buildThreadSummaries,
   classifyMessageAlert,
@@ -187,5 +190,110 @@ describe('messages helpers', () => {
       zhStrings,
     )
     expect(convoyBusy).toEqual({ tone: 'warn', label: '周边 12 车' })
+
+    const companySnap = createPreviewCompany(true)
+    const companyHealthy = buildThreadLiveStatus(
+      'company',
+      {
+        job: null,
+        telemetry: null,
+        company: companySnap,
+        mph: false,
+        truckersmp: false,
+        nearbyCount: 0,
+        threadMessageCount: 1,
+        isZh: true,
+      },
+      zhStrings,
+    )
+    expect(companyHealthy?.tone).toBe('good')
+
+    const companyOverdraft = buildThreadLiveStatus(
+      'company',
+      {
+        job: null,
+        telemetry: null,
+        company: { ...companySnap, bank: { ...companySnap.bank, moneyAccount: -1200 } },
+        mph: false,
+        truckersmp: false,
+        nearbyCount: 0,
+        threadMessageCount: 1,
+        isZh: true,
+      },
+      zhStrings,
+    )
+    expect(companyOverdraft).toEqual({ tone: 'bad', label: zhStrings.messages.status.companyOverdraft })
+  })
+
+  it('shows conditional company thread when company data or history is present', () => {
+    expect(visibleThreads([], false, false)).toEqual(['dispatch', 'fleet', 'traffic'])
+    expect(visibleThreads([], false, true)).toEqual(['dispatch', 'fleet', 'traffic', 'company'])
+    expect(visibleThreads([msg({ thread: 'company' })], true, false)).toEqual([
+      'dispatch',
+      'fleet',
+      'traffic',
+      'company',
+      'convoy',
+    ])
+  })
+
+  it('dynamically formats structured payloads across locales and units while preserving legacy fallback', () => {
+    const fineMsg = msg({
+      id: 'any-id',
+      thread: 'traffic',
+      kind: 'fine_ticket',
+      alertTone: 'critical',
+      body: 'legacy text',
+      payload: { kind: 'fine_ticket', offenceCode: 'speeding_camera', amount: 320 },
+    })
+
+    const zhOut = formatMessage(fineMsg, { strings: zhStrings, mph: false, clockStyle: HOURS_24, isZh: true })
+    expect(zhOut.body).toContain('320 €')
+    expect(zhOut.card?.metrics[0]?.value).toBe('-320 €')
+
+    const enMphOut = formatMessage(fineMsg, { strings: enStrings, mph: true, clockStyle: HOURS_24, isZh: false })
+    expect(enMphOut.body).toContain('$320')
+    expect(enMphOut.card?.metrics[0]?.value).toBe('-$320')
+
+    const legacy = msg({ id: 'old-1', body: 'Plain legacy note' })
+    expect(formatMessage(legacy, { strings: enStrings, mph: false, clockStyle: HOURS_24, isZh: false })).toEqual({
+      body: 'Plain legacy note',
+    })
+
+    expect(
+      formatPersistedActionState(
+        { status: 'done', placeName: 'Shell A12', distanceMeters: 16_093, updatedAt: 1 },
+        true,
+        enStrings,
+      ),
+    ).toContain('10 mi')
+  })
+
+  it('derives context-aware quick replies from live alerts and vehicle state', () => {
+    const preview = createPreviewData(true)
+
+    const criticalFleet = buildContextQuickReplies('fleet', {
+      job: null,
+      telemetry: { ...preview.telemetry, oilPressureWarning: true },
+      company: null,
+      latestIncoming: msg({ thread: 'fleet', kind: 'oil_pressure_warn', alertTone: 'critical' }),
+    })
+    expect(criticalFleet[0]).toBe('call_roadside')
+
+    const usedTruckReplies = buildContextQuickReplies('company', {
+      job: null,
+      telemetry: null,
+      company: createPreviewCompany(true),
+      latestIncoming: msg({ thread: 'company', kind: 'company_used_truck', alertTone: 'info' }),
+    })
+    expect(usedTruckReplies[0]).toBe('call_used_trucks')
+
+    const lateDispatch = buildContextQuickReplies('dispatch', {
+      job: preview.job,
+      telemetry: preview.telemetry,
+      company: null,
+      latestIncoming: msg({ thread: 'dispatch', kind: 'schedule_late', alertTone: 'critical' }),
+    })
+    expect(lateDispatch[0]).toBe('call_shipper')
   })
 })

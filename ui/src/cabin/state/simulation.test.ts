@@ -448,5 +448,280 @@ describe('useSimulation', () => {
     vi.stubGlobal('localStorage', savedStorage({ dnd: false }, 2))
     const { useSimulation: persisted } = await import('./simulation')
     expect(persisted.getState().dnd).toBe(false)
+
+    vi.resetModules()
+    vi.stubGlobal(
+      'localStorage',
+      savedStorage(
+        {
+          dnd: false,
+          messages: [
+            {
+              id: 'legacy-fine-1',
+              thread: 'traffic',
+              sender: 'them',
+              body: '旧版纯文本罚单',
+              gameTime: 500,
+              createdAt: 100,
+              read: false,
+              priority: 'high',
+            },
+          ],
+        },
+        2,
+      ),
+    )
+    const { useSimulation: migratedV3 } = await import('./simulation')
+    expect(migratedV3.getState().dnd).toBe(false)
+    expect(migratedV3.getState().messages).toHaveLength(1)
+    expect(migratedV3.getState().messages[0].body).toBe('旧版纯文本罚单')
+  })
+
+  it('guards engine-running fleet warnings and triggers trailer wear with hysteresis', async () => {
+    vi.stubGlobal('window', {})
+    vi.stubGlobal('location', { search: '' })
+    const { useSimulation, resetSimulationTracker } = await import('./simulation')
+    resetSimulationTracker()
+    useSimulation.getState().setDnd(false)
+    useSimulation.getState().clearMessages()
+
+    // Ignition ON, engine OFF: oil/water/battery/adblue/air must NOT false-alarm
+    useSimulation.getState().ingestTelemetry(
+      baseTelemetry({
+        electricEnabled: true,
+        engineEnabled: false,
+        oilPressureWarning: true,
+        waterTemperatureWarning: true,
+        batteryVoltageWarning: true,
+        adblueWarning: true,
+        brakeAirPressureEmergency: true,
+      }),
+      null,
+      0,
+      false,
+      zhStrings,
+      {},
+      1000,
+    )
+    expect(useSimulation.getState().messages).toHaveLength(0)
+
+    // Engine ON: critical oil, water, adblue, and connected trailer wear fire once each
+    useSimulation.getState().ingestTelemetry(
+      baseTelemetry({
+        electricEnabled: true,
+        engineEnabled: true,
+        oilPressureWarning: true,
+        waterTemperatureWarning: true,
+        waterTemperature: 108,
+        adblueWarning: true,
+        trailerConnected: true,
+        wearTrailerWheels: 0.24,
+      }),
+      null,
+      0,
+      false,
+      zhStrings,
+      {},
+      2000,
+    )
+    const msgs = useSimulation.getState().messages
+    expect(msgs.map((m) => m.kind)).toEqual(['oil_pressure_warn', 'water_temp_warn', 'adblue_low', 'trailer_wear'])
+    expect(msgs[0].alertTone).toBe('critical')
+    expect(msgs[0].secondaryAction?.kind).toBe('callContact')
+    expect(msgs[3].payload).toEqual({ kind: 'trailer_wear', component: 'wheels', percent: 24 })
+  })
+
+  it('seeds company baseline without spam and emits incremental diff alerts on save refresh', async () => {
+    vi.stubGlobal('window', {})
+    vi.stubGlobal('location', { search: '' })
+    const { useSimulation, resetSimulationTracker } = await import('./simulation')
+    resetSimulationTracker()
+    useSimulation.getState().setDnd(false)
+    useSimulation.getState().clearMessages()
+
+    const tel = baseTelemetry({ gameTime: 3200 })
+
+    // First snapshot: healthy balance, 1 loan, 2 drivers, 1 used truck -> baseline only (0 messages)
+    useSimulation.getState().ingestCompany(
+      {
+        bank: {
+          moneyAccount: 85_000,
+          loans: [
+            { amount: 50_000, originalAmount: 100_000, interestRate: 0.12, remainingDays: 30, dailyRepayment: 2000 },
+          ],
+        },
+        garages: [],
+        drivers: [
+          {
+            id: '1',
+            garageCity: 'Berlin',
+            currentCity: 'Berlin',
+            state: 2,
+            onDutyTimer: 0,
+            skillPoints: 3,
+            lastProfit: 1200,
+          },
+          {
+            id: '2',
+            garageCity: 'Munich',
+            currentCity: 'Hamburg',
+            state: 2,
+            onDutyTimer: 0,
+            skillPoints: 2,
+            lastProfit: 900,
+          },
+        ],
+        usedTrucks: [{ id: 'old-1', model: 'daf.2021', price: 90_000, odometerKm: 120_000, wear: 0.1 }],
+      },
+      tel,
+      0,
+      false,
+      zhStrings,
+      {},
+      1000,
+    )
+    expect(useSimulation.getState().messages).toHaveLength(0)
+
+    // Second snapshot: loan paid off, both drivers settled new profits, 1 curated low-wear truck + 1 worn truck listed
+    useSimulation.getState().ingestCompany(
+      {
+        bank: {
+          moneyAccount: 92_000,
+          loans: [],
+        },
+        garages: [],
+        drivers: [
+          {
+            id: '1',
+            garageCity: 'Berlin',
+            currentCity: 'Duisburg',
+            state: 2,
+            onDutyTimer: 0,
+            skillPoints: 3,
+            lastProfit: 4500,
+          },
+          {
+            id: '2',
+            garageCity: 'Munich',
+            currentCity: 'Hannover',
+            state: 2,
+            onDutyTimer: 0,
+            skillPoints: 2,
+            lastProfit: 3100,
+          },
+        ],
+        usedTrucks: [
+          { id: 'old-1', model: 'daf.2021', price: 90_000, odometerKm: 120_000, wear: 0.1 },
+          { id: 'new-worn', model: 'man.tgx', price: 42_000, odometerKm: 520_000, wear: 0.48 },
+          { id: 'new-gem', model: 'scania.s_2016', price: 96_000, odometerKm: 140_000, wear: 0.12 },
+        ],
+      },
+      tel,
+      0,
+      false,
+      zhStrings,
+      {},
+      5000,
+    )
+
+    const companyMsgs = useSimulation.getState().messages
+    expect(companyMsgs.map((m) => m.kind)).toEqual([
+      'company_loan_change',
+      'company_driver_report',
+      'company_used_truck',
+    ])
+    expect(companyMsgs[1].payload).toEqual({
+      kind: 'company_driver_report',
+      driverCount: 2,
+      netProfit: 7600,
+      topDriverId: '1',
+      topCity: 'Duisburg',
+    })
+    expect(companyMsgs[2].action).toEqual({ kind: 'callContact', target: 'usedTrucks' })
+
+    // Overdraft on subsequent refresh triggers critical bank alert
+    useSimulation.getState().ingestCompany(
+      {
+        bank: { moneyAccount: -4500, loans: [] },
+        garages: [],
+        drivers: [],
+        usedTrucks: [],
+      },
+      tel,
+      0,
+      false,
+      zhStrings,
+      {},
+      9000,
+    )
+    const last = useSimulation.getState().messages.at(-1)
+    expect(last?.kind).toBe('company_low_balance')
+    expect(last?.alertTone).toBe('critical')
+    expect(last?.action).toEqual({ kind: 'callContact', target: 'bank' })
+  })
+
+  it('queues concurrent banners by urgency, supports thread clear, markAllRead, and persisted actionState', async () => {
+    vi.stubGlobal('window', {})
+    vi.stubGlobal('location', { search: '' })
+    const { useSimulation, resetSimulationTracker, countUnread } = await import('./simulation')
+    resetSimulationTracker()
+    useSimulation.getState().setDnd(false)
+    useSimulation.getState().clearMessages()
+
+    const tel = baseTelemetry({ gameTime: 3000, fuelRange: 210 })
+    // 1. Warning banner: low fuel
+    useSimulation.getState().ingestTelemetry(tel, null, 0, false, zhStrings, {}, 1000)
+    expect(useSimulation.getState().bannerQueue).toHaveLength(1)
+    expect(useSimulation.getState().banner?.kind).toBe('low_fuel')
+
+    // 2. Critical banner: fine -> preempts low_fuel to front while preserving low_fuel in queue
+    useSimulation.getState().ingestGameplayEvent(
+      {
+        kind: GAMEPLAY_EVENT_FINED,
+        gameTime: 3005,
+        amount: 450,
+        earnedXp: 0,
+        deliveryTime: 0,
+        distanceKm: 0,
+        cargoDamage: 0,
+        flags: 0,
+        code: 'speeding',
+        source: '',
+        target: '',
+      },
+      null,
+      tel,
+      0,
+      false,
+      zhStrings,
+      {},
+      2000,
+    )
+    expect(useSimulation.getState().bannerQueue).toHaveLength(2)
+    expect(useSimulation.getState().banner?.kind).toBe('fine_ticket')
+
+    // Dismissing head reveals the preserved low_fuel banner
+    useSimulation.getState().dismissBanner()
+    expect(useSimulation.getState().banner?.kind).toBe('low_fuel')
+
+    // Persist action state on fuel message
+    const fuelMsg = useSimulation.getState().messages.find((m) => m.kind === 'low_fuel')!
+    useSimulation.getState().setMessageActionState(fuelMsg.id, {
+      status: 'done',
+      placeName: 'Shell A12',
+      distanceMeters: 18_500,
+      updatedAt: 3000,
+    })
+    expect(useSimulation.getState().messages.find((m) => m.id === fuelMsg.id)?.actionState?.placeName).toBe('Shell A12')
+
+    // markAllRead clears unread count and banners
+    expect(countUnread(useSimulation.getState().messages)).toBe(2)
+    useSimulation.getState().markAllRead()
+    expect(countUnread(useSimulation.getState().messages)).toBe(0)
+    expect(useSimulation.getState().bannerQueue).toHaveLength(0)
+
+    // clearThread removes only traffic while keeping fleet
+    useSimulation.getState().clearThread('traffic')
+    expect(useSimulation.getState().messages.map((m) => m.thread)).toEqual(['fleet'])
   })
 })

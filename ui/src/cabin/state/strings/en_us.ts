@@ -662,12 +662,15 @@ export const strings: Strings = {
     title: 'Messages',
     emptyTitle: 'No Messages Yet',
     emptyDesc:
-      'Dispatch orders, traffic tickets, toll receipts, and vehicle alerts will appear here automatically while driving.',
+      'Dispatch orders, traffic tickets, toll receipts, vehicle alerts, and company finance updates will appear here automatically.',
     previewBadge: 'Demo Preview',
     back: 'Back',
     clearAll: 'Clear',
+    clearThread: 'Clear Thread',
+    clearAllAction: 'Clear All',
     confirmClear: 'Clear All',
     cancel: 'Cancel',
+    markAllRead: 'Read All',
     dndBadge: 'DND',
     dndToggleOn: 'Enable Do Not Disturb',
     dndToggleOff: 'Disable DND notifications',
@@ -675,18 +678,25 @@ export const strings: Strings = {
     jumpToLatest: 'Jump to Latest',
     newMessages: (count) => (count === 1 ? '1 new message' : `${count} new messages`),
     unreadBadge: (count) => `${count} unread`,
+    queueCount: (remaining) => `+${remaining} more`,
+    bannerRegion: 'In-cab notifications',
+    actionsAvailableHint: 'Actions available',
     noMessagesInThread: 'No messages in this conversation.',
     quickReplyHeading: 'Quick Replies',
     threads: {
       dispatch: { name: 'Dispatch Center', role: 'Jobs & Freight Desk' },
       traffic: { name: 'Traffic & Tolls', role: 'Fines · ETC · Ferry' },
       fleet: { name: 'Fleet Assist', role: 'Fuel · HOS · Service' },
+      company: { name: 'Company & Finance', role: 'Bank · Drivers · Used Trucks' },
       convoy: { name: 'Convoy Channel', role: 'Multiplayer Traffic' },
     },
     emptyByThread: {
       dispatch: 'New job dispatches, loading confirmations, schedule alerts, and delivery receipts will appear here.',
       traffic: 'ETC toll charges, ferry and rail tickets, and electronic traffic citations will appear here.',
-      fleet: 'Low fuel alerts, mandatory rest reminders, air pressure warnings, and service notices will appear here.',
+      fleet:
+        'Low fuel, HOS reminders, air/oil/coolant/battery warnings, and truck or trailer wear notices will appear here.',
+      company:
+        'Bank balance warnings, loan updates, hired driver earnings summaries, and curated used-truck deals will appear here.',
       convoy: 'Multiplayer connection status and nearby heavy traffic updates will appear here.',
     },
     alerts: {
@@ -698,16 +708,51 @@ export const strings: Strings = {
     status: {
       idle: 'Standby',
       fleetOk: 'Systems OK',
+      fleetEmergency: 'System Alert',
       trafficClear: 'Clear Road',
+      companyBalance: (balance) => `Balance ${balance}`,
+      companyOverdraft: 'Overdraft',
+      companyStandby: 'Operations OK',
       convoyOnline: 'Online',
       convoyNearby: (count) => `${count} nearby`,
       rangeLeft: (range) => `Range ${range}`,
       recordCount: (count) => (count === 1 ? '1 record' : `${count} records`),
     },
+    cardLabels: {
+      route: 'Route',
+      cargo: 'Cargo',
+      deadline: 'Deadline',
+      income: 'Payout',
+      xp: 'XP',
+      distance: 'Distance',
+      fine: 'Fine',
+      fare: 'Fare',
+      toll: 'Toll',
+      penalty: 'Penalty',
+      range: 'Range Left',
+      restLeft: 'Next Rest',
+      wear: 'Wear',
+      damage: 'Damage',
+      buffer: 'Buffer',
+      balance: 'Balance',
+      dailyLoan: 'Daily Loan',
+      driverNet: 'Fleet Net',
+      driverCount: (count) => (count === 1 ? '1 driver' : `${count} drivers`),
+      price: 'Price',
+      odometer: 'Odometer',
+      trailerPart: {
+        chassis: 'Trailer Chassis',
+        wheels: 'Trailer Tires',
+        body: 'Trailer Body',
+      },
+    },
     actions: {
       addFuelStop: 'Add Nearest Fuel Stop',
       addRestStop: 'Add Nearest Rest Area',
       addServiceStop: 'Add Nearest Service Shop',
+      addFuelShort: 'Add Fuel',
+      addRestShort: 'Add Rest',
+      addServiceShort: 'Add Service',
       addingStop: 'Adding stop to route...',
       stopAddedLabel: 'Added to Route',
       viewOnMap: 'View Map',
@@ -715,15 +760,39 @@ export const strings: Strings = {
       addedStopDistance: (name, distance) => `Added ${name} (${distance} ahead)`,
       stopNoPlaces: 'No matching stop found near your route',
       stopFailed: 'Game could not add that stop right now',
+      callRoadside: 'Call Roadside Assist',
+      callRoadsideShort: 'Roadside',
+      callBank: 'Call Bank',
+      callUsedTrucks: 'Call Used Trucks',
+      callShipper: 'Call Shipper',
+      callReceiver: 'Call Receiver',
+      openFreight: 'View Waybill',
+      openCalendar: 'View Logbook',
+      actionDoneCall: 'Call Started',
     },
     quickReplies: {
       ackOnWay: 'Copy, en route',
       planRest: 'Planning an 8h rest stop',
+      etaUpdate: 'On pace, ETA looks good',
+      callShipper: 'Call Shipper',
       findFuel: 'Nearest Fuel',
       findRest: 'Nearest Rest',
       findService: 'Service Shop',
+      callRoadside: 'Roadside Assist',
       confirmFine: 'Acknowledged, slowing down',
+      viewLogbook: 'View Logbook',
+      callBank: 'Call Bank',
+      callUsedTrucks: 'Used Trucks',
+      checkCompanyOk: 'Noted, keep monitoring',
       driveSafe: 'Copy, keeping safe distance',
+    },
+    autoReplies: {
+      ackOnWay: 'Dispatch copies. Keep a steady pace and drive safely.',
+      planRest: 'Rest plan synced to Calendar. Pull over safely when ready.',
+      etaUpdate: 'Receiver updated with your current ETA. Safe travels.',
+      confirmFine: 'Citation archived to Logbook. Watch speed limits and signals.',
+      checkCompanyOk: 'Finance brief confirmed. We will keep tracking save updates.',
+      driveSafe: 'Broadcasted to convoy channel. Keep a safe following distance.',
     },
     events: {
       jobAssigned: (from, to, cargo, deadline) =>
@@ -748,10 +817,46 @@ export const strings: Strings = {
       restSoon: (remaining) => `HOS reminder: ${remaining} left before mandatory rest. Plan your next rest stop.`,
       restOverdue: 'Fatigue alert: continuous driving limit reached! Pull into a rest area immediately to avoid fines.',
       airPressureLow: 'Brake air pressure warning: low tank pressure detected. Stop safely to recharge air.',
+      airPressureEmergency:
+        'Emergency brake air alert: critically low tank pressure! Pull over immediately or call roadside assist.',
+      oilPressureWarn:
+        'Oil pressure alert: critically low engine oil pressure. Shut down safely or call roadside assist.',
+      waterTempWarn: (tempC) =>
+        typeof tempC === 'number'
+          ? `Coolant overheat alert: water temperature reached ${Math.round(tempC)}°C. Slow down and visit a service shop.`
+          : 'Coolant overheat alert: engine temperature is too high. Slow down and visit a service shop.',
+      batteryWarn: (voltage) =>
+        typeof voltage === 'number'
+          ? `Battery voltage warning: abnormal system voltage (${voltage.toFixed(1)}V). Have the charging system checked.`
+          : 'Battery voltage warning: abnormal electrical voltage detected. Visit a service shop soon.',
+      adblueLow: 'Low AdBlue notice: DEF level is running low. Top up at your next fuel stop.',
       highWear: (component, percent) =>
         `Maintenance notice: ${component} wear reached ${percent}. Visit a service shop soon.`,
+      trailerWear: (component, percent) =>
+        `Trailer maintenance notice: ${component} wear reached ${percent}. Visit a service shop soon.`,
       rainTurning: 'Weather alert: turning to rain. Roads will become slick — reduce speed and check wipers.',
       rainStarted: 'Weather alert: rain has started. Roads are slick — slow down and keep a safe distance.',
+      companyOverdraft: (balance, dailyLoan) =>
+        dailyLoan
+          ? `Bank overdraft alert: balance is ${balance} (daily loan ${dailyLoan}). Complete deliveries or contact the bank.`
+          : `Bank overdraft alert: account balance is overdrawn (${balance}). Complete deliveries to restore funds.`,
+      companyLowBalance: (balance, dailyLoan) =>
+        `Low balance notice: ${balance} available, nearing upcoming daily loan repayments (${dailyLoan}/day).`,
+      companyLoanPaidOff: (remainingLoans) =>
+        remainingLoans > 0
+          ? `Loan paid off: 1 bank loan settled. ${remainingLoans} active loan(s) remaining.`
+          : 'All loans paid off: your company is now completely debt-free.',
+      companyLoanAdded: (activeLoans, dailyLoan) =>
+        `Loan approved: ${activeLoans} active loan(s) on file, totaling ${dailyLoan}/day in repayments.`,
+      companyDriverReport: (count, net, topNote) =>
+        topNote
+          ? `Fleet earnings update: ${count} hired driver(s) settled with ${net} net profit (${topNote}).`
+          : `Fleet earnings update: ${count} hired driver(s) settled with ${net} net profit.`,
+      companyDriverTopNote: (driverId, city) => `Top earner: Driver #${driverId} · ${city}`,
+      companyUsedTruck: (model, price, wearPercent, odometer, extraCount) =>
+        extraCount > 0
+          ? `Curated used truck listed: ${model} (${wearPercent}% wear · ${odometer}) for ${price}, plus ${extraCount} more deal(s).`
+          : `Curated used truck listed: ${model} (${wearPercent}% wear · ${odometer}) for ${price}.`,
       convoyJoined: 'Connected to multiplayer traffic channel. Drive safely in convoy.',
       convoyBusy: (count) => `Heavy traffic ahead: ${count} drivers detected nearby.`,
       bannerTitle: (sender) => `${sender}`,
