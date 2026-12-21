@@ -9,11 +9,24 @@ interface Props {
 
 const EXIT_DURATION_MS = 160
 
+function sameAlert(a: GlobalClusterAlert | null, b: GlobalClusterAlert | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.key === b.key &&
+    a.kind === b.kind &&
+    a.tier === b.tier &&
+    a.source === b.source &&
+    a.title === b.title &&
+    a.subtitle === b.subtitle
+  )
+}
+
 export const ClusterNotification = memo(function ClusterNotification({ alert, lite = false }: Props) {
   const [prevAlert, setPrevAlert] = useState<GlobalClusterAlert | null>(alert)
   const [cached, setCached] = useState<GlobalClusterAlert | null>(alert)
 
-  if (alert !== prevAlert) {
+  if (!sameAlert(alert, prevAlert)) {
     setPrevAlert(alert)
     if (alert) {
       setCached(alert)

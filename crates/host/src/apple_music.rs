@@ -666,33 +666,33 @@ impl AppleMusic {
             told.head = Some(head);
             let message = serde_json::to_string(&Cab::Head { head }).unwrap_or_default();
             told.messages[1] = Some(message.clone());
-            self.view.post_json(&message)?;
+            self.view.post_raw(&message)?;
         }
         if told.speakers.as_ref().map(Option::as_deref) != Some(speakers) {
             let speakers = speakers.map(<[_]>::to_vec);
             told.speakers = Some(speakers.clone());
             let message = serde_json::to_string(&Cab::Speakers { speakers }).unwrap_or_default();
             told.messages[0] = Some(message.clone());
-            self.view.post_json(&message)?;
+            self.view.post_raw(&message)?;
         }
         let camera = (outside, if outside { (distance * 4.0).round() / 4.0 } else { 0.0 });
         if told.camera != Some(camera) && camera.1.is_finite() {
             told.camera = Some(camera);
             let message = serde_json::to_string(&Cab::Outside { on: camera.0, distance: camera.1 }).unwrap_or_default();
             told.messages[2] = Some(message.clone());
-            self.view.post_json(&message)?;
+            self.view.post_raw(&message)?;
         }
         if told.equalizer != Some(equalizer) {
             told.equalizer = Some(equalizer);
             let message = serde_json::to_string(&Cab::Equalizer { equalizer }).unwrap_or_default();
             told.messages[3] = Some(message.clone());
-            self.view.post_json(&message)?;
+            self.view.post_raw(&message)?;
         }
         if told.spectrum != Some(spectrum) {
             told.spectrum = Some(spectrum);
             let message = serde_json::to_string(&Cab::Spectrum { on: spectrum }).unwrap_or_default();
             told.messages[4] = Some(message.clone());
-            self.view.post_json(&message)?;
+            self.view.post_raw(&message)?;
         }
         Ok(())
     }
@@ -707,9 +707,9 @@ impl AppleMusic {
                 let checked = Command::Ask { id: *id, question: question.clone().checked() };
                 let sent = serde_json::to_string(&checked).unwrap_or_default();
                 self.unanswered.borrow_mut().asked(*id, sent.clone());
-                self.view.post_json(&sent)
+                self.view.post_raw(&sent)
             }
-            _ if command.for_page() => self.view.post_json(&serde_json::to_string(command).unwrap_or_default()),
+            _ if command.for_page() => self.view.post_raw(&serde_json::to_string(command).unwrap_or_default()),
             _ => Ok(()),
         }
     }
@@ -758,10 +758,10 @@ impl AppleMusic {
                 Some(Message::Ready) => {
                     // A page loaded anew: the cab as it is (speakers, head, camera), and the questions it missed.
                     for told in self.told.borrow().messages.iter().flatten() {
-                        let _ = self.view.post_json(told);
+                        let _ = self.view.post_raw(told);
                     }
                     for sent in self.unanswered.borrow().all() {
-                        let _ = self.view.post_json(&sent);
+                        let _ = self.view.post_raw(&sent);
                     }
                 }
                 Some(Message::State(state)) => reports.push(Report::State(state)),

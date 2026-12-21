@@ -263,6 +263,10 @@ impl ClusterCapture {
     }
 
     fn publish(&self, frame: &ID3D11Texture2D) -> Lock {
+        let lock = self.shared.try_lock();
+        if lock != Lock::Held {
+            return lock;
+        }
         // SAFETY: `frame` and `self.clean` are live textures on the same device; `region` is clamped to both.
         unsafe {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -279,7 +283,7 @@ impl ClusterCapture {
         }
         self.has_clean.set(true);
         self.clean_seq.set(self.clean_seq.get().wrapping_add(1));
-        self.compose()
+        self.compose_locked()
     }
 
     fn compose(&self) -> Lock {
@@ -287,6 +291,10 @@ impl ClusterCapture {
         if lock != Lock::Held {
             return lock;
         }
+        self.compose_locked()
+    }
+
+    fn compose_locked(&self) -> Lock {
         let light = self.light.get();
         let dimmed = light < 0.995
             && self.dimmer.as_ref().is_some_and(|dimmer| match dimmer.draw(light) {

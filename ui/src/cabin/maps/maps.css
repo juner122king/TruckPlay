@@ -178,33 +178,33 @@
   font-size: calc(17px * var(--text-scale, 1));
 }
 
-/* Map-canvas origin / destination address pills shown only in active Route Overview. */
+/* Map-canvas origin / destination / next-stop address pills shown in Route Overview & active approach. */
 .map-endpoint-pill {
   pointer-events: none;
-  z-index: 5;
+  z-index: 8;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  max-width: 220px;
-  padding: 4px 10px 4px 8px;
+  gap: 7px;
+  max-width: 240px;
+  padding: 5px 12px 5px 9px;
   border-radius: 999px;
-  font-size: calc(13px * var(--text-scale, 1));
-  font-weight: 650;
+  font-size: calc(14px * var(--text-scale, 1));
+  font-weight: 700;
   line-height: 1.25;
   letter-spacing: 0.01em;
   white-space: nowrap;
   color: #f4f7fb;
-  background: rgb(18 24 34 / 0.84);
-  border: 1px solid rgb(255 255 255 / 0.18);
+  background: rgb(18 24 34 / 0.9);
+  border: 1.5px solid rgb(255 255 255 / 0.28);
   backdrop-filter: blur(10px) saturate(150%);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 0.34);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.38);
 }
 
 .appearance-light .map-endpoint-pill {
   color: #161a20;
-  background: rgb(252 253 255 / 0.92);
-  border-color: rgb(20 24 32 / 0.12);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 0.14);
+  background: rgb(252 253 255 / 0.96);
+  border-color: rgb(20 24 32 / 0.18);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.22);
 }
 
 .map-endpoint-dot {
@@ -212,40 +212,60 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  box-shadow: 0 0 0 2px rgb(255 255 255 / 0.85);
+  background: #fff;
+  box-shadow: 0 0 0 2px rgb(255 255 255 / 0.38);
 }
 
-.map-endpoint-pill.is-origin .map-endpoint-dot {
-  background: #2e90ff;
+.map-endpoint-pill.is-origin,
+.appearance-light .map-endpoint-pill.is-origin {
+  color: #fff;
+  background: linear-gradient(135deg, #2e90ff 0%, #1668e0 100%);
+  border-color: rgb(255 255 255 / 0.88);
+  box-shadow:
+    0 0 0 3px rgb(46 144 255 / 0.24),
+    0 6px 18px rgb(16 74 176 / 0.42);
 }
 
-.map-endpoint-pill.is-destination .map-endpoint-dot {
-  background: #ff3b30;
+.map-endpoint-pill.is-destination,
+.appearance-light .map-endpoint-pill.is-destination {
+  color: #fff;
+  background: linear-gradient(135deg, #ff453a 0%, #dc2626 100%);
+  border-color: rgb(255 255 255 / 0.9);
+  box-shadow:
+    0 0 0 3px rgb(255 59 48 / 0.26),
+    0 6px 20px rgb(185 28 28 / 0.44);
 }
 
-.map-endpoint-pill.is-stop .map-endpoint-dot {
-  background: #10b981;
+.map-endpoint-pill.is-stop,
+.appearance-light .map-endpoint-pill.is-stop {
+  color: #fff;
+  background: linear-gradient(135deg, #10b981 0%, #057a55 100%);
+  border-color: rgb(255 255 255 / 0.88);
+  box-shadow:
+    0 0 0 3px rgb(16 185 129 / 0.24),
+    0 6px 18px rgb(4 90 62 / 0.4);
 }
 
 .map-endpoint-text {
   overflow: hidden;
   text-overflow: ellipsis;
+  text-shadow: 0 1px 1px rgb(0 0 0 / 0.16);
 }
 
 .map-endpoint-pill.is-destination.place-above {
-  translate: 0 -46px;
+  translate: 0 -54px;
 }
 
 .map-endpoint-pill.is-destination.place-below {
-  translate: 0 46px;
+  translate: 0 54px;
 }
 
 .map-endpoint-pill.is-stop.place-above {
-  translate: 0 -36px;
+  translate: 0 -42px;
 }
 
 .map-endpoint-pill.is-stop.place-below {
-  translate: 0 36px;
+  translate: 0 42px;
 }
 
 .map-endpoint-pill.is-origin.place-above {
@@ -2690,14 +2710,19 @@
 .map-route-stop {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   border: 3px solid #fff;
   color: #fff;
-  background: #0ea674;
-  font-weight: 750;
-  box-shadow: 0 2px 8px rgb(0 0 0 / 0.28);
+  background: linear-gradient(180deg, #10be85 0%, #067d57 100%);
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  box-shadow:
+    0 0 0 1.5px rgb(4 66 46 / 0.42),
+    0 3px 10px rgb(0 0 0 / 0.34);
   transition:
     opacity 200ms var(--motion-ease),
     box-shadow 200ms var(--motion-ease);
@@ -2705,12 +2730,103 @@
 
 .map-route-stop.is-next {
   box-shadow:
-    0 0 0 4px rgb(16 185 129 / 0.36),
-    0 3px 10px rgb(0 0 0 / 0.36);
+    0 0 0 1.5px rgb(4 66 46 / 0.48),
+    0 0 0 5px rgb(16 185 129 / 0.34),
+    0 4px 12px rgb(0 0 0 / 0.38);
 }
 
 .map-route-stop.is-passed {
-  opacity: 0.42;
+  opacity: 0.45;
+}
+
+@keyframes overview-pin-pulse {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.65;
+  }
+  70% {
+    transform: scale(1.52);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.52);
+    opacity: 0;
+  }
+}
+
+.road-map.is-overview-clean .map-destination {
+  width: 52px;
+  height: 52px;
+  border-width: 4px;
+  background: linear-gradient(180deg, #ff5147 0%, #d9261c 100%);
+  box-shadow:
+    0 0 0 6px rgb(255 59 48 / 0.28),
+    0 0 0 12px rgb(255 59 48 / 0.12),
+    0 8px 22px rgb(180 24 18 / 0.48);
+  z-index: 6;
+}
+
+.road-map.is-overview-clean .map-destination svg {
+  width: 26px;
+  height: 26px;
+}
+
+.road-map.is-overview-clean .map-destination::after,
+.road-map.is-overview-clean .map-route-stop.is-next::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  pointer-events: none;
+  animation: overview-pin-pulse 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.road-map.is-overview-clean .map-destination::after {
+  border: 2.5px solid rgb(255 59 48 / 0.72);
+}
+
+.road-map.is-overview-clean .map-route-stop {
+  width: 36px;
+  height: 36px;
+  border-width: 3.5px;
+  font-size: 16px;
+  box-shadow:
+    0 0 0 1.5px rgb(4 66 46 / 0.48),
+    0 0 0 6px rgb(16 185 129 / 0.24),
+    0 6px 16px rgb(4 60 42 / 0.42);
+  z-index: 5;
+}
+
+.road-map.is-overview-clean .map-route-stop.is-next {
+  width: 40px;
+  height: 40px;
+  font-size: 17px;
+  box-shadow:
+    0 0 0 1.5px rgb(4 66 46 / 0.54),
+    0 0 0 7px rgb(16 185 129 / 0.3),
+    0 8px 18px rgb(4 60 42 / 0.48);
+}
+
+.road-map.is-overview-clean .map-route-stop.is-next::after {
+  border: 2.5px solid rgb(16 185 129 / 0.72);
+}
+
+.road-map.is-overview-clean .map-puck {
+  z-index: 7;
+}
+
+.shell[data-lite] .road-map.is-overview-clean .map-destination::after,
+.shell[data-lite] .road-map.is-overview-clean .map-route-stop.is-next::after {
+  animation: none;
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .road-map.is-overview-clean .map-destination::after,
+  .road-map.is-overview-clean .map-route-stop.is-next::after {
+    animation: none;
+    display: none;
+  }
 }
 
 @container widgets (max-width: 300px) or (max-height: 520px) {
@@ -3096,25 +3212,32 @@
 .overview-stop-marker {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   border: 2.5px solid #fff;
   color: #fff;
-  font-size: 13.5px;
-  font-weight: 780;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 2px 6px rgb(0 0 0 / 0.28);
+  box-shadow: 0 3px 10px rgb(0 0 0 / 0.32);
   box-sizing: border-box;
   transition: background-color 200ms var(--motion-ease);
 }
 
 .overview-stop-marker.waypoint {
-  background: #0ea674;
+  background: linear-gradient(180deg, #10be85 0%, #067d57 100%);
+  box-shadow:
+    0 0 0 2px rgb(16 185 129 / 0.26),
+    0 3px 10px rgb(4 60 42 / 0.36);
 }
 
 .overview-stop-marker.destination {
-  background: #ff3b30;
+  background: linear-gradient(180deg, #ff5147 0%, #d9261c 100%);
+  box-shadow:
+    0 0 0 2px rgb(255 59 48 / 0.28),
+    0 3px 10px rgb(180 24 18 / 0.38);
 }
 
 .overview-stop-marker svg {
@@ -3316,8 +3439,9 @@
 .map-route-stop.is-preview,
 .map-destination.is-preview {
   box-shadow:
-    0 0 0 4px rgb(19 214 149 / 0.34),
-    0 4px 14px rgb(0 0 0 / 0.42);
+    0 0 0 2px #fff,
+    0 0 0 7px rgb(19 214 149 / 0.42),
+    0 6px 18px rgb(0 0 0 / 0.44);
 }
 
 .overview-stops-actions {

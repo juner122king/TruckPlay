@@ -71,6 +71,7 @@ unsafe fn init(version: u32, params: *const TelemetryInitParamsV100) -> i32 {
             return SCS_RESULT_UNSUPPORTED;
         };
 
+        let init_started = std::time::Instant::now();
         log::init();
         let game_name = cstr(params.common.game_name);
         let game_id = cstr(params.common.game_id);
@@ -86,9 +87,6 @@ unsafe fn init(version: u32, params: *const TelemetryInitParamsV100) -> i32 {
         );
 
         telemetry::register(params);
-        camera::locate();
-        motor_brake::locate();
-        traffic::locate();
         // WestPlay's screen mod, before the game mounts the profile's mods.
         mod_mount::mount(&game_id);
 
@@ -115,8 +113,10 @@ unsafe fn init(version: u32, params: *const TelemetryInitParamsV100) -> i32 {
             }
         };
 
-        // Pre-scan waypoint code on a background thread so the first route request never stalls the main thread.
+        // Pre-scan camera, motor brake, traffic, and waypoint code on a background thread so plugin init
+        // never blocks the game's main thread on 6+ full `.text` signature scans.
         navigation::prewarm();
+        log!("[startup] scs_telemetry_init completed in {:.0} ms", init_started.elapsed().as_secs_f64() * 1000.0);
 
         if let Some(game_log) = params.common.log
             && let Ok(message) = CString::new(format!("[westplay] {status}; log: {}", log::log_dir().display()))

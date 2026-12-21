@@ -144,7 +144,7 @@ pub fn publish(truck_x: f64, truck_z: f64) {
         if PREV_COUNT.load(Ordering::Relaxed) != 0 {
             let frame = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
             let empty = TrafficBlock { frame, count: 0, vehicles: [TrafficVehicle::default(); TRAFFIC_MAX] };
-            bridge.plugin.traffic.write(&empty);
+            bridge.plugin.traffic.write_active(&empty);
             PREV_COUNT.store(0, Ordering::Relaxed);
         }
         return;
@@ -195,7 +195,7 @@ pub fn publish(truck_x: f64, truck_z: f64) {
     for (i, (_, v)) in nearest.iter().take(count).enumerate() {
         block.vehicles[i] = *v;
     }
-    bridge.plugin.traffic.write(&block);
+    bridge.plugin.traffic.write_active(&block);
 }
 
 #[inline]

@@ -320,9 +320,13 @@ struct RouteReader {
     /// Last emitted target sequence (`on_job`, target uids in route order), so target-order changes emit
     /// even if a replanned route happens to share the same header key.
     targets_key: Option<(bool, Vec<u64>)>,
+    /// Last emitted waypoint uid list, so handover waypoint changes emit even if header/targets match.
+    waypoints_key: Option<Vec<u64>>,
     /// The host's number for the route last sent.
     number: u32,
     sent_next: Option<usize>,
+    /// Last logged loss/reject reason (edge-triggered so `app.log` never spams).
+    lost_reason: Option<String>,
 }
 
 /// Which route the game's memory holds: its id, where its nodes are and how many.
@@ -332,24 +336,40 @@ impl RouteReader {
     /// What changed since the last poll, read from the navigator (`layout.navigator` bytes into the object the
     /// global at `global` points to). Reads the navigator block in a single `ReadProcessMemory` call when possible.
     fn poll(&mut self, memory: &impl Memory, global: usize, layout: &Layout) -> Vec<RouteUpdate> {
-        let Some(owner) = memory.u64_at(global).map(|v| v as usize) else { return self.lost() };
+        let Some(owner) = memory.u64_at(global).map(|v| v as usize) else {
+            return self.lost_with("global_read_failed");
+        };
         if owner == 0 {
-            return self.lost();
+            return self.lost_with("owner_null");
         }
-        let Some(navigator) = owner.checked_add(layout.navigator) else { return self.lost() };
-        let Some((header, on_job, targets)) = read_navigator_snapshot(memory, navigator, layout) else {
-            return self.lost();
+        let Some(navigator) = owner.checked_add(layout.navigator) else {
+            return self.lost_with("navigator_overflow");
+        };
+        let (header, on_job, targets) = match read_navigator_snapshot(memory, navigator, layout) {
+            Ok(snapshot) => snapshot,
+            Err(reason) => return self.lost_with(reason),
         };
         let key = (header.id, header.array, header.count);
         let targets_key = targets.as_ref().map(|list| (on_job, list.iter().map(|t| t.uid).collect::<Vec<u64>>()));
         let route_changed = self.route.as_ref().map(|(seen, _, _)| *seen) != Some(key);
         let targets_changed = targets_key.is_some() && self.targets_key != targets_key;
+        let waypoints = if route_changed || targets_changed {
+            read_waypoints(memory, global, layout).unwrap_or_default()
+        } else {
+            read_waypoints(memory, global, layout).unwrap_or_else(|| self.waypoints_key.clone().unwrap_or_default())
+        };
+        let waypoints_changed = self.route.is_some() && self.waypoints_key.as_deref() != Some(waypoints.as_slice());
         let mut updates = Vec::new();
-        if route_changed || targets_changed {
+        if route_changed || targets_changed || waypoints_changed {
             // A new route that doesn't read (it doesn't add up): no route. One that reads differently twice
             // (still being written): looked at again next time.
-            let (Some(first), Some(again)) = (read_nodes(memory, &header), read_nodes(memory, &header)) else {
-                return self.lost();
+            let first = match read_nodes(memory, &header) {
+                Ok(parsed) => parsed,
+                Err(reason) => return self.lost_with(reason),
+            };
+            let again = match read_nodes(memory, &header) {
+                Ok(parsed) => parsed,
+                Err(reason) => return self.lost_with(reason),
             };
             if first != again {
                 return updates;
@@ -358,9 +378,10 @@ impl RouteReader {
             self.number = self.number.wrapping_add(1);
             self.sent_next = None;
             // Its waypoints and ordered targets with it: the game plans anew as they change.
-            let waypoints = read_waypoints(memory, global, layout).unwrap_or_default();
             let targets = targets.unwrap_or_default();
             self.targets_key = targets_key;
+            self.waypoints_key = Some(waypoints.clone());
+            self.lost_reason = None;
             updates.push(RouteUpdate::Route { id: self.number, nodes: nodes.clone(), waypoints, targets, on_job });
             self.route = Some((key, nodes, after));
         }
@@ -377,10 +398,23 @@ impl RouteReader {
     fn lost(&mut self) -> Vec<RouteUpdate> {
         self.sent_next = None;
         self.targets_key = None;
+        self.waypoints_key = None;
         match self.route.take() {
             Some(_) => vec![RouteUpdate::None],
             None => Vec::new(),
         }
+    }
+
+    fn lost_with(&mut self, reason: impl Into<String>) -> Vec<RouteUpdate> {
+        let reason = reason.into();
+        let had_route = self.route.is_some();
+        let updates = self.lost();
+        let quiet = matches!(reason.as_str(), "holder_null" | "route_array_null" | "route_count_zero");
+        if (had_route || !quiet) && self.lost_reason.as_deref() != Some(reason.as_str()) {
+            log!("route: lost/rejected ({reason})");
+            self.lost_reason = Some(reason);
+        }
+        updates
     }
 }
 
@@ -409,9 +443,11 @@ fn read_navigator_snapshot(
     memory: &impl Memory,
     navigator: usize,
     layout: &Layout,
-) -> Option<(Header, bool, Option<Vec<RouteTarget>>)> {
-    let header_end = layout.next.id.max(layout.next.node).checked_add(8)?;
-    let full_end = header_end.max(layout.targets.mode.checked_add(4)?).max(layout.targets.route.checked_add(0x18)?);
+) -> Result<(Header, bool, Option<Vec<RouteTarget>>), String> {
+    let header_end = layout.next.id.max(layout.next.node).checked_add(8).ok_or("header_end_overflow")?;
+    let full_end = header_end
+        .max(layout.targets.mode.checked_add(4).ok_or("mode_end_overflow")?)
+        .max(layout.targets.route.checked_add(0x18).ok_or("route_end_overflow")?);
     let read_u64 = |buf: &[u8], off: usize| -> Option<u64> {
         let start = off.checked_sub(NAVIGATOR_ROUTE_ID)?;
         Some(u64::from_le_bytes(buf.get(start..start + 8)?.try_into().ok()?))
@@ -420,35 +456,42 @@ fn read_navigator_snapshot(
         let start = off.checked_sub(NAVIGATOR_ROUTE_ID)?;
         Some(u32::from_le_bytes(buf.get(start..start + 4)?.try_into().ok()?))
     };
-    let mut full_buf = vec![0u8; full_end.checked_sub(NAVIGATOR_ROUTE_ID)?];
-    let (have_full, buf) = if memory.read(navigator.checked_add(NAVIGATOR_ROUTE_ID)?, &mut full_buf) {
+    let nav_base = navigator.checked_add(NAVIGATOR_ROUTE_ID).ok_or("nav_base_overflow")?;
+    let mut full_buf = vec![0u8; full_end.checked_sub(NAVIGATOR_ROUTE_ID).ok_or("full_len_underflow")?];
+    let (have_full, buf) = if memory.read(nav_base, &mut full_buf) {
         (true, full_buf)
     } else {
-        let mut hdr_buf = vec![0u8; header_end.checked_sub(NAVIGATOR_ROUTE_ID)?];
-        if !memory.read(navigator.checked_add(NAVIGATOR_ROUTE_ID)?, &mut hdr_buf) {
-            return None;
+        let mut hdr_buf = vec![0u8; header_end.checked_sub(NAVIGATOR_ROUTE_ID).ok_or("hdr_len_underflow")?];
+        if !memory.read(nav_base, &mut hdr_buf) {
+            return Err("navigator_read_failed".into());
         }
         (false, hdr_buf)
     };
-    let id = read_u64(&buf, NAVIGATOR_ROUTE_ID)? as u32;
-    let holder = read_u64(&buf, NAVIGATOR_HOLDER)? as usize;
+    let id = read_u64(&buf, NAVIGATOR_ROUTE_ID).ok_or("route_id_missing")? as u32;
+    let holder = read_u64(&buf, NAVIGATOR_HOLDER).ok_or("holder_missing")? as usize;
     if holder == 0 {
-        return None;
+        return Err("holder_null".into());
     }
-    let route = holder.checked_add(HOLDER_ROUTE)?;
+    let route = holder.checked_add(HOLDER_ROUTE).ok_or("holder_overflow")?;
     let mut route_hdr = [0u8; 16];
-    if !memory.read(route.checked_add(8)?, &mut route_hdr) {
-        return None;
+    if !memory.read(route.checked_add(8).ok_or("route_hdr_overflow")?, &mut route_hdr) {
+        return Err(format!("route_hdr_read_failed holder={holder:#x}"));
     }
     let array = u64::from_le_bytes(route_hdr[0..8].try_into().unwrap()) as usize;
     let count = u64::from_le_bytes(route_hdr[8..16].try_into().unwrap()) as usize;
-    if array == 0 || count == 0 || count > MAX_NODES {
-        return None;
+    if array == 0 {
+        return Err("route_array_null".into());
+    }
+    if count == 0 {
+        return Err("route_count_zero".into());
+    }
+    if count > MAX_NODES {
+        return Err(format!("count_too_large count={count}"));
     }
     let size = layout.node_size;
-    let end = array.checked_add(count.checked_mul(size)?)?;
-    let next_id = read_u64(&buf, layout.next.id)? as u32;
-    let next = read_u64(&buf, layout.next.node)? as usize;
+    let end = array.checked_add(count.checked_mul(size).ok_or("route_len_overflow")?).ok_or("route_end_overflow")?;
+    let next_id = read_u64(&buf, layout.next.id).ok_or("next_id_missing")? as u32;
+    let next = read_u64(&buf, layout.next.node).ok_or("next_node_missing")? as usize;
     let in_route = next >= array && next < end && (next - array).is_multiple_of(size);
     let next_index = if next_id == id && in_route { (next - array) / size } else { 0 };
     let header = Header { id, array, count, next_index, node_size: size };
@@ -462,7 +505,7 @@ fn read_navigator_snapshot(
         let targets = read_target_list_from(memory, navigator, layout.targets.route);
         (on_job, targets)
     };
-    Some((header, on_job, targets))
+    Ok((header, on_job, targets))
 }
 
 fn read_target_entries_from_slice(memory: &impl Memory, buf: &[u8], list_offset: usize) -> Option<Vec<RouteTarget>> {
@@ -502,7 +545,7 @@ fn read_header(memory: &impl Memory, global: usize, layout: &Layout) -> Option<H
         return None;
     }
     let navigator = owner.checked_add(layout.navigator)?;
-    read_navigator_snapshot(memory, navigator, layout).map(|(header, _, _)| header)
+    read_navigator_snapshot(memory, navigator, layout).ok().map(|(header, _, _)| header)
 }
 
 /// The navigator's routing mode (`0` none, `5` free-roam waypoints, `1..=4 | 6 | 7` job).
@@ -535,22 +578,22 @@ fn read_waypoints(memory: &impl Memory, global: usize, layout: &Layout) -> Optio
 
 /// The route's map nodes, and for each of its nodes in memory, the map node at or after it (where the truck
 /// is along the map nodes when it's at that node); `None` without any, or if what's read doesn't add up.
-fn read_nodes(memory: &impl Memory, header: &Header) -> Option<(Vec<RouteNode>, Vec<usize>)> {
+fn read_nodes(memory: &impl Memory, header: &Header) -> Result<(Vec<RouteNode>, Vec<usize>), String> {
     let mut raw = vec![0u8; header.count * header.node_size];
     if !memory.read(header.array, &mut raw) {
-        return None;
+        return Err(format!("nodes_array_read_failed count={}", header.count));
     }
     let mut nodes = Vec::new();
     // For each node in memory, the map node before which it lies.
     let mut before = Vec::with_capacity(header.count);
-    for node in raw.chunks_exact(header.node_size) {
+    for (idx, node) in raw.chunks_exact(header.node_size).enumerate() {
         before.push(nodes.len());
         match u32::from_le_bytes(node[0..4].try_into().unwrap()) {
             0 => {
                 let pointer = u64::from_le_bytes(node[8..16].try_into().unwrap()) as usize;
                 let mut map_node = [0u8; MAP_NODE_SIZE];
                 if !memory.read(pointer, &mut map_node) {
-                    return None;
+                    return Err(format!("map_node_read_failed idx={idx}/{} ptr={pointer:#x}", header.count));
                 }
                 let distance_left =
                     f32::from_le_bytes(node[ROUTE_NODE_DISTANCE..ROUTE_NODE_DISTANCE + 4].try_into().unwrap());
@@ -558,15 +601,15 @@ fn read_nodes(memory: &impl Memory, header: &Header) -> Option<(Vec<RouteNode>, 
             }
             1 => {}
             // Neither kind of node: the layout isn't what it was.
-            _ => return None,
+            kind => return Err(format!("unknown_node_kind={kind} idx={idx}/{}", header.count)),
         }
     }
     if nodes.is_empty() {
-        return None;
+        return Err(format!("no_map_nodes count={}", header.count));
     }
     let last = nodes.len() - 1;
     let after = before.into_iter().map(|index| index.min(last)).collect();
-    Some((nodes, after))
+    Ok((nodes, after))
 }
 
 /// How long the `.scs` junction archives and definitions stay loaded after the last route resolution
@@ -1226,6 +1269,21 @@ mod tests {
                 &updates[0],
                 RouteUpdate::Route { targets, on_job: true, .. }
                     if targets.iter().map(|t| t.uid).collect::<Vec<_>>() == [2, 1, 3]
+            ),
+            "{updates:?}"
+        );
+        // Changing only waypoints emits a fresh route update even if header and targets are unchanged.
+        let mut updated_waypoints = vec![0u8; 2 * WAYPOINT_SIZE];
+        for (entry, node) in [0usize, 2].into_iter().enumerate() {
+            let at = entry * WAYPOINT_SIZE + WAYPOINT_NODE;
+            updated_waypoints[at..at + 8].copy_from_slice(&((MAP_NODES + node * 0x100) as u64).to_le_bytes());
+        }
+        memory.blocks.insert(WAYPOINTS, updated_waypoints);
+        let updates = poll(&mut reader, &memory);
+        assert!(
+            matches!(
+                &updates[0],
+                RouteUpdate::Route { waypoints, on_job: true, .. } if waypoints == &[1, 3]
             ),
             "{updates:?}"
         );

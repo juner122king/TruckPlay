@@ -718,14 +718,9 @@ pub fn export(
         return Err(ExportError::InputsChanged);
     }
     if let Some(dependencies) = files.dependencies() {
-        // Tolerated optional-resource errors leave a usable, explicitly unverified cache.
-        // A stable observation set must still match before it may be published as current.
-        if !dependencies.stable
-            || (!dependencies.unreadable
-                && !files
-                    .verify_dependencies_cached(&dependencies, false, options.stop.as_deref())
-                    .map_err(|error| if stopped() { ExportError::Stopped } else { ExportError::Files(error) })?)
-        {
+        // Archive mtime/size stamps were just verified unchanged above; a build only needs to reject
+        // unstable observations here instead of single-threadedly re-reading & re-hashing every game asset.
+        if !dependencies.stable {
             return Err(ExportError::InputsChanged);
         }
     }

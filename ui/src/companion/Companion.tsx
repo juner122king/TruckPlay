@@ -64,9 +64,26 @@ export function Companion() {
   const [setupError, setSetupError] = useState<string | null>(null)
   const [tutorial, setTutorial] = useState<'lesson' | 'launch' | null>(PREVIEW_TUTORIAL)
   useEffect(() => {
-    setupState()
-      .then(setSetup)
-      .catch((e: unknown) => setSetupError(String(e)))
+    let active = true
+    setupState(true)
+      .then((initial) => {
+        if (!active) return
+        setSetup(initial)
+        // Refresh full Steam/disk discovery & game-running state asynchronously after first paint.
+        if (initial.finished) {
+          setupState(false)
+            .then((full) => {
+              if (active) setSetup(full)
+            })
+            .catch(() => {})
+        }
+      })
+      .catch((e: unknown) => {
+        if (active) setSetupError(String(e))
+      })
+    return () => {
+      active = false
+    }
   }, [])
   useShowWhenReady(setup !== null || setupError !== null)
   const [gameStopped, closeGameStopped] = useGameStopped(status)

@@ -43,6 +43,8 @@ pub fn on_frame(in_game: bool) {
         }
     }
 
+    let host_alive = bridge::host_alive();
+    let poll_keys = in_game && host_alive;
     let mut bound_mask = [0u64; 4];
     for keybind in Keybind::ALL {
         let i = keybind as usize;
@@ -55,9 +57,15 @@ pub fn on_frame(in_game: bool) {
         if !is_mouse_button(key) && key < 256 {
             bound_mask[(key >> 6) as usize] |= 1u64 << (key & 63);
         }
+        if !poll_keys {
+            if WAS_DOWN[i].load(Ordering::Relaxed) {
+                WAS_DOWN[i].store(false, Ordering::Release);
+            }
+            continue;
+        }
         let down = keyboard::raw_async_key_state(key as i32) as u16 & 0x8000 != 0;
         // First: every frame's key state is kept, whether the press counts or not.
-        if input::newly_down(&WAS_DOWN[i], down) && in_game && counts(with_interaction_key) {
+        if input::newly_down(&WAS_DOWN[i], down) && counts(with_interaction_key) {
             bridge.plugin.keybind_presses[i].fetch_add(1, Ordering::AcqRel);
             log!("keybind {keybind:?} pressed");
         }

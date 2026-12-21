@@ -67,9 +67,10 @@ const COLOURS: Record<PlaceKind, string> = {
   // Sea blue, deeper than fuel's, and slate for rail: transit, each its own.
   ferry: '#1b84b5',
   train: '#55606e',
-  // Apple's green, and its red: paying, and stopping at a border.
+  // Apple's green for tolls; passport indigo for international border crossings (distinct from the red
+  // destination flag pin and red road shields).
   toll: '#2fa84f',
-  border: '#e5483e',
+  border: '#4a558c',
 }
 
 /** Kinds drawn as an outline in their colour on a plain badge (white, or the dark map's own grey), rather
@@ -78,8 +79,8 @@ const OUTLINED: ReadonlySet<PlaceKind> = new Set(['garage-sale'])
 const OUTLINE_FILL: Record<Appearance, string> = { light: '#ffffff', dark: '#2c2c2e' }
 const OUTLINE_WIDTH = 2.5
 
-/** Kinds drawn as rounded squares rather than round badges. */
-const SQUARE_KINDS: ReadonlySet<PlaceKind> = new Set(['parking', 'ferry', 'train'])
+/** Kinds drawn as rounded squares rather than round badges (transit hubs and border crossings). */
+const SQUARE_KINDS: ReadonlySet<PlaceKind> = new Set(['parking', 'ferry', 'train', 'border'])
 /** A square badge's corner radius, as a share of its side (Apple's transit squares). */
 const SQUARE_CORNER = 0.26
 
@@ -222,8 +223,9 @@ export function drawPlaceIcon(
 
 /** The image name of the no-entry sign (style.ts). */
 export const NO_ENTRY_ICON = 'no-entry'
-/** Its diameter, CSS pixels. */
+/** Its diameter, CSS pixels, and standard road-sign red. */
 const NO_ENTRY_SIZE = 30
+const NO_ENTRY_COLOUR = '#e5483e'
 
 /** The no-entry sign as pixels, for `map.addImage(…, { pixelRatio })`: the road sign's red disc and white bar, its white
  * edge reading on any road, on the badges' soft shadow. */
@@ -247,7 +249,7 @@ export function drawNoEntry(pixelRatio: number): { width: number; height: number
   context.fillStyle = '#fff'
   disc(NO_ENTRY_SIZE / 2)
   context.restore()
-  context.fillStyle = COLOURS.border
+  context.fillStyle = NO_ENTRY_COLOUR
   disc(NO_ENTRY_SIZE / 2 - 2)
   context.fillStyle = '#fff'
   const [barWidth, barHeight] = [NO_ENTRY_SIZE * 0.56, NO_ENTRY_SIZE * 0.17]
@@ -409,10 +411,31 @@ const GLYPHS: Record<PlaceKind, (context: CanvasRenderingContext2D) => void> = {
     for (const x of [11.5, 16]) context.fillRect(x, 9.6, 2, 2.4)
     context.restore()
   },
-  // A flag on its pole.
+  // A border crossing: a vertical dashed frontier line crossed by two-way arrows (distinct from the
+  // destination's red flag pin).
   border(context) {
-    context.fillRect(5, 3.5, 2, 17)
-    context.fill(new Path2D('M7 4.5h11.5l-2.6 4 2.6 4H7Z'))
+    for (const y of [2.2, 10.5, 18.8]) {
+      context.beginPath()
+      context.roundRect(11, y, 2, 3, 0.7)
+      context.fill()
+    }
+    context.lineWidth = 2.0
+    context.lineCap = 'round'
+    context.lineJoin = 'round'
+    context.beginPath()
+    // Upper arrow crossing left to right.
+    context.moveTo(4.0, 7.85)
+    context.lineTo(19.2, 7.85)
+    context.moveTo(16.0, 4.8)
+    context.lineTo(19.5, 7.85)
+    context.lineTo(16.0, 10.9)
+    // Lower arrow crossing right to left.
+    context.moveTo(20.0, 16.15)
+    context.lineTo(4.8, 16.15)
+    context.moveTo(8.0, 13.1)
+    context.lineTo(4.5, 16.15)
+    context.lineTo(8.0, 19.2)
+    context.stroke()
   },
   // A train head on: its body with a windscreen and two lamps, on its rails.
   train(context) {

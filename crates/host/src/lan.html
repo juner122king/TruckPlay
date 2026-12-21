@@ -413,17 +413,27 @@ function start(event) {
   send('down', point);
   event.preventDefault();
 }
+let pendingMove = null;
+let moveRaf = 0;
+function flushMove() {
+  moveRaf = 0;
+  if (!pendingMove || activePointer === null) return;
+  const pt = pendingMove;
+  pendingMove = null;
+  lastMove = performance.now();
+  send('move', { x: Math.max(0, Math.min(1, pt.x)), y: Math.max(0, Math.min(1, pt.y)) });
+}
 function move(event) {
   if (activePointer !== event.pointerId) return;
   if (mode === 'cluster') {
     event.preventDefault();
     return;
   }
-  const time = performance.now();
-  if (time - lastMove < 16) return;
-  lastMove = time;
   const point = coordinates(event);
-  if (point) send('move', { x: Math.max(0, Math.min(1, point.x)), y: Math.max(0, Math.min(1, point.y)) });
+  if (point) {
+    pendingMove = point;
+    if (!moveRaf) moveRaf = requestAnimationFrame(flushMove);
+  }
   event.preventDefault();
 }
 function end(event, cancel = false) {
@@ -450,6 +460,8 @@ function end(event, cancel = false) {
     return;
   }
   const point = coordinates(event);
+  if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
+  pendingMove = null;
   activePointer = null;
   if (viewer.hasPointerCapture(event.pointerId)) viewer.releasePointerCapture(event.pointerId);
   send(cancel ? 'cancel' : 'up', point ? {

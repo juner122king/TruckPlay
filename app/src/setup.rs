@@ -147,13 +147,18 @@ pub struct SetupState {
 }
 
 #[tauri::command]
-pub async fn setup_state(store: State<'_, SetupStore>) -> Result<SetupState, String> {
+pub async fn setup_state(store: State<'_, SetupStore>, skip_scan: Option<bool>) -> Result<SetupState, String> {
     let inner = store.0.clone();
     blocking(move || {
         let record = inner.record();
-        let found: Vec<Game> = Kind::ALL.into_iter().flat_map(game::find).collect();
+        let fast = skip_scan.unwrap_or(false) && record.finished;
         let games = record.games();
         let game = record.game(Kind::Ets2).or_else(|| games.first().cloned());
+        let found: Vec<Game> = if fast {
+            games.clone()
+        } else {
+            Kind::ALL.into_iter().flat_map(game::find).collect()
+        };
         let outdated: Vec<GameInfo> = games
             .iter()
             .filter(|game| record.finished && is_update(record.version_of(game)))
@@ -166,7 +171,7 @@ pub async fn setup_state(store: State<'_, SetupStore>) -> Result<SetupState, Str
             game: game.as_ref().map(GameInfo::from),
             games: games.iter().map(GameInfo::from).collect(),
             found: found.iter().map(GameInfo::from).collect(),
-            game_running: game::running(),
+            game_running: if fast { false } else { game::running() },
             language: onboarding_language(),
         })
     })
@@ -429,6 +434,8 @@ pub fn watch_installed_mods(store: &SetupStore) {
         let mut interval = MODS_LOOK;
         let mut was_running = false;
         let mut idle_ticks: u32 = 0;
+        // Let cold boot finish launching Companion & Cabin WebView2 before scanning `.scs` mod archives.
+        std::thread::sleep(Duration::from_secs(4));
         loop {
             let force_full = was_running || idle_ticks >= 4;
             match look_at_mods(&inner, &mut looked, &mut dir_stamps, force_full) {

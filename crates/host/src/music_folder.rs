@@ -975,33 +975,33 @@ impl Player {
             told.head = Some(head);
             let message = serde_json::to_string(&Cab::Head { head }).unwrap_or_default();
             told.messages[1] = Some(message.clone());
-            self.view.post_json(&message)?;
+            self.view.post_raw(&message)?;
         }
         if told.speakers.as_ref().map(Option::as_deref) != Some(speakers) {
             let speakers = speakers.map(<[_]>::to_vec);
             told.speakers = Some(speakers.clone());
             let message = serde_json::to_string(&Cab::Speakers { speakers }).unwrap_or_default();
             told.messages[0] = Some(message.clone());
-            self.view.post_json(&message)?;
+            self.view.post_raw(&message)?;
         }
         let camera = (outside, if outside { (distance * 4.0).round() / 4.0 } else { 0.0 });
         if told.camera != Some(camera) && camera.1.is_finite() {
             told.camera = Some(camera);
             let message = serde_json::to_string(&Cab::Outside { on: camera.0, distance: camera.1 }).unwrap_or_default();
             told.messages[2] = Some(message.clone());
-            self.view.post_json(&message)?;
+            self.view.post_raw(&message)?;
         }
         if told.equalizer != Some(equalizer) {
             told.equalizer = Some(equalizer);
             let message = serde_json::to_string(&Cab::Equalizer { equalizer }).unwrap_or_default();
             told.messages[3] = Some(message.clone());
-            self.view.post_json(&message)?;
+            self.view.post_raw(&message)?;
         }
         if told.spectrum != Some(spectrum) {
             told.spectrum = Some(spectrum);
             let message = serde_json::to_string(&Cab::Spectrum { on: spectrum }).unwrap_or_default();
             told.messages[4] = Some(message.clone());
-            self.view.post_json(&message)?;
+            self.view.post_raw(&message)?;
         }
         Ok(())
     }
@@ -1039,7 +1039,7 @@ impl Player {
     fn pass(&self, command: &Command) -> windows::core::Result<()> {
         let json = serde_json::to_string(command).unwrap_or_default();
         if self.ready.get() {
-            self.view.post_json(&json)
+            self.view.post_raw(&json)
         } else {
             self.pending.borrow_mut().push(json);
             Ok(())
@@ -1060,13 +1060,13 @@ impl Player {
                 self.ready.set(true);
                 // A page loaded anew: the cab as it is, then any commands queued before it finished loading.
                 for told in self.told.borrow().messages.iter().flatten() {
-                    let _ = self.view.post_json(told);
+                    let _ = self.view.post_raw(told);
                 }
                 let mut pending = self.pending.borrow_mut();
                 if !pending.is_empty() {
                     flushed_pending = true;
                     for queued in pending.drain(..) {
-                        let _ = self.view.post_json(&queued);
+                        let _ = self.view.post_raw(&queued);
                     }
                 }
             } else if let Some(playback) = value.get("playback") {

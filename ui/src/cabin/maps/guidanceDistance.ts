@@ -22,7 +22,8 @@ export interface GuidanceState {
   route: GuidanceRoute | null
   routeNext: number
   routeStops?: readonly number[]
-  telemetry: Pick<Telemetry, 'x' | 'z' | 'heading' | 'navigationDistance' | 'localScale'> | null
+  telemetry:
+    (Pick<Telemetry, 'x' | 'z' | 'heading' | 'navigationDistance' | 'localScale'> & { paused?: boolean }) | null
 }
 
 export interface GuidanceDistances {
@@ -131,6 +132,24 @@ function onGeometry(geometry: Geometry, next: number, telemetry: NonNullable<Gui
   return { distances: geometry.distances, distanceLeft: Math.max(Number.EPSILON, located.distanceLeft) }
 }
 
+/**
+ * Effective remaining navigation distance in game-scaled metres.
+ * Returns `telemetry.navigationDistance` whenever positive; while the game is paused and its telemetry
+ * SDK has not yet published a newly set route's distance (`navigationDistance <= 0`), falls back to the
+ * route's own remaining distance at `routeNext` so navigation UI switches immediately. Running games keep
+ * strict `telemetry.navigationDistance` semantics so arrival (`navigationDistance === 0`) still ends guidance.
+ */
+export function effectiveNavigationDistance(state: Pick<GuidanceState, 'route' | 'routeNext' | 'telemetry'>): number {
+  const tel = state.telemetry
+  if (tel && Number.isFinite(tel.navigationDistance) && tel.navigationDistance > 0) {
+    return tel.navigationDistance
+  }
+  if (!tel?.paused || !state.route) return 0
+  const idx = Number.isInteger(state.routeNext) && state.routeNext >= 0 ? state.routeNext : 0
+  const fallback = state.route.distances[idx]
+  return typeof fallback === 'number' && Number.isFinite(fallback) && fallback > 0 ? fallback : 0
+}
+
 function isValidState(state: GuidanceState): state is {
   route: GuidanceRoute
   routeNext: number
@@ -139,8 +158,7 @@ function isValidState(state: GuidanceState): state is {
   return Boolean(
     state.route &&
     state.telemetry &&
-    Number.isFinite(state.telemetry.navigationDistance) &&
-    state.telemetry.navigationDistance > 0 &&
+    effectiveNavigationDistance(state) > 0 &&
     Number.isInteger(state.routeNext) &&
     state.routeNext >= 0,
   )
@@ -182,7 +200,7 @@ export function guidanceDistancesOf(state: GuidanceState): GuidanceDistances | n
     if (Number.isFinite(scale) && scale > 0 && cached.validGameDistances) {
       if (cached.scaled?.scale !== scale)
         cached.scaled = { scale, distances: route.distances.map((distance) => distance / scale) }
-      const distanceLeft = telemetry.navigationDistance / scale
+      const distanceLeft = effectiveNavigationDistance(state) / scale
       if (Number.isFinite(distanceLeft) && cached.scaled.distances.every(Number.isFinite))
         value = { distances: cached.scaled.distances, distanceLeft }
     }
@@ -204,7 +222,7 @@ export function gameGuidanceDistancesOf(state: GuidanceState): GuidanceDistances
   let value: GuidanceDistances | null = null
   if (cached.validGameDistances) {
     if (cached.lastRise < 0 || Math.max(0, routeNext - 1) >= cached.lastRise) {
-      value = { distances: route.distances, distanceLeft: telemetry.navigationDistance }
+      value = { distances: route.distances, distanceLeft: effectiveNavigationDistance(state) }
     } else if (cached.geometry) {
       const located = locateOnGeometry(cached.geometry, routeNext, telemetry)
       if (located) {
@@ -266,13 +284,9 @@ export function guidanceFor(state: GuidanceState): Guidance | null {
         game.distanceLeft,
         stops,
       )
-  if (
-    guidance?.step.kind === 'arrive' &&
-    state.telemetry &&
-    Number.isFinite(state.telemetry.navigationDistance) &&
-    state.telemetry.navigationDistance > 0
-  ) {
-    return { ...guidance, distance: state.telemetry.navigationDistance }
+  if (guidance?.step.kind === 'arrive') {
+    const distanceLeft = effectiveNavigationDistance(state)
+    if (distanceLeft > 0) return { ...guidance, distance: distanceLeft }
   }
   return guidance
 }

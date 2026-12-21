@@ -495,6 +495,8 @@ unsafe fn on_device_state(device: *mut c_void, size: u32, state: *mut u8) {
                         }
                     } else {
                         // Fast 64-bit chunk scan: skips all 8-key groups with no pressed keys and no taken bits.
+                        // Query `GetKeyboardLayout(0)` once per poll instead of per held key.
+                        let mut hkl: Option<isize> = None;
                         for chunk in 0..32usize {
                             let keys_word = (state.add(chunk * 8) as *const u64).read_unaligned();
                             let taken_word = DIK_TAKEN[chunk / 8].load(Ordering::Relaxed);
@@ -506,7 +508,7 @@ unsafe fn on_device_state(device: *mut c_void, size: u32, state: *mut u8) {
                             for bit in 0..8usize {
                                 let code = (base + bit) as u32;
                                 let key = state.add(base + bit);
-                                if dik_taken(code, *key & 0x80 != 0) {
+                                if dik_taken_with_layout(code, *key & 0x80 != 0, &mut hkl) {
                                     *key = 0;
                                 }
                             }
@@ -592,16 +594,53 @@ unsafe fn on_device_data(
                 if interacting && !peek {
                     SOURCES.buffered_read();
                 }
+                let mut batch_dx = 0i32;
+                let mut batch_dy = 0i32;
+                let mut batch_wheel = 0i32;
+                let mut batch_move_events = 0u64;
+                let mut batch_move_counts = 0u64;
                 let kept = retain_events(events, object_size as usize, |offset, value| {
                     let object = layout.object(offset);
                     if interacting && !peek {
-                        if matches!(object, Some(MouseObject::X | MouseObject::Y)) {
-                            SOURCES.buffered_event(value as i32);
+                        match object {
+                            Some(MouseObject::X) => {
+                                let d = value as i32;
+                                batch_dx = batch_dx.wrapping_add(d);
+                                batch_move_events += 1;
+                                batch_move_counts += u64::from(d.unsigned_abs());
+                            }
+                            Some(MouseObject::Y) => {
+                                let d = value as i32;
+                                batch_dy = batch_dy.wrapping_add(d);
+                                batch_move_events += 1;
+                                batch_move_counts += u64::from(d.unsigned_abs());
+                            }
+                            Some(MouseObject::Wheel) => {
+                                batch_wheel = batch_wheel.wrapping_add(value as i32);
+                            }
+                            Some(MouseObject::Button(index)) => {
+                                if let Some(pointer) = pointer_block() {
+                                    if value & 0x80 != 0 {
+                                        pointer.buttons.fetch_or(1 << index, Ordering::AcqRel);
+                                    } else {
+                                        pointer.buttons.fetch_and(!(1 << index), Ordering::AcqRel);
+                                    }
+                                }
+                            }
+                            None => {}
                         }
-                        to_screen(object, value);
                     }
                     game_gets(object, value & 0x80 != 0, interacting, &mut now_held)
                 });
+                if interacting && !peek {
+                    if batch_move_events > 0 {
+                        SOURCES.buffered_events.fetch_add(batch_move_events, Ordering::Relaxed);
+                        SOURCES.buffered_counts.fetch_add(batch_move_counts, Ordering::Relaxed);
+                    }
+                    if batch_dx != 0 || batch_dy != 0 || batch_wheel != 0 {
+                        take_mouse(batch_dx, batch_dy, batch_wheel);
+                    }
+                }
                 if !peek {
                     game_held_store(slot, device as usize, now_held);
                 }
@@ -618,12 +657,14 @@ unsafe fn on_device_data(
                     let events = std::slice::from_raw_parts_mut(data as *mut u8, event_count * object_size as usize);
                     let typing = typing::typing();
                     let hidden_dik = game_action::hidden_dik();
+                    let mut hkl: Option<isize> = None;
                     retain_events(events, object_size as usize, |offset, value| {
                         let typed = typing && !typing::stays_the_games_scancode(offset);
                         // A peek is looked at again when it's read: it doesn't press or release anything yet.
                         let taken = offset < KEYBOARD_STATE_SIZE
                             && if peek {
-                                dik_taken_get(offset) || (value & 0x80 != 0 && keybinds::taken(vk_of_dik(offset)))
+                                dik_taken_get(offset)
+                                    || (value & 0x80 != 0 && keybinds::taken(vk_of_dik(offset, &mut hkl)))
                             } else {
                                 dik_taken(offset, value & 0x80 != 0)
                             };
@@ -657,6 +698,11 @@ unsafe fn on_device_data(
 /// not: a press of a key bound to WestPlay while its binding counts is WestPlay's until the key is up again, its
 /// release included (as the `keyboard` module keeps a message's whole press from the game).
 fn dik_taken(code: u32, down: bool) -> bool {
+    let mut hkl = None;
+    dik_taken_with_layout(code, down, &mut hkl)
+}
+
+fn dik_taken_with_layout(code: u32, down: bool, hkl_cache: &mut Option<isize>) -> bool {
     if code >= KEYBOARD_STATE_SIZE {
         return false;
     }
@@ -669,7 +715,7 @@ fn dik_taken(code: u32, down: bool) -> bool {
         return (word.fetch_and(!bit, Ordering::AcqRel) & bit) != 0;
     }
     if (word.load(Ordering::Acquire) & bit) == 0 {
-        if keybinds::taken(vk_of_dik(code)) {
+        if keybinds::taken(vk_of_dik(code, hkl_cache)) {
             word.fetch_or(bit, Ordering::AcqRel);
             return true;
         }
@@ -680,12 +726,12 @@ fn dik_taken(code: u32, down: bool) -> bool {
 
 /// The virtual-key code of the DirectInput keyboard's key `code`: its scan code (`DIK_` codes are scan codes,
 /// 0x80 set for an extended key), cached per active thread keyboard layout (`GetKeyboardLayout(0)`).
-fn vk_of_dik(code: u32) -> u32 {
+fn vk_of_dik(code: u32, hkl_cache: &mut Option<isize>) -> u32 {
     if code >= KEYBOARD_STATE_SIZE {
         return 0;
     }
     // SAFETY: `GetKeyboardLayout(0)` queries the calling thread's active keyboard layout handle.
-    let hkl = unsafe { GetKeyboardLayout(0) }.0 as isize;
+    let hkl = *hkl_cache.get_or_insert_with(|| unsafe { GetKeyboardLayout(0) }.0 as isize);
     DIK_VK_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
         if cache.0 != Some(hkl) {
@@ -788,11 +834,6 @@ impl MouseSources {
         self.buffered_reads.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn buffered_event(&self, value: i32) {
-        self.buffered_events.fetch_add(1, Ordering::Relaxed);
-        self.buffered_counts.fetch_add(u64::from(value.unsigned_abs()), Ordering::Relaxed);
-    }
-
     /// Logs what came since the last time, and starts again.
     fn log_and_reset(&self) {
         let take = |counter: &AtomicU64| counter.swap(0, Ordering::Relaxed);
@@ -806,25 +847,6 @@ impl MouseSources {
             take(&self.buffered_events),
             take(&self.buffered_counts)
         );
-    }
-}
-
-/// A mouse event while the player uses the screen: to the screen.
-fn to_screen(object: Option<MouseObject>, value: u32) {
-    match object {
-        Some(MouseObject::X) => take_mouse(value as i32, 0, 0),
-        Some(MouseObject::Y) => take_mouse(0, value as i32, 0),
-        Some(MouseObject::Wheel) => take_mouse(0, 0, value as i32),
-        Some(MouseObject::Button(index)) => {
-            if let Some(pointer) = pointer_block() {
-                if value & 0x80 != 0 {
-                    pointer.buttons.fetch_or(1 << index, Ordering::AcqRel);
-                } else {
-                    pointer.buttons.fetch_and(!(1 << index), Ordering::AcqRel);
-                }
-            }
-        }
-        None => {}
     }
 }
 
@@ -883,10 +905,14 @@ pub fn cancel_toggle() {
 /// Once a frame: in toggle mode, each press of the interaction key turns using the screen on or off. It's
 /// off whenever WestPlay isn't on the screen, and as the game pauses.
 pub fn on_frame() {
+    if !toggle_mode() {
+        if TOGGLED.load(Ordering::Relaxed) && TOGGLED.swap(false, Ordering::AcqRel) {
+            log!("screen use toggled off: held mode");
+        }
+        return;
+    }
     let pressed = newly_down(&KEY_WAS_DOWN, interaction_key_down());
-    let off = if !toggle_mode() {
-        Some("held mode")
-    } else if !bridge::screen_on() {
+    let off = if !bridge::screen_on() {
         Some("WestPlay not on the screen")
     } else if crate::telemetry::paused() {
         // Its menu wants the mouse; back in the game, a press uses the screen again.
@@ -1002,9 +1028,10 @@ mod tests {
     /// by its side (DIK_LMENU, DIK_RMENU: an extended key, 0x80 set).
     #[test]
     fn a_directinput_key_is_the_messages_key() {
-        assert_eq!(vk_of_dik(0x02), 0x31);
-        assert_eq!(vk_of_dik(0x38), 0xa4);
-        assert_eq!(vk_of_dik(0xb8), 0xa5);
+        let mut hkl = None;
+        assert_eq!(vk_of_dik(0x02, &mut hkl), 0x31);
+        assert_eq!(vk_of_dik(0x38, &mut hkl), 0xa4);
+        assert_eq!(vk_of_dik(0xb8, &mut hkl), 0xa5);
     }
 
     /// A DirectInput press that's WestPlay's is kept from the game until its release, the release too; then the

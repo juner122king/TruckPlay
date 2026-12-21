@@ -29,7 +29,7 @@ fn box_of(t: &Triangle) -> [f64; 4] {
     t.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, v| [b[0].min(v[0]), b[1].min(v[2]), b[2].max(v[0]), b[3].max(v[2])])
 }
 
-/// Where two triangles overlap on the ground: its area and its middle (Sutherland-Hodgman).
+/// Where two triangles overlap on the ground: its area and its middle (Sutherland-Hodgman, zero heap allocations).
 fn overlap(a: &Triangle, b: &Triangle) -> Option<(f64, [f64; 2])> {
     let flat = |t: &Triangle| -> [[f64; 2]; 3] {
         let list = [[t[0][0], t[0][2]], [t[1][0], t[1][2]], [t[2][0], t[2][2]]];
@@ -37,30 +37,42 @@ fn overlap(a: &Triangle, b: &Triangle) -> Option<(f64, [f64; 2])> {
         if area < 0.0 { [list[0], list[2], list[1]] } else { list }
     };
     let (a, b) = (flat(a), flat(b));
-    let mut polygon: Vec<[f64; 2]> = a.to_vec();
+    let mut poly = [[0.0f64; 2]; 9];
+    let mut next = [[0.0f64; 2]; 9];
+    poly[0] = a[0];
+    poly[1] = a[1];
+    poly[2] = a[2];
+    let mut len = 3usize;
     for i in 0..3 {
         let (p, q) = (b[i], b[(i + 1) % 3]);
-        let side = |v: [f64; 2]| (q[0] - p[0]) * (v[1] - p[1]) - (q[1] - p[1]) * (v[0] - p[0]);
-        let mut next = Vec::with_capacity(polygon.len() + 1);
-        for k in 0..polygon.len() {
-            let (u, w) = (polygon[k], polygon[(k + 1) % polygon.len()]);
+        let dx = q[0] - p[0];
+        let dz = q[1] - p[1];
+        let side = |v: [f64; 2]| dx * (v[1] - p[1]) - dz * (v[0] - p[0]);
+        let mut next_len = 0usize;
+        for k in 0..len {
+            let u = poly[k];
+            let w = poly[(k + 1) % len];
             let (su, sw) = (side(u), side(w));
             if su >= 0.0 {
-                next.push(u);
+                next[next_len] = u;
+                next_len += 1;
             }
             if (su >= 0.0) != (sw >= 0.0) {
                 let s = su / (su - sw);
-                next.push([u[0] + s * (w[0] - u[0]), u[1] + s * (w[1] - u[1])]);
+                next[next_len] = [u[0] + s * (w[0] - u[0]), u[1] + s * (w[1] - u[1])];
+                next_len += 1;
             }
         }
-        polygon = next;
-        if polygon.len() < 3 {
+        if next_len < 3 {
             return None;
         }
+        poly[..next_len].copy_from_slice(&next[..next_len]);
+        len = next_len;
     }
     let (mut area, mut x, mut z) = (0.0, 0.0, 0.0);
-    for k in 1..polygon.len() - 1 {
-        let (p, q, r) = (polygon[0], polygon[k], polygon[k + 1]);
+    let p = poly[0];
+    for k in 1..len - 1 {
+        let (q, r) = (poly[k], poly[k + 1]);
         let part = ((q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1])) / 2.0;
         area += part;
         x += part * (p[0] + q[0] + r[0]) / 3.0;
@@ -83,9 +95,9 @@ fn height_at(t: &Triangle, x: f64, z: f64) -> f64 {
 
 /// Each face's level: 0, or one above the highest face it clears.
 pub fn levels(faces: &[Face]) -> Vec<u8> {
+    let boxes: Vec<[f64; 4]> = faces.iter().map(|face| box_of(&face.t)).collect();
     let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
-    for (i, face) in faces.iter().enumerate() {
-        let [x0, z0, x1, z1] = box_of(&face.t);
+    for (i, &[x0, z0, x1, z1]) in boxes.iter().enumerate() {
         for x in (x0 / CELL).floor() as i32..=(x1 / CELL).floor() as i32 {
             for z in (z0 / CELL).floor() as i32..=(z1 / CELL).floor() as i32 {
                 grid.entry((x, z)).or_default().push(i as u32);
@@ -99,7 +111,7 @@ pub fn levels(faces: &[Face]) -> Vec<u8> {
     let mut done = vec![false; faces.len()];
     for &index in &order {
         let face = &faces[index as usize];
-        let [x0, z0, x1, z1] = box_of(&face.t);
+        let [x0, z0, x1, z1] = boxes[index as usize];
         let mut best = 0u8;
         for x in (x0 / CELL).floor() as i32..=(x1 / CELL).floor() as i32 {
             for z in (z0 / CELL).floor() as i32..=(z1 / CELL).floor() as i32 {
@@ -108,7 +120,7 @@ pub fn levels(faces: &[Face]) -> Vec<u8> {
                     if !done[other as usize] || level[other as usize] < best {
                         continue;
                     }
-                    let [ox0, oz0, ox1, oz1] = box_of(&under.t);
+                    let [ox0, oz0, ox1, oz1] = boxes[other as usize];
                     if ox0 > x1 || ox1 < x0 || oz0 > z1 || oz1 < z0 {
                         continue;
                     }

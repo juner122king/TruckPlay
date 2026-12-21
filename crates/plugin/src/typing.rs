@@ -37,14 +37,21 @@ pub fn update(speed: f32, paused: bool) {
     let Some(bridge) = bridge::get() else { return };
     let block = &bridge.typing;
     let selection = if bridge::screen_on() { block.selection.load(Ordering::Acquire) } else { 0 };
+    if selection == 0 && !TYPING.load(Ordering::Relaxed) && block.state.load(Ordering::Relaxed) == TypingState::Off as u32
+    {
+        return;
+    }
     let moving = speed.abs() * 3.6 > MOVING_KMH;
     let state = GATE.lock().unwrap_or_else(|e| e.into_inner()).update(selection, moving);
     // Paused (a menu, the game's map): its keys are its own, without letting go of the selection.
     let typing = state == TypingState::Typing && !paused;
-    if TYPING.swap(typing, Ordering::AcqRel) != typing {
+    if TYPING.load(Ordering::Relaxed) != typing && TYPING.swap(typing, Ordering::AcqRel) != typing {
         log!("typing on the keyboard {}", if typing { "on" } else { "off" });
     }
-    block.state.store(state as u32, Ordering::Release);
+    let code = state as u32;
+    if block.state.load(Ordering::Relaxed) != code {
+        block.state.store(code, Ordering::Release);
+    }
 }
 
 /// When the keys type: from a selection made while the truck stands still, until it moves; then not until a

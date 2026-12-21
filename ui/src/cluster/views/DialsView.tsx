@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react'
 import { resolveEffectiveAccent } from '../clusterMeta'
 import { ClusterManeuverGlyph, MusicNoteGlyph } from '../components/ClusterGlyphs'
 import { DialGauge, SpeedLimitSign } from '../components/DialGauge'
@@ -12,6 +13,7 @@ import {
   formatDuration,
   formatFuelConsumption,
   formatGearLabel,
+  isOverspeed,
   isZhLang,
   speedUnit,
   speedValue,
@@ -26,7 +28,7 @@ interface Props {
 
 const formatRpmHundred = (v: number): string => String(Math.round(v / 100))
 
-export function DialsView({ state, preview = false, sweepProgress = null }: Props) {
+export const DialsView = memo(function DialsView({ state, preview = false, sweepProgress = null }: Props) {
   const { telemetry: t, settings, profile, truck, engine, nav, media, job, trip, mph, isAts, language } = state
   const zh = isZhLang(language)
   const spd = speedValue(t.speed, mph)
@@ -38,15 +40,21 @@ export function DialsView({ state, preview = false, sweepProgress = null }: Prop
   const cruiseSpd = t.cruiseControlSpeed > 0.5 ? speedValue(t.cruiseControlSpeed, mph) : null
   const arrivalClock = formatArrivalClock(t.gameTime, t.multiplayerTimeOffset, t.navigationTime)
 
-  const speedLimitSlot = settings.showSpeedLimit ? (
-    <SpeedLimitSign
-      limitMs={t.navigationSpeedLimit}
-      nextLimitMs={nav?.nextSpeedLimit}
-      mph={mph}
-      isAts={isAts}
-      currentSpeedMs={t.speed}
-    />
-  ) : null
+  const overLimit = isOverspeed(t.speed, t.navigationSpeedLimit, mph)
+  const nextSpeedLimit = nav?.nextSpeedLimit
+  const speedLimitSlot = useMemo(
+    () =>
+      settings.showSpeedLimit ? (
+        <SpeedLimitSign
+          limitMs={t.navigationSpeedLimit}
+          nextLimitMs={nextSpeedLimit}
+          mph={mph}
+          isAts={isAts}
+          currentSpeedMs={overLimit ? t.navigationSpeedLimit + 10 : 0}
+        />
+      ) : null,
+    [settings.showSpeedLimit, t.navigationSpeedLimit, nextSpeedLimit, mph, isAts, overLimit],
+  )
 
   const renderCenter = () => {
     switch (settings.centerContent) {
@@ -209,4 +217,4 @@ export function DialsView({ state, preview = false, sweepProgress = null }: Prop
       </div>
     </div>
   )
-}
+})

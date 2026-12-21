@@ -31,7 +31,13 @@ pub fn bridge_name() -> String {
     format!("Local\\WestPlay.Bridge.v{BRIDGE_VERSION}")
 }
 pub const BRIDGE_MAGIC: u32 = u32::from_le_bytes(*b"WPB7");
-pub const BRIDGE_VERSION: u32 = 38;
+pub const BRIDGE_VERSION: u32 = 39;
+
+/// Zero-sized marker that aligns the following field in a `#[repr(C)]` struct to a 64-byte cache line boundary,
+/// eliminating false sharing between threads and processes.
+#[repr(C, align(64))]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CacheLine;
 
 /// Size of the app's frames, and the base size of the screen textures in the mod (`westplay_setup::game_mod`
 /// builds them from these).
@@ -392,19 +398,24 @@ pub struct Bridge {
 }
 
 /// Written by the game plugin.
-#[repr(C)]
+#[repr(C, align(64))]
 pub struct PluginBlock {
     pub pid: AtomicU32,
     /// Which game the plugin is in ([`GAME_ETS2`], [`GAME_ATS`]; 0: none, or not known), written before `pid`.
     pub game: AtomicU32,
-    /// Incremented on every presented game frame.
-    pub heartbeat: AtomicU64,
     /// LUID of the GPU the game renders on; the app must create its frame texture on the same adapter.
     pub adapter_luid_low: AtomicU32,
     pub adapter_luid_high: AtomicI32,
+    /// Cache line 1: plugin render-thread hot writes.
+    pub _pad_render: CacheLine,
+    /// Incremented on every presented game frame.
+    pub heartbeat: AtomicU64,
     /// Layout of the most recently drawn WestPlay screen: its index in [`screen_layouts`] plus one, or 0
     /// when none has been drawn yet.
     pub screen_layout: AtomicU32,
+    /// Whether the truck the player is in is one WestPlay shows in, as the plugin last saw ([`TRUCK_SUPPORTED`],
+    /// [`TRUCK_UNSUPPORTED`]; 0: not known yet, since the truck changed).
+    pub truck_supported: AtomicU32,
     /// Game frame (`heartbeat` value) in which a WestPlay screen was last drawn.
     pub screen_frame: AtomicU64,
     /// Game frame in which the cab's mark ([`CAB_MARK_WIDTH`]) was last drawn: the camera in the cab then.
@@ -412,42 +423,43 @@ pub struct PluginBlock {
     /// Game frame in which the parking camera's mark ([`PARKING_MARK_WIDTH`]) was last drawn: the game's parking
     /// camera over WestPlay's screen then (0: not since the game started).
     pub parking_frame: AtomicU64,
-    /// Whether the truck the player is in is one WestPlay shows in, as the plugin last saw ([`TRUCK_SUPPORTED`],
-    /// [`TRUCK_UNSUPPORTED`]; 0: not known yet, since the truck changed).
-    pub truck_supported: AtomicU32,
+    /// Active full-LCD digital instrument cluster slot (`slot + 1`, or 0 when none has been drawn yet).
+    pub cluster_layout: AtomicU32,
+    /// Whether the current truck has a full-LCD digital cluster ([`cluster::CLUSTER_SUPPORTED`],
+    /// [`cluster::CLUSTER_UNSUPPORTED`]; 0: not known yet).
+    pub cluster_supported: AtomicU32,
+    /// Game frame (`heartbeat` value) in which a full-LCD digital cluster texture was last drawn.
+    pub cluster_frame: AtomicU64,
+    /// Most recently observed native dashboard page group (`1..=8` for `id: 100..=800`, 0 = unknown).
+    pub cluster_page: AtomicU32,
+    /// Number of distinct `ClusterPageMark` views currently registered for the active dashboard (`0..=8`).
+    pub cluster_page_views: AtomicU32,
+    /// Game frame (`heartbeat` value) in which any native dashboard page-ID marker (`cluster_page_1..=8`) was last drawn.
+    pub cluster_page_frame: AtomicU64,
+    /// Incremented every time the player presses the game's Dashboard Display Mode switch key (via keyboard,
+    /// steering wheel, or gamepad).
+    pub cluster_cycle_presses: AtomicU32,
+    /// Cache line 2: plugin input hot writes.
+    pub _pad_input: CacheLine,
+    /// Mouse input for the WestPlay screen while the player holds the interaction key.
+    pub pointer: PointerBlock,
+    /// Each [`Keybind`]'s presses so far: the plugin counts them, the app acts on each new one.
+    pub keybind_presses: [AtomicU32; KEYBIND_COUNT],
+    /// Cache line 3: plugin main-thread snapshot writes.
+    pub _pad_main: CacheLine,
     pub telemetry: SeqLock<Telemetry>,
     /// The truck the player is driving (empty strings when there is none).
     pub truck: SeqLock<TruckInfo>,
     /// The player's job (`active` false when there is none).
     pub job: SeqLock<JobInfo>,
-    /// Mouse input for the WestPlay screen while the player holds the interaction key.
-    pub pointer: PointerBlock,
     /// Under TruckersMP: the players around the player, from TruckersMP's SDK (the plugin's `truckersmp`).
     pub nearby: SeqLock<Nearby>,
     /// Traffic light semaphores around the player, read from game memory by the plugin.
     pub semaphores: SeqLock<SemaphoresBlock>,
     /// Nearby single-player AI, convoy, and parked traffic vehicles read from game memory by the plugin.
     pub traffic: SeqLock<cluster::TrafficBlock>,
-    /// Each [`Keybind`]'s presses so far: the plugin counts them, the app acts on each new one.
-    pub keybind_presses: [AtomicU32; KEYBIND_COUNT],
     /// Discrete SCS gameplay events (job delivered/cancelled, fines, tolls, ferry/train crossings).
     pub gameplay_events: GameplayEventQueue,
-    /// Active full-LCD digital instrument cluster slot (`slot + 1`, or 0 when none has been drawn yet).
-    pub cluster_layout: AtomicU32,
-    /// Game frame (`heartbeat` value) in which a full-LCD digital cluster texture was last drawn.
-    pub cluster_frame: AtomicU64,
-    /// Whether the current truck has a full-LCD digital cluster ([`cluster::CLUSTER_SUPPORTED`],
-    /// [`cluster::CLUSTER_UNSUPPORTED`]; 0: not known yet).
-    pub cluster_supported: AtomicU32,
-    /// Most recently observed native dashboard page group (`1..=8` for `id: 100..=800`, 0 = unknown).
-    pub cluster_page: AtomicU32,
-    /// Game frame (`heartbeat` value) in which any native dashboard page-ID marker (`cluster_page_1..=8`) was last drawn.
-    pub cluster_page_frame: AtomicU64,
-    /// Number of distinct `ClusterPageMark` views currently registered for the active dashboard (`0..=8`).
-    pub cluster_page_views: AtomicU32,
-    /// Incremented every time the player presses the game's Dashboard Display Mode switch key (via keyboard,
-    /// steering wheel, or gamepad).
-    pub cluster_cycle_presses: AtomicU32,
 }
 
 /// The most of TruckersMP's players around the player the bridge carries (its streaming range holds far fewer).
@@ -541,10 +553,12 @@ impl SemaphoresBlock {
 
 /// Single-producer, single-consumer queue of `N` key codes in shared memory (`N` a power of two, so the
 /// counters wrap cleanly). When full, new keys are dropped.
-#[repr(C)]
+#[repr(C, align(64))]
 pub struct KeyQueue<const N: usize = 16> {
     head: AtomicU32,
+    _pad_tail: CacheLine,
     tail: AtomicU32,
+    _pad_keys: CacheLine,
     keys: [AtomicU32; N],
 }
 
@@ -598,7 +612,7 @@ impl PointerBlock {
 }
 
 /// Written by the app.
-#[repr(C)]
+#[repr(C, align(64))]
 pub struct HostBlock {
     pub pid: AtomicU32,
     /// Incremented regularly while the app runs.
@@ -609,27 +623,29 @@ pub struct HostBlock {
     pub frame_height: AtomicU32,
     /// Incremented after each frame written to the shared texture.
     pub frame_seq: AtomicU64,
-    /// 1 while WestPlay should cover the truck's screen; 0 shows the game's original screen.
-    pub screen_enabled: AtomicU32,
-    /// The key the player holds to use the screen (a Windows virtual-key code, from the app's settings);
-    /// 0 until the app has set it, meaning [`DEFAULT_INTERACTION_KEY`].
-    pub interaction_key: AtomicU32,
-    /// 1: the interaction key is pressed once to use the screen and again to stop (toggled), not held.
-    pub interaction_toggle: AtomicU32,
-    /// Each [`Keybind`]'s key ([`keybind_value`]): 0 until the app has set them, meaning none.
-    pub keybinds: [AtomicU32; KEYBIND_COUNT],
     /// Generation of the shared digital instrument cluster texture ([`cluster::cluster_texture_name`]); 0 = none.
     pub cluster_generation: AtomicU32,
     pub cluster_width: AtomicU32,
     pub cluster_height: AtomicU32,
     /// Incremented after each cluster frame written to the shared cluster texture.
     pub cluster_seq: AtomicU64,
+    /// Read-mostly host configuration isolated onto its own cache line.
+    pub _pad_cfg: CacheLine,
+    /// 1 while WestPlay should cover the truck's screen; 0 shows the game's original screen.
+    pub screen_enabled: AtomicU32,
     /// 1 while the digital instrument cluster takeover is enabled; 0 makes the cluster texture transparent so the
     /// game's original digital dashboard shows through untouched.
     pub cluster_enabled: AtomicU32,
+    /// The key the player holds to use the screen (a Windows virtual-key code, from the app's settings);
+    /// 0 until the app has set it, meaning [`DEFAULT_INTERACTION_KEY`].
+    pub interaction_key: AtomicU32,
+    /// 1: the interaction key is pressed once to use the screen and again to stop (toggled), not held.
+    pub interaction_toggle: AtomicU32,
     /// Player's `mix display` keyboard binding parsed from `controls.sii` (Windows VK code; 0 = default `I`).
     /// Used as a fallback for single-page full-LCD dashboards without a second page group.
     pub display_key_vk: AtomicU32,
+    /// Each [`Keybind`]'s key ([`keybind_value`]): 0 until the app has set them, meaning none.
+    pub keybinds: [AtomicU32; KEYBIND_COUNT],
 }
 
 /// What WestPlay does from the game by a key of the player's choosing (the app's settings).
@@ -677,11 +693,12 @@ pub fn keybind_of(value: u32) -> Option<(u32, bool)> {
 /// (the page's), the plugin whether it types into it and what was typed. It types while the truck stands
 /// still, from a selection made then; once the truck moves the keys are the game's again until the player
 /// selects a field anew (W, the throttle, must never type a "w" at a red light).
-#[repr(C)]
+#[repr(C, align(64))]
 pub struct TypingBlock {
     /// The app: the field selection, a number that changes with every selection (0: no field selected).
     pub selection: AtomicU32,
-    /// The plugin: a [`TypingState`] code.
+    /// The plugin: a [`TypingState`] code (isolated from host writes to `selection`).
+    pub _pad_state: CacheLine,
     pub state: AtomicU32,
     /// The plugin: what was typed, oldest first: characters (Unicode scalar values) and [`TypedKey`] codes.
     pub keys: KeyQueue<64>,
@@ -734,7 +751,7 @@ impl TypedKey {
 /// A change to the game's GPS route the app asks for (Maps' search: go, add a stop, end the route): the app
 /// writes the request, the plugin the answer. The game's own route: its waypoints, on its map, planned by
 /// its GPS, changed there as any other.
-#[repr(C)]
+#[repr(C, align(64))]
 pub struct RouteBlock {
     /// What to do (a [`RouteAction`] code) and at which map node (its uid, as in the map's files), both
     /// written before `request` changes.
@@ -825,7 +842,7 @@ pub const GAME_ACTION_FLAG_AUTO_CONFIRM: u32 = 1 << 0;
 /// An in-game action triggered from the cabin UI (e.g. Phone roadside assistance, hazard lights, garage manager,
 /// or main desktop menu): the app writes the request, the plugin injects the synthetic key sequence and writes
 /// the answer back.
-#[repr(C)]
+#[repr(C, align(64))]
 pub struct GameActionBlock {
     /// Action to perform (a [`GameAction`] code), written before `request` changes.
     pub action: AtomicU32,
@@ -1139,10 +1156,12 @@ pub struct GameplayEvent {
 }
 
 /// Single-producer, single-consumer ring buffer of `GameplayEvent` in shared memory (`N` a power of two).
-#[repr(C)]
+#[repr(C, align(64))]
 pub struct GameplayEventQueue<const N: usize = 16> {
     head: AtomicU32,
+    _pad_tail: CacheLine,
     tail: AtomicU32,
+    _pad_events: CacheLine,
     events: [UnsafeCell<GameplayEvent>; N],
 }
 
@@ -1278,6 +1297,34 @@ impl<T: Plain> SeqLock<T> {
         self.sequence.store(sequence.wrapping_add(2), Ordering::Release);
     }
 
+    /// Writes only the first `bytes` bytes of `value` into the shared slot (used for variable-length snapshots so
+    /// unused trailing array slots are never written).
+    ///
+    /// # Safety
+    /// Caller must ensure `bytes <= size_of::<T>()` and that any bytes beyond `bytes` are never observed by readers
+    /// (e.g. guarded by an active `count` field inside the written prefix).
+    unsafe fn write_prefix_bytes(&self, value: &T, bytes: usize) {
+        let len = bytes.min(size_of::<T>());
+        let sequence = self.sequence.load(Ordering::Relaxed) & !1;
+        self.sequence.store(sequence.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::Release);
+        // SAFETY: single writer; `src` and `dst` are valid for `len <= size_of::<T>()` bytes and non-overlapping.
+        unsafe {
+            let src = (value as *const T).cast::<u8>();
+            let dst = self.value.get().cast::<u8>();
+            let words = len / size_of::<u64>();
+            for i in 0..words {
+                let offset = i * size_of::<u64>();
+                let w = std::ptr::read_unaligned(src.add(offset).cast::<u64>());
+                std::ptr::write_volatile(dst.add(offset).cast::<u64>(), w);
+            }
+            for offset in (words * size_of::<u64>())..len {
+                std::ptr::write_volatile(dst.add(offset), *src.add(offset));
+            }
+        }
+        self.sequence.store(sequence.wrapping_add(2), Ordering::Release);
+    }
+
     /// A consistent snapshot, retrying while a write is in progress; `None` if one never finishes (its
     /// writer died in the middle of it), after [`SEQLOCK_READ_TRIES`] tries (a write takes well under a
     /// microsecond).
@@ -1296,6 +1343,37 @@ impl<T: Plain> SeqLock<T> {
             }
         }
         None
+    }
+}
+
+impl SeqLock<Nearby> {
+    /// Writes the header and only the active `players[..count]` entries into shared memory.
+    pub fn write_active(&self, value: &Nearby) {
+        let count = (value.count as usize).min(NEARBY_MAX);
+        let bytes = std::mem::offset_of!(Nearby, players) + count * size_of::<NearbyPlayer>();
+        // SAFETY: `count <= NEARBY_MAX` so `bytes <= size_of::<Nearby>()`, and readers bound slice access by `count`.
+        unsafe { self.write_prefix_bytes(value, bytes) };
+    }
+}
+
+impl SeqLock<SemaphoresBlock> {
+    /// Writes the header and only the active `semaphores[..count]` entries into shared memory.
+    pub fn write_active(&self, value: &SemaphoresBlock) {
+        let count = (value.count as usize).min(SEMAPHORES_MAX);
+        let bytes = std::mem::offset_of!(SemaphoresBlock, semaphores) + count * size_of::<Semaphore>();
+        // SAFETY: `count <= SEMAPHORES_MAX` so `bytes <= size_of::<SemaphoresBlock>()`, and readers bound by `count`.
+        unsafe { self.write_prefix_bytes(value, bytes) };
+    }
+}
+
+impl SeqLock<cluster::TrafficBlock> {
+    /// Writes the header and only the active `vehicles[..count]` entries into shared memory.
+    pub fn write_active(&self, value: &cluster::TrafficBlock) {
+        let count = (value.count as usize).min(cluster::TRAFFIC_MAX);
+        let bytes =
+            std::mem::offset_of!(cluster::TrafficBlock, vehicles) + count * size_of::<cluster::TrafficVehicle>();
+        // SAFETY: `count <= TRAFFIC_MAX` so `bytes <= size_of::<TrafficBlock>()`, and readers bound by `count`.
+        unsafe { self.write_prefix_bytes(value, bytes) };
     }
 }
 
@@ -1441,6 +1519,81 @@ mod tests {
         assert_eq!(keybind_of(keybind_value(0x05, false)), Some((0x05, false)));
         // Nothing set yet: none.
         assert_eq!(keybind_of(0), None);
+    }
+
+    #[test]
+    fn bridge_hot_zones_sit_on_distinct_cache_lines() {
+        let p_render = std::mem::offset_of!(Bridge, plugin.heartbeat);
+        let p_input = std::mem::offset_of!(Bridge, plugin.pointer);
+        let p_main = std::mem::offset_of!(Bridge, plugin.telemetry);
+        let h_hot = std::mem::offset_of!(Bridge, host.pid);
+        let h_hot_end = std::mem::offset_of!(Bridge, host.cluster_seq);
+        let h_cfg = std::mem::offset_of!(Bridge, host.screen_enabled);
+        let t_sel = std::mem::offset_of!(Bridge, typing.selection);
+        let t_state = std::mem::offset_of!(Bridge, typing.state);
+        for off in [p_render, p_input, p_main, h_hot, h_cfg, t_sel, t_state] {
+            assert_eq!(off % 64, 0, "offset {off} is not 64-byte aligned");
+        }
+        assert_eq!(h_hot / 64, h_hot_end / 64);
+        assert_ne!(p_render / 64, p_input / 64);
+        assert_ne!(p_input / 64, p_main / 64);
+        assert_ne!(h_hot / 64, h_cfg / 64);
+        assert_ne!(t_sel / 64, t_state / 64);
+        assert_ne!(std::mem::offset_of!(KeyQueue<16>, head) / 64, std::mem::offset_of!(KeyQueue<16>, tail) / 64);
+        assert_ne!(
+            std::mem::offset_of!(GameplayEventQueue<16>, head) / 64,
+            std::mem::offset_of!(GameplayEventQueue<16>, tail) / 64
+        );
+    }
+
+    #[test]
+    fn variable_length_seqlock_writes_round_trip_active_entries() {
+        let mapping = BridgeMapping::open().unwrap();
+        let bridge = mapping.bridge();
+
+        let mut nearby = Nearby { frame: 10, server: 42, local: 7, count: 2, ..Nearby::default() };
+        nearby.players[0] = NearbyPlayer { id: 11, heading: 0.25, x: 1.5, z: -2.5 };
+        nearby.players[1] = NearbyPlayer { id: 22, heading: 0.75, x: -3.5, z: 4.5 };
+        bridge.plugin.nearby.write_active(&nearby);
+        let got_n = bridge.plugin.nearby.read().unwrap();
+        assert_eq!((got_n.frame, got_n.server, got_n.local, got_n.count), (10, 42, 7, 2));
+        assert_eq!(got_n.players(), &nearby.players[..2]);
+
+        let mut empty_nearby = Nearby { frame: 11, server: 42, local: 7, count: 0, ..Nearby::default() };
+        empty_nearby.players[0].id = 999; // trailing unused slot should not be read
+        bridge.plugin.nearby.write_active(&empty_nearby);
+        let got_empty = bridge.plugin.nearby.read().unwrap();
+        assert_eq!(got_empty.count, 0);
+        assert!(got_empty.players().is_empty());
+
+        let mut sems = SemaphoresBlock { frame: 12, count: 1, ..SemaphoresBlock::default() };
+        sems.semaphores[0] =
+            Semaphore { x: 10.0, y: 2.0, z: -5.0, heading: 0.5, state: 3, kind: 1, countdown: 4.5, duration: 15.0 };
+        bridge.plugin.semaphores.write_active(&sems);
+        let got_s = bridge.plugin.semaphores.read().unwrap();
+        assert_eq!((got_s.frame, got_s.count), (12, 1));
+        assert_eq!(got_s.semaphores(), &sems.semaphores[..1]);
+
+        let mut traffic = cluster::TrafficBlock { frame: 13, count: 1, ..cluster::TrafficBlock::default() };
+        traffic.vehicles[0] = cluster::TrafficVehicle {
+            id: 77,
+            x: 100.0,
+            y: 1.0,
+            z: -200.0,
+            heading: 0.12,
+            speed: 22.0,
+            acceleration: -0.5,
+            width: 2.5,
+            height: 3.8,
+            length: 12.0,
+            kind: cluster::TRAFFIC_KIND_TRUCK,
+            flags: cluster::TRAFFIC_FLAG_BRAKING,
+            _pad: [0; 2],
+        };
+        bridge.plugin.traffic.write_active(&traffic);
+        let got_t = bridge.plugin.traffic.read().unwrap();
+        assert_eq!((got_t.frame, got_t.count), (13, 1));
+        assert_eq!(got_t.vehicles(), &traffic.vehicles[..1]);
     }
 
     // SAFETY: integers only (see `Plain`).

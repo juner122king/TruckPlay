@@ -56,9 +56,9 @@ use windows::core::{BOOL, Interface, PCWSTR, PWSTR, w};
 
 use crate::webview::OffscreenWebView;
 
-/// How often the line is written. Sampling runs on a background thread so neither WebView2's STA message
-/// pump nor frame capture ever blocks on ToolHelp, `GetProcessMemoryInfo`, or PDH GPU counters.
-const WINDOW: Duration = Duration::from_secs(30);
+/// Adaptive sampling window (10 s lets Auto mode react in 20 s instead of 60 s). Logs emit every 3 windows (30 s).
+const WINDOW: Duration = Duration::from_secs(10);
+const LOG_EVERY_WINDOWS: u32 = 3;
 /// Where the page's frames go in the line, once the page has said them.
 const PAGE: &str = "\u{1}page\u{1}";
 
@@ -151,6 +151,8 @@ pub struct Meter {
     finishing: bool,
     /// Latest measured metrics from the last completed window.
     latest: Option<PerformanceSnapshot>,
+    /// Count of completed 10s windows since the last log line was emitted.
+    windows_since_log: u32,
 }
 
 /// A window being measured on the STA thread (counters only; OS snapshots live on the worker thread).
@@ -182,6 +184,7 @@ impl Meter {
             worker_rx,
             finishing: false,
             latest: None,
+            windows_since_log: 0,
         }
     }
 
@@ -209,6 +212,14 @@ impl Meter {
             self.finishing = false;
             self.latest =
                 Some(PerformanceSnapshot { game_fps: done.game_fps, gpu_busy_percent: done.gpu_busy_percent });
+            self.windows_since_log = self.windows_since_log.saturating_add(1);
+            let emit_log = self.windows_since_log >= LOG_EVERY_WINDOWS;
+            if emit_log {
+                self.windows_since_log = 0;
+            }
+            if !emit_log {
+                continue;
+            }
             let seconds = done.seconds;
             let line = done.line;
             if done.ask_page_report {
@@ -452,7 +463,7 @@ fn run_worker(commands: Receiver<WorkerCommand>, results: Sender<CompletedLine>)
                 };
 
                 let line = format!(
-                    "performance, the last {seconds:.0} s: the game {game:.0} fps; WestPlay's screen in view {in_view}% of \
+                    "performance, {seconds:.0} s sample (every 30 s): the game {game:.0} fps; WestPlay's screen in view {in_view}% of \
                      the time, {PAGE}{sent:.0} frames a second sent ({captured:.0} captured, {waited:.0} waited for the game); \
                      WestPlay used {total:.2} of {threads} processor threads ({each}){system}{gpu_text}, {:.0} ms CPU time; {memory}; the cab is drawn with \
                      {renderer}; resources: {resource_summary}",
@@ -582,7 +593,7 @@ fn parts_of(
                 Profile::Cab => match kind {
                     COREWEBVIEW2_PROCESS_KIND_BROWSER => "browser",
                     COREWEBVIEW2_PROCESS_KIND_GPU => "GPU",
-                    COREWEBVIEW2_PROCESS_KIND_RENDERER => page_part(&frame_hosts(&info), cab_host),
+                    COREWEBVIEW2_PROCESS_KIND_RENDERER => page_part_from_urls(&frame_sources(&info), cab_host),
                     _ => "helpers",
                 },
             };
@@ -591,7 +602,20 @@ fn parts_of(
         .collect()
 }
 
+/// What a renderer of the cab's profile draws, from the full URLs of its pages (separating `cluster.html` from `cabin.html`).
+fn page_part_from_urls(urls: &[String], cab_host: &str) -> &'static str {
+    if urls.iter().any(|url| {
+        let lower = url.to_ascii_lowercase();
+        lower.contains("/cluster.html") || lower.ends_with("/cluster")
+    }) {
+        return "cluster page";
+    }
+    let hosts: Vec<String> = urls.iter().filter_map(|url| host_of(url)).collect();
+    page_part(&hosts, cab_host)
+}
+
 /// What a renderer of the cab's profile draws, from the hosts of its pages.
+#[cfg_attr(not(test), allow(dead_code))]
 fn page_part(hosts: &[String], cab_host: &str) -> &'static str {
     if hosts.iter().any(|host| host == cab_host) {
         "cab page"
@@ -613,19 +637,19 @@ fn process_of(info: &ICoreWebView2ProcessExtendedInfo) -> Option<(u32, COREWEBVI
     }
 }
 
-/// The hosts of the pages a renderer draws.
-fn frame_hosts(info: &ICoreWebView2ProcessExtendedInfo) -> Vec<String> {
-    let mut hosts = Vec::new();
+/// The full URLs of the pages a renderer draws.
+fn frame_sources(info: &ICoreWebView2ProcessExtendedInfo) -> Vec<String> {
+    let mut urls = Vec::new();
     // SAFETY: plain queries of WebView2's own collection; the strings it writes are freed by `CoTaskMemPWSTR`.
     unsafe {
-        let Ok(frames) = info.AssociatedFrameInfos() else { return hosts };
-        let Ok(frames) = frames.GetIterator() else { return hosts };
+        let Ok(frames) = info.AssociatedFrameInfos() else { return urls };
+        let Ok(frames) = frames.GetIterator() else { return urls };
         let mut more = BOOL::default();
         while frames.HasCurrent(&mut more).is_ok() && more.as_bool() {
             if let Ok(frame) = frames.GetCurrent() {
                 let mut source = PWSTR::null();
                 if frame.Source(&mut source).is_ok() {
-                    hosts.extend(host_of(&webview2_com::CoTaskMemPWSTR::from(source).to_string()));
+                    urls.push(webview2_com::CoTaskMemPWSTR::from(source).to_string());
                 }
             }
             if frames.MoveNext(&mut more).is_err() {
@@ -633,7 +657,7 @@ fn frame_hosts(info: &ICoreWebView2ProcessExtendedInfo) -> Vec<String> {
             }
         }
     }
-    hosts
+    urls
 }
 
 /// The host of an address (`https://westplay.cabin/index.html`: `westplay.cabin`).

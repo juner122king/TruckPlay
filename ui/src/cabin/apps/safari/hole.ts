@@ -91,20 +91,45 @@ function sameCover(a: Cover | undefined, b: Cover | null): boolean {
 
 /**
  * `element` drawn over Safari's page while `on`: the cut closed there (it shows, its shadow on the page), the mouse
- * the cab's there. Its rectangle followed every frame as it moves (rising, sliding, growing in), and as it changes
- * size; let go once it's still after `on` ends, as it goes away (the keyboard sliding down: seen all the way).
+ * the cab's there. Its rectangle followed while it moves (rising, sliding, growing in, throttled to ~30 Hz), and as
+ * it changes size; let go once it's still after `on` ends, as it goes away (the keyboard sliding down: seen all the
+ * way).
  */
 export function useCover(element: RefObject<HTMLElement | null>, on: boolean): void {
   useLayoutEffect(() => {
     const node = element.current
     if (!on || !node) return
     const key = `cover-${++covers}`
-    const place = () => {
-      const rect = rectInArea(node)
+    let areaEl = document.querySelector('.carplay')
+    let cachedShadow: string | undefined
+    let cachedRadius = 0
+    let cachedTop = 0
+    let styleMeasured = false
+    const place = (measureStyle: boolean) => {
+      if (!areaEl?.isConnected) areaEl = document.querySelector('.carplay')
+      const area = areaEl?.getBoundingClientRect()
       const box = node.getBoundingClientRect()
-      const zoom = box.width / (node.offsetWidth || box.width || 1)
-      const cover: Cover | null = rect ? { ...rect, shadow: outerShadow(getComputedStyle(node).boxShadow, zoom) } : null
-      if (!cover?.shadow) delete cover?.shadow
+      let cover: Cover | null = null
+      if (area && box.width !== 0 && box.height !== 0) {
+        const own = node.offsetWidth || box.width
+        const zoom = box.width / own
+        if (measureStyle || !styleMeasured) {
+          const style = getComputedStyle(node)
+          cachedRadius = parseFloat(style.borderBottomLeftRadius) * zoom
+          cachedTop = parseFloat(style.borderTopLeftRadius) * zoom
+          cachedShadow = outerShadow(style.boxShadow, zoom)
+          styleMeasured = true
+        }
+        cover = {
+          x: box.left - area.left,
+          y: box.top - area.top,
+          width: box.width,
+          height: box.height,
+          radius: cachedRadius,
+          ...(cachedTop !== cachedRadius ? { top: cachedTop } : {}),
+          ...(cachedShadow ? { shadow: cachedShadow } : {}),
+        }
+      }
       usePageHole.setState((state) => {
         if (sameCover(state.covers[key], cover)) return state
         const { [key]: _, ...others } = state.covers
@@ -116,20 +141,30 @@ export function useCover(element: RefObject<HTMLElement | null>, on: boolean): v
         const { [key]: _, ...others } = state.covers
         return { covers: others }
       })
-    // Every frame while it moves.
+    // Throttled to ~30 Hz while it moves; always measures first and final settled frames.
     let frame = 0
     let letGo = false
-    const follow = () => {
+    let lastPlaced = 0
+    const FOLLOW_INTERVAL_MS = 32
+    const follow = (now?: number) => {
       frame = 0
-      place()
-      if (moving(node)) frame = requestAnimationFrame(follow)
+      const active = moving(node)
+      const ts = now ?? performance.now()
+      if (!active || lastPlaced === 0 || ts - lastPlaced >= FOLLOW_INTERVAL_MS) {
+        place(!active || lastPlaced === 0)
+        lastPlaced = ts
+      }
+      if (active) frame = requestAnimationFrame(follow)
       else if (letGo) remove()
     }
     const started = (event: Event) => {
-      if (event.target === node && !frame) frame = requestAnimationFrame(follow)
+      if (event.target === node && !frame) {
+        lastPlaced = 0
+        frame = requestAnimationFrame(follow)
+      }
     }
     follow()
-    const resized = new ResizeObserver(place)
+    const resized = new ResizeObserver(() => place(true))
     resized.observe(node)
     node.addEventListener('transitionrun', started)
     node.addEventListener('animationstart', started)

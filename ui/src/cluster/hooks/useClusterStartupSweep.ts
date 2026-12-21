@@ -60,6 +60,7 @@ export function useClusterStartupSweep({
     const beginLoop = () => {
       if (cancelled) return
       const startAt = performance.now()
+      let lastTick = 0
       const step = (now: number) => {
         if (cancelled) return
         const p = (now - startAt) / SWEEP_DURATION_MS
@@ -67,7 +68,10 @@ export function useClusterStartupSweep({
           setSweep(null)
           return
         }
-        setSweep({ at: electricsTurnedOnAt, progress: p })
+        if (now - lastTick >= 30) {
+          lastTick = now
+          setSweep({ at: electricsTurnedOnAt, progress: p })
+        }
         rafId = requestAnimationFrame(step)
       }
       setSweep({ at: electricsTurnedOnAt, progress: 0 })

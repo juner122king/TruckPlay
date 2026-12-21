@@ -83,9 +83,15 @@ pub fn prewarm() {
         return;
     }
     if let Ok(handle) = std::thread::Builder::new().name("westplay-nav-scan".into()).spawn(|| {
-        hooks::contained("navigation prewarm", (), || {
-            // SAFETY: PE `.text`/`.rdata` are immutable for the process's life; `locate` only reads them.
-            let _ = GAME.get_or_init(|| unsafe { locate() });
+        hooks::contained("plugin background scan", (), || {
+            // SAFETY: PE `.text`/`.rdata` are immutable for the process's life; locators only read them
+            // and publish their results via `OnceLock` / release atomics.
+            unsafe {
+                crate::camera::locate();
+                crate::motor_brake::locate();
+                crate::traffic::locate();
+                let _ = GAME.get_or_init(|| locate());
+            }
         });
     }) {
         *slot = Some(handle);

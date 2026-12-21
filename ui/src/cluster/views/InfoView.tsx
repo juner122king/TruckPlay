@@ -64,6 +64,49 @@ function useMediaPosition(media: ClusterMediaSnapshot | null, lite: boolean): nu
   return computeMediaPosition(media, nowMs)
 }
 
+function InfoMediaProgress({
+  media,
+  lite,
+  accent,
+  zh,
+}: {
+  media: ClusterMediaSnapshot
+  lite: boolean
+  accent: string
+  zh: boolean
+}) {
+  const isLive = Boolean(media.live)
+  const position = useMediaPosition(media, lite)
+  const mediaProgress = isLive
+    ? 100
+    : media.duration > 0
+      ? Math.max(0, Math.min(100, (position / media.duration) * 100))
+      : 0
+  return (
+    <div className="cl-info-media-prog">
+      <div className="cl-music-progress-track">
+        <div
+          className="cl-music-progress-fill"
+          style={{
+            transform: `scaleX(${(mediaProgress / 100).toFixed(4)})`,
+            background: isLive ? accent : 'rgba(255, 255, 255, 0.9)',
+          }}
+        />
+      </div>
+      <div className="cl-info-media-times">
+        {isLive ? (
+          <span>{zh ? '直播中' : 'LIVE'}</span>
+        ) : (
+          <>
+            <span>{fmtSec(position)}</span>
+            <span>{fmtSec(media.duration)}</span>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
 /**
  * Consolidated single-page 4-quadrant Info Overview dashboard:
  * Q1 Diagnostics (wear + air/brake temp/coolant/oil/voltage)
@@ -151,13 +194,6 @@ export function InfoView({ state }: Props) {
   const peakSpd = mph ? `${Math.round(trip.maxSpeedKmh * 0.621371)} mph` : `${Math.round(trip.maxSpeedKmh)} km/h`
 
   // ── Q4: Media / Ambient Clock ───────────────────────────────────────────────
-  const isLive = Boolean(media?.live)
-  const position = useMediaPosition(media, Boolean(lite))
-  const mediaProgress = isLive
-    ? 100
-    : media && media.duration > 0
-      ? Math.max(0, Math.min(100, (position / media.duration) * 100))
-      : 0
   const clockMin = ((Math.floor(t.gameTime + t.multiplayerTimeOffset) % 1440) + 1440) % 1440
   const weatherKind: 'sun' | 'moon' | 'rain' = weather?.now === 'rain' ? 'rain' : t.lowBeam ? 'moon' : 'sun'
 
@@ -385,27 +421,7 @@ export function InfoView({ state }: Props) {
               <div className="cl-info-media-meta">
                 <div className="cl-info-media-title">{media.title}</div>
                 <div className="cl-info-media-artist">{media.artist || '—'}</div>
-                <div className="cl-info-media-prog">
-                  <div className="cl-music-progress-track">
-                    <div
-                      className="cl-music-progress-fill"
-                      style={{
-                        transform: `scaleX(${(mediaProgress / 100).toFixed(4)})`,
-                        background: isLive ? accent : 'rgba(255, 255, 255, 0.9)',
-                      }}
-                    />
-                  </div>
-                  <div className="cl-info-media-times">
-                    {isLive ? (
-                      <span>{zh ? '直播中' : 'LIVE'}</span>
-                    ) : (
-                      <>
-                        <span>{fmtSec(position)}</span>
-                        <span>{fmtSec(media.duration)}</span>
-                      </>
-                    )}
-                  </div>
-                </div>
+                <InfoMediaProgress media={media} lite={Boolean(lite)} accent={accent} zh={zh} />
               </div>
             </div>
           ) : (

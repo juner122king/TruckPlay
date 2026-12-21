@@ -43,7 +43,12 @@ import {
   zoomForSpeed,
   zoomOffsetFor,
 } from './camera'
-import { gameGuidanceDistancesOf, guidanceDistancesOf, physicalGuidanceFor } from './guidanceDistance'
+import {
+  effectiveNavigationDistance,
+  gameGuidanceDistancesOf,
+  guidanceDistancesOf,
+  physicalGuidanceFor,
+} from './guidanceDistance'
 import { buildingFilter, type Canopy, canopiesOver } from './buildings'
 import { type LabelBox, labelLines, placeLabels, prioritizeRouteLabels } from './labels'
 import { ensurePlaces, getLoadedPlaces } from './places'
@@ -169,6 +174,8 @@ const OVERVIEW_ROUTE_CORRIDOR_METRES = 5_000
 const OVERVIEW_ENDPOINT_DEDUP_PX = 120
 const OVERVIEW_HIDDEN_LAYERS = ['no-entry', 'players'] as const
 const OVERVIEW_PLACE_LAYERS = ['places', 'places-badges'] as const
+/** Opacity for icon-only POI badges in Overview mode so they stay legible yet quiet behind the route. */
+const OVERVIEW_PLACE_BADGE_OPACITY = 0.45
 /** How much the player's text size scales the map's names (state/textSize.ts). */
 const nameScale = () => textScale(useCabin.getState().textSize)
 /** How long the text size stays put before the map's names follow it, ms. */
@@ -254,6 +261,7 @@ interface LiveMap {
     spans: Spans
     restAfter: number | null
     headFrom: Point | null
+    headAt?: number
     /** How high its points are drawn, as of which of `raised`'s tiles, and its stretches over the flat map. */
     heights: Heights
     heightsFor: number | null
@@ -321,6 +329,8 @@ interface LiveMap {
   pressed: boolean
   /** When the player last moved the map, ms. */
   touched: number
+  /** When `moveCamera()` last actually changed the map's pose/zoom/padding, ms. */
+  lastCameraMovedAt: number
   /** Showing the routes offered before Go (Directions): the map stays on them, not back on the truck. */
   overview: boolean
   /** Current-route overview is separate from offered-route preview. */
@@ -539,6 +549,7 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     maxBounds: cameraBounds(data),
     maxTileCacheSize: initialLite ? 24 : 64,
     maxTileCacheZoomLevels: 2,
+    pixelRatio: Math.min(initialLite ? 1.0 : 1.5, window.devicePixelRatio || 1),
     // Gestures are switched on only where the map can be moved (setInteractive).
     interactive: false,
     // Turning (right-drag) keeps the tilt.
@@ -696,6 +707,7 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     interactive: false,
     pressed: false,
     touched: 0,
+    lastCameraMovedAt: 0,
     overview: false,
     routeOverviewZoom: null,
     overviewNeedsFit: false,
@@ -756,6 +768,7 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     if (state.liteMode !== before.liteMode) {
       meshes?.setLite(state.liteMode)
       raised?.setLite(state.liteMode)
+      map.setPixelRatio(Math.min(state.liteMode ? 1.0 : 1.5, window.devicePixelRatio || 1))
     }
     if (state.truckScreen !== before.truckScreen) syncLoopState()
     if (state.textSize === before.textSize) return
@@ -790,7 +803,8 @@ function create(data: MapData, appearance: Appearance): LiveMap {
  * Applies curated decluttering during Overview / Directions preview:
  * - Hides street-level clutter (`no-entry`, `players`).
  * - Keeps `road-signs` visible with wider spacing so major corridors remain readable without crowding.
- * - Switches `places` / `places-badges` to `OVERVIEW_PLACE_FILTER` (transit/border always, services & depots on zoom-in).
+ * - Hides named POI text sprites (`places`) and keeps only subdued, icon-only badges (`places-badges`)
+ *   using `OVERVIEW_PLACE_FILTER` so the route, destination, and waypoints remain visually dominant.
  */
 function syncOverviewDeclutter(target: LiveMap) {
   const declutter = currentOverview.active() || target.overview
@@ -811,9 +825,14 @@ function syncOverviewDeclutter(target: LiveMap) {
   }
   for (const id of OVERVIEW_PLACE_LAYERS) {
     if (target.map.getLayer(id)) {
-      target.map.setLayoutProperty(id, 'visibility', 'visible')
+      target.map.setLayoutProperty(id, 'visibility', declutter && id === 'places' ? 'none' : 'visible')
       target.map.setFilter(id, declutter ? OVERVIEW_PLACE_FILTER : DEFAULT_PLACE_FILTER)
       target.map.setLayoutProperty(id, 'icon-padding', declutter ? OVERVIEW_PLACE_ICON_PADDING : PLACE_ICON_PADDING)
+      target.map.setPaintProperty(
+        id,
+        'icon-opacity',
+        declutter && id === 'places-badges' ? OVERVIEW_PLACE_BADGE_OPACITY : 1,
+      )
     }
   }
   if (!currentOverview.active()) hideOverviewEndpoints(target)
@@ -1284,8 +1303,20 @@ function syncLoopState() {
     // 3D building in view (a player's log, 2026-10-27: the cab page's share up to 4x in towns), and the host hands
     // the game a new one in each of its 60 a second only if they come evenly and more often than that.
     const frameMs = display.tick(now)
-    const pace = useCabin.getState().liteMode ? LITE_PACE : LEAST_PACE
-    if (!mapFrameDue(now, lastFrame, frameMs, pace)) return
+    const liveState = useLive.getState()
+    const tel = liveState.telemetry
+    const mapIdle =
+      (!tel || tel.paused || Math.abs(tel.speed) < 0.05) &&
+      !current.pressed &&
+      !current.glide &&
+      !current.overviewNeedsFit &&
+      current.camera !== null &&
+      current.viewTold > 0 &&
+      now - current.touched > 1500 &&
+      now - current.lastCameraMovedAt > 300 &&
+      !current.map.isMoving()
+    const pace = mapIdle ? 4 : useCabin.getState().liteMode ? LITE_PACE : LEAST_PACE
+    if (mapIdle ? now - lastFrame < 250 : !mapFrameDue(now, lastFrame, frameMs, pace)) return
     const dt = Math.min(now - lastFrame, 100)
     lastFrame = now
     syncAppearance(current)
@@ -1493,14 +1524,7 @@ export function overviewLiveRoute() {
     if (live?.overviewNeedsFit) frameCurrentRoute(live)
     return
   }
-  if (
-    !live ||
-    !live.interactive ||
-    live.overview ||
-    !useLive.getState().route ||
-    (useLive.getState().telemetry?.navigationDistance ?? 0) <= 0
-  )
-    return
+  if (!live || !live.interactive || live.overview || effectiveNavigationDistance(useLive.getState()) <= 0) return
   live.routeOverviewZoom = live.zoomOffset
   browse(live)
   currentOverview.enter()
@@ -2042,7 +2066,8 @@ function syncNavNextStopPill(target: LiveMap) {
   }
   const state = useLive.getState()
   const { route, telemetry } = state
-  if (!route || !telemetry || !Number.isFinite(telemetry.navigationDistance) || telemetry.navigationDistance <= 0) {
+  const distanceLeft = effectiveNavigationDistance(state)
+  if (!route || !telemetry || distanceLeft <= 0) {
     if (target.nextStopAnchor.shown) hideEndpointAnchor(target.nextStopAnchor)
     return
   }
@@ -2053,8 +2078,7 @@ function syncNavNextStopPill(target: LiveMap) {
   }
   const intermediates = targets.slice(0, targets.length - 1)
   const game =
-    gameGuidanceDistancesOf(state) ??
-    (route.distances.length > 0 ? { distances: route.distances, distanceLeft: telemetry.navigationDistance } : null)
+    gameGuidanceDistancesOf(state) ?? (route.distances.length > 0 ? { distances: route.distances, distanceLeft } : null)
   if (!game || game.distanceLeft <= 0) {
     if (target.nextStopAnchor.shown) hideEndpointAnchor(target.nextStopAnchor)
     return
@@ -2368,10 +2392,7 @@ function syncRoute(target: LiveMap, now: number) {
   const rest = map.getSource<GeoJSONSource>(ROUTE_SOURCE)
   const head = map.getSource<GeoJSONSource>(ROUTE_HEAD_SOURCE)
   target.progress = null
-  if (
-    currentOverview.active() &&
-    (!useLive.getState().route || (useLive.getState().telemetry?.navigationDistance ?? 0) <= 0)
-  ) {
+  if (currentOverview.active() && effectiveNavigationDistance(useLive.getState()) <= 0) {
     recentreLiveMap()
   }
   if (!rest || !head) return
@@ -2436,13 +2457,15 @@ function syncRoute(target: LiveMap, now: number) {
     ? Math.hypot(progress.at[0] - shown.headFrom[0], progress.at[1] - shown.headFrom[1])
     : Infinity
   const moveThreshold = Math.max(ROUTE_HEAD_STEP, 1 / pixelsPerMetre(map.getZoom()))
-  if (moved >= moveThreshold) {
+  const headDue = restChanged || !shown.headFrom || now - (shown.headAt ?? 0) >= 100
+  if (moved >= moveThreshold && headDue) {
     const line = approach ? [...approach, ...shown.spans[0].slice(1)] : headLine(shown.spans, progress)
     const atHeight = heightOnSpan(shown.spans[progress.span], progress, heights)
     const { flat, raised } = cutRaised(line, (point) => (point === progress.at ? atHeight : (heights.get(point) ?? 0)))
     head.setData(linesOf(flat))
     shown.headRaised = raised
     shown.headFrom = progress.at
+    shown.headAt = now
     if (!target.overviewPreview) {
       target.raised?.showRouteParts(shown.headRaised, shown.restRaised, restChanged)
     }
@@ -2565,7 +2588,7 @@ function updateCamera(target: LiveMap, now: number, dt: number) {
   const road: RoadContext | null = telemetry
     ? { localScale: telemetry.localScale, speedLimit: telemetry.navigationSpeedLimit }
     : null
-  const activeRouteId = liveState.route && (telemetry?.navigationDistance ?? 0) > 0 ? liveState.route.id : null
+  const activeRouteId = liveState.route && effectiveNavigationDistance(liveState) > 0 ? liveState.route.id : null
   const zoomStep = target.zoomController.step({
     now,
     dt,
@@ -2660,6 +2683,7 @@ function moveCamera(map: maplibregl.Map, pose: CameraPose, padding: CameraPaddin
   }
   if (samePose(current, pose) && samePadding(map.getPadding(), padding)) return
   map.jumpTo({ ...pose, padding })
+  if (live) live.lastCameraMovedAt = performance.now()
   tellZoom(pose.zoom)
 }
 

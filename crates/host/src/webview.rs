@@ -856,8 +856,9 @@ impl OffscreenWebView {
         self.post_raw(json)
     }
 
-    /// Compatibility wrapper: forwards media reports through [`Self::post_media_report`] and everything else
-    /// through [`Self::post_raw`]. Hot paths should call [`Self::post_raw`] or [`Self::post_media_report`] directly.
+    /// Compatibility wrapper for tests: forwards media reports through [`Self::post_media_report`] and everything else
+    /// through [`Self::post_raw`].
+    #[cfg(test)]
     pub fn post_json(&self, json: &str) -> windows::core::Result<()> {
         if [
             "youtube",

@@ -1,6 +1,7 @@
 import type maplibregl from 'maplibre-gl'
 import type { CustomLayerInterface, CustomRenderMethodInput } from 'maplibre-gl'
 import type { Appearance } from '../state/appearance'
+import { fetchGunzippedOffThread } from './geometryDecode'
 import { METRES_PER_DEGREE } from './projection'
 import type { RaisedLine, SurfaceAt } from './route'
 import { OVER_ROUTE_LAYER, ROUTE_LOWEST_LAYER, SURFACE_SOURCE, raisedColours, routeColours, routeWidth } from './style'
@@ -342,12 +343,7 @@ export function raisedRoads(map: maplibregl.Map, address: string, appearance: ()
 
   function load(key: Key, x: number, y: number) {
     loading.add(key)
-    void fetch(`${address}/${x}/${y}.bin`, { signal: requests.signal })
-      .then((response) =>
-        response.ok && response.body
-          ? new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
-          : null,
-      )
+    void fetchGunzippedOffThread(`${address}/${x}/${y}.bin`, requests.signal)
       .then((bytes) => {
         if (disposed) return
         // Anything but what the file says it is, and nothing's drawn from it: wrong counts could lose the GPU's context.

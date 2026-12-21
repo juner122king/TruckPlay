@@ -10,7 +10,7 @@ publish.workspace = true
 westplay-shared = { path = "../shared" }
 aes = "0.8"
 cbc = "0.1"
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10.9"

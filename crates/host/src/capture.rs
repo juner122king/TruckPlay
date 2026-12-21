@@ -48,8 +48,9 @@ const FRAME_JITTER: Duration = Duration::from_micros(1_500);
 /// Frames in the capture pool: one kept in the mailbox, one being published, one WGC draws into.
 const POOL_FRAMES: i32 = 3;
 /// How soon the cursor's frame may go out again after the last, as it moves or changes between the page's frames
-/// (as often as a fast game takes frames, and its fades smoothly).
-const CURSOR_INTERVAL: Duration = Duration::from_millis(6);
+/// (capped to the current capture rate: 16 ms at 60 fps, 33 ms at 30 fps in Lite mode).
+const CURSOR_INTERVAL_QUALITY: Duration = Duration::from_millis(16);
+const CURSOR_INTERVAL_LITE: Duration = Duration::from_millis(33);
 
 pub struct Capture {
     pool: Direct3D11CaptureFramePool,
@@ -75,6 +76,7 @@ pub struct Capture {
     /// The cursor as last drawn into the shared frame, and when; whether drawing it failed (said once).
     drawn: Cell<Option<Look>>,
     cursor_at: Cell<Instant>,
+    cursor_interval: Cell<Duration>,
     draw_failed: Cell<bool>,
     /// What's under the cursor in the page's last frame, light or not (the cursor goes dark over light).
     under: Option<UnderCursor>,
@@ -158,6 +160,7 @@ impl Capture {
             painter,
             drawn: Cell::new(None),
             cursor_at: Cell::new(Instant::now()),
+            cursor_interval: Cell::new(CURSOR_INTERVAL_QUALITY),
             draw_failed: Cell::new(false),
             under: UnderCursor::new(&gpu.device).ok(),
             dimmer,
@@ -172,6 +175,7 @@ impl Capture {
     pub fn set_max_fps(&self, fps: u32) {
         let clamped = fps.clamp(15, MAX_FPS);
         self.mailbox.set_interval(Duration::from_micros(1_000_000 / u64::from(clamped)));
+        self.cursor_interval.set(if clamped <= LITE_FPS { CURSOR_INTERVAL_LITE } else { CURSOR_INTERVAL_QUALITY });
     }
 
     /// The screen's light from now on (0 to 1 of full: `brightness::light`); the last frame goes out again with it.
@@ -200,7 +204,7 @@ impl Capture {
         let mut earliest = self.mailbox.next_due();
         let cursor = cursor.filter(|_| self.painter.is_some());
         if self.has_clean.get() && (cursor != self.drawn.get() || self.light.get() != self.drawn_light.get()) {
-            let cursor_due = self.cursor_at.get() + CURSOR_INTERVAL;
+            let cursor_due = self.cursor_at.get() + self.cursor_interval.get();
             earliest = Some(earliest.map_or(cursor_due, |d| d.min(cursor_due)));
         }
         earliest
@@ -250,7 +254,7 @@ impl Capture {
         if sent != Some(true)
             && self.has_clean.get()
             && (cursor != self.drawn.get() || self.light.get() != self.drawn_light.get())
-            && now.saturating_duration_since(self.cursor_at.get()) >= CURSOR_INTERVAL
+            && now.saturating_duration_since(self.cursor_at.get()) >= self.cursor_interval.get()
         {
             match self.compose(cursor, placement) {
                 Lock::Held => self.sent(cursor, now),
@@ -262,10 +266,11 @@ impl Capture {
     }
 
     /// Samples the latest clean frame directly when LAN viewers are attached (no second DXGI KeyedMutex acquisition).
+    /// Keyed on `clean_seq` (not `frames`) so cursor-only recomposites never trigger duplicate readback & JPEG encoding.
     pub fn mirror(&self, tap: &crate::lan::Tap, now: Instant) {
-        let frames = self.frames.load(Ordering::Relaxed);
-        if !self.broken() && self.has_clean.get() && frames != 0 {
-            tap.try_capture(&self.context, &self.clean, frames, now);
+        let seq = self.clean_seq.get();
+        if !self.broken() && self.has_clean.get() && seq != 0 {
+            tap.try_capture(&self.context, &self.clean, seq, now);
         }
     }
 
@@ -279,7 +284,12 @@ impl Capture {
     }
 
     /// Keeps a frame of the page's as captured, and sends it out with the cursor on it.
+    /// Acquires the shared keyed mutex before copying into `clean` so `Lock::Busy` retries never copy twice.
     fn publish(&self, frame: &ID3D11Texture2D, cursor: Option<Look>, placement: Placement) -> Lock {
+        let lock = self.shared.try_lock();
+        if lock != Lock::Held {
+            return lock;
+        }
         // SAFETY: the frame and the clean copy are alive, the clean copy the shared frame's size; the region fits
         // both.
         unsafe {
@@ -297,7 +307,7 @@ impl Capture {
         }
         self.has_clean.set(true);
         self.clean_seq.set(self.clean_seq.get().wrapping_add(1));
-        self.compose(cursor, placement)
+        self.compose_locked(cursor, placement)
     }
 
     /// The page's last frame into the shared texture, the cursor drawn over it, if its lock could be had
@@ -307,6 +317,10 @@ impl Capture {
         if lock != Lock::Held {
             return lock;
         }
+        self.compose_locked(cursor, placement)
+    }
+
+    fn compose_locked(&self, cursor: Option<Look>, placement: Placement) -> Lock {
         let light = self.light.get();
         // Fast path: when dimming and cursor share one D2D context, compose both in a single BeginDraw/EndDraw pass.
         if light < 1.0
@@ -369,8 +383,8 @@ impl Capture {
 
 /// The side of the patch under the cursor read from the frame (its pixels).
 const UNDER_SIDE: u32 = 24;
-/// How often the patch under the cursor is read again.
-const UNDER_EVERY: Duration = Duration::from_millis(50);
+/// How often the patch under the cursor is read again (10 Hz cuts GPU `CopySubresourceRegion` / `Flush` in half).
+const UNDER_EVERY: Duration = Duration::from_millis(100);
 /// How light what's under the cursor is (0 to 1) for it to go dark, and to be light again: apart, so it doesn't
 /// flicker over something in between.
 const LIGHT_ON: f32 = 0.6;

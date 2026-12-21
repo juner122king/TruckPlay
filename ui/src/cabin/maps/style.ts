@@ -621,6 +621,7 @@ function levelLayers(palette: Palette, roads: DrawnClass[], level: number, surfa
     type: 'line',
     source: MAP_SOURCE,
     'source-layer': 'road',
+    minzoom: 12,
     ...lines,
     filter: ['all', filter(roadClass), ['!', IN_TUNNEL]],
     layout: { 'line-cap': cap, 'line-join': 'round' },
@@ -628,8 +629,8 @@ function levelLayers(palette: Palette, roads: DrawnClass[], level: number, surfa
       'line-color': palette.roadShadow,
       // Barely there zoomed out (a whole network of shadows turns to smudge), full from street level.
       'line-width': roadWidth(roadClass, (zoom) => Math.min(7, Math.max(0, (zoom - 11) * 1.75))),
-      'line-blur': ['interpolate', ['linear'], ['zoom'], 11, 0.5, 15, 5],
-      'line-opacity': ['interpolate', ['linear'], ['zoom'], 9, 0, 12, 1, ...fadeOut],
+      'line-blur': ['interpolate', ['linear'], ['zoom'], 12, 0.5, 15, 5],
+      'line-opacity': ['interpolate', ['linear'], ['zoom'], 12, 0.35, 13, 1, ...fadeOut],
       'line-translate': [0, 2],
       'line-translate-anchor': 'viewport',
     },

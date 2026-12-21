@@ -1338,7 +1338,7 @@
     ) {
       last = text;
       lastAt = now;
-      report.cabLevel = state === 1 ? cab.level() : null;
+      report.cabLevel = state === 1 && window.__WESTPLAY_AUDIO_DIAG__ ? cab.level() : null;
       window.chrome?.webview?.postMessage(report);
     }
   }, 250);

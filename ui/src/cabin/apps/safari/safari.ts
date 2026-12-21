@@ -71,6 +71,46 @@ interface SafariState {
 
 const IN_HOST = typeof window !== 'undefined' && isInHost()
 
+const HISTORY_SAVE_DEBOUNCE_MS = 2000
+const debouncedSafariStorage = (() => {
+  const pending = new Map<string, string>()
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const flush = () => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    if (typeof localStorage === 'undefined' || pending.size === 0) return
+    for (const [key, value] of pending) {
+      try {
+        localStorage.setItem(key, value)
+      } catch {
+        // ignore quota errors
+      }
+    }
+    pending.clear()
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', flush)
+    window.addEventListener('beforeunload', flush)
+  }
+  return {
+    getItem: (name: string) => {
+      if (pending.has(name)) return pending.get(name) ?? null
+      return typeof localStorage === 'undefined' ? null : localStorage.getItem(name)
+    },
+    setItem: (name: string, value: string) => {
+      pending.set(name, value)
+      if (timer !== null) clearTimeout(timer)
+      timer = setTimeout(flush, HISTORY_SAVE_DEBOUNCE_MS)
+    },
+    removeItem: (name: string) => {
+      pending.delete(name)
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(name)
+    },
+  }
+})()
+
 export const useSafari = create<SafariState>()(
   persist(
     (): SafariState => ({
@@ -93,7 +133,7 @@ export const useSafari = create<SafariState>()(
     {
       name: 'westplay.safari',
       version: 1,
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => debouncedSafariStorage),
       partialize: (state) => ({
         tabs: state.tabs,
         active: state.active,

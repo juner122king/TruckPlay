@@ -1968,7 +1968,9 @@ pub fn write(
     }
     // Each by its place (by when its last block was drawn they'd come in the threads' order).
     let service_areas: Mutex<Vec<(u32, service::Area)>> = Mutex::new(Vec::new());
-    let blocks: Vec<((u32, u32), Vec<u32>)> = blocks.into_iter().collect();
+    // LPT scheduling: process the densest blocks (cities) first so heavy blocks overlap and avoid tail stragglers.
+    let mut blocks: Vec<((u32, u32), Vec<u32>)> = blocks.into_iter().collect();
+    blocks.sort_unstable_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
     crate::phases::mark("surfaces: heights");
     progress(share::HEIGHTS);
     let heights = raised::heights(&scene, &blocks, threads, stop, &mut |done| {

@@ -80,35 +80,31 @@ impl FrameSource {
         Self { kind, ..Self::default() }
     }
 
-    /// Picks up a new frame if the app published one. Returns a borrow of the latest local frame (B8G8R8A8,
-    /// typeless) and a version that changes with every new frame, or `None` when the app is not running or has
-    /// not delivered a frame yet.
+    /// Synchronizes the local texture from the app's shared texture (non-blocking keyed mutex acquire + GPU copy).
+    /// Intended to run once per frame at the `Present` boundary so mid-frame `PSSetShaderResources` draws never hit
+    /// cross-process keyed mutexes or trigger implicit D3D11 flushes.
     ///
     /// # Safety
     /// On the game's render thread, with its live device and immediate context.
-    pub unsafe fn update(
-        &mut self,
-        device: &ID3D11Device,
-        context: &ID3D11DeviceContext,
-    ) -> Option<(&ID3D11Texture2D, u64)> {
+    pub unsafe fn sync(&mut self, device: &ID3D11Device, context: &ID3D11DeviceContext) {
         // SAFETY: the device and context are the game's, alive through its frame (the caller's contract); the
         // shared texture is copied only while its keyed mutex is held, and released at once.
         unsafe {
-            let host = &bridge::get()?.host;
+            let Some(host) = bridge::get().map(|b| &b.host) else { return };
             if !bridge::host_alive() {
-                return None;
+                return;
             }
 
             let generation = self.kind.generation(host);
             if generation == 0 {
-                return None;
+                return;
             }
             if generation != self.generation {
                 self.open(device, generation);
             }
 
-            let (shared, mutex) = self.shared.as_ref()?;
-            let local = self.local.as_ref()?;
+            let Some((shared, mutex)) = self.shared.as_ref() else { return };
+            let Some(local) = self.local.as_ref() else { return };
             let sequence = self.kind.sequence(host);
             if sequence != self.last_sequence {
                 // Zero timeout: never stall the game's render thread. `AcquireSync` reports a timeout as a
@@ -121,8 +117,31 @@ impl FrameSource {
                     self.has_frame = true;
                 }
             }
-            self.has_frame.then_some((local, self.last_sequence))
         }
+    }
+
+    /// Returns the latest locally synchronized frame texture and its sequence number without touching any
+    /// cross-process keyed mutex.
+    #[inline]
+    pub fn latest(&self) -> Option<(&ID3D11Texture2D, u64)> {
+        self.has_frame.then_some((self.local.as_ref()?, self.last_sequence))
+    }
+
+    /// Picks up a new frame if the app published one. Returns a borrow of the latest local frame (B8G8R8A8,
+    /// typeless) and a version that changes with every new frame, or `None` when the app is not running or has
+    /// not delivered a frame yet.
+    ///
+    /// # Safety
+    /// On the game's render thread, with its live device and immediate context.
+    #[allow(dead_code)]
+    pub unsafe fn update(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+    ) -> Option<(&ID3D11Texture2D, u64)> {
+        // SAFETY: delegated to `sync` under the same contract.
+        unsafe { self.sync(device, context) };
+        self.latest()
     }
 
     /// # Safety

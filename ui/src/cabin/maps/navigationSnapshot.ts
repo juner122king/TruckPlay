@@ -7,7 +7,7 @@ import { useClockStyle } from '../state/hooks'
 import { type LiveState, useLive } from '../state/store'
 import { type Strings, useText } from '../state/text'
 import { computeUpcomingCorridor, type CorridorRoute, type UpcomingCorridor } from './corridor'
-import { gameGuidanceDistancesOf } from './guidanceDistance'
+import { effectiveNavigationDistance, gameGuidanceDistancesOf } from './guidanceDistance'
 import { type MapLabel, useMapData } from './mapData'
 import { nextStop } from './nextStop'
 import { type Destination, type DestinationKind, usePlaces } from './places'
@@ -175,26 +175,16 @@ export function quantizedTripOf(
   clock: ClockStyle,
 ): QuantizedTripSnapshot | null {
   const telemetry = state.telemetry
-  if (!telemetry || !Number.isFinite(telemetry.navigationDistance) || telemetry.navigationDistance <= 0) return null
+  const distanceLeft = effectiveNavigationDistance(state)
+  if (!telemetry || distanceLeft <= 0) return null
   const minutes = telemetry.navigationTime / 60
   const stop = state.route
-    ? nextStop(
-        state.routeStops,
-        state.route.distances,
-        state.routeNext,
-        telemetry.navigationDistance,
-        telemetry.navigationTime,
-      )
+    ? nextStop(state.routeStops, state.route.distances, state.routeNext, distanceLeft, telemetry.navigationTime)
     : null
   const totalTime = formatTripTime(minutes, text)
   const stopTime = stop ? formatTripTime(stop.minutes, text) : null
-  const baseline = updateTripBaseline(
-    state.route?.id ?? null,
-    state.route?.distances,
-    state.job,
-    telemetry.navigationDistance,
-  )
-  const progressPercent = calculateTripProgress(telemetry.navigationDistance, state.route, state.job, baseline)
+  const baseline = updateTripBaseline(state.route?.id ?? null, state.route?.distances, state.job, distanceLeft)
+  const progressPercent = calculateTripProgress(distanceLeft, state.route, state.job, baseline)
   const nowMinutes = cabClock(telemetry, state.clockShift)
   const arriveMinutes = Math.round(nowMinutes + minutes)
   const arrivalDayDelta = Math.max(0, Math.floor(arriveMinutes / 1440) - Math.floor(nowMinutes / 1440))
@@ -202,7 +192,7 @@ export function quantizedTripOf(
   let fuelStatus: FuelArrivalStatus = 'none'
   let fuelRemainingText: string | null = null
   if (Number.isFinite(telemetry.fuelRange) && telemetry.fuelRange > 0) {
-    const remainingKm = telemetry.fuelRange - telemetry.navigationDistance / 1000
+    const remainingKm = telemetry.fuelRange - distanceLeft / 1000
     if (remainingKm <= 0) {
       fuelStatus = 'insufficient'
     } else {
@@ -218,7 +208,7 @@ export function quantizedTripOf(
     time: stopTime ? `${stopTime} | ${totalTime}` : totalTime,
     stopTime,
     totalTime,
-    distance: formatTripDistance(telemetry.navigationDistance, text.decimal, state.mph),
+    distance: formatTripDistance(distanceLeft, text.decimal, state.mph),
     progressPercent,
     stopCount: state.routeStops.length,
     onJob: state.job !== null,
@@ -306,7 +296,8 @@ export function navWaypointsOf(
   clock: ClockStyle,
 ): NavWaypointsSnapshot | null {
   const { route, telemetry } = state
-  if (!route || !telemetry || !Number.isFinite(telemetry.navigationDistance) || telemetry.navigationDistance <= 0) {
+  const distanceLeft = effectiveNavigationDistance(state)
+  if (!route || !telemetry || distanceLeft <= 0) {
     return null
   }
   const allTargets = rawTargetsOf(state)
@@ -314,8 +305,7 @@ export function navWaypointsOf(
   const intermediates = allTargets.slice(0, allTargets.length - 1)
 
   const game =
-    gameGuidanceDistancesOf(state) ??
-    (route.distances.length > 0 ? { distances: route.distances, distanceLeft: telemetry.navigationDistance } : null)
+    gameGuidanceDistancesOf(state) ?? (route.distances.length > 0 ? { distances: route.distances, distanceLeft } : null)
   if (!game || game.distanceLeft <= 0) return null
 
   const upcoming: { target: (typeof intermediates)[number]; number: number; nodeIndex: number; distance: number }[] = []
@@ -339,14 +329,14 @@ export function navWaypointsOf(
   const stopArriveMinutes = Math.round(nowMinutes + minutes)
   const etaDayDelta = Math.max(0, Math.floor(stopArriveMinutes / 1440) - Math.floor(nowMinutes / 1440))
 
-  const baseline = updateTripBaseline(route.id, route.distances, state.job, telemetry.navigationDistance)
-  const totalDistance = totalDistanceOf(telemetry.navigationDistance, route.distances, state.job, baseline)
-  const truckProgress = calculateTripProgress(telemetry.navigationDistance, route, state.job, baseline)
+  const baseline = updateTripBaseline(route.id, route.distances, state.job, distanceLeft)
+  const totalDistance = totalDistanceOf(distanceLeft, route.distances, state.job, baseline)
+  const truckProgress = calculateTripProgress(distanceLeft, route, state.job, baseline)
   const minStopPercent = Math.min(96, truckProgress + 2)
 
   const progressStops: ProgressStopMarker[] = upcoming.map((entry, idx) => {
     const entryShare = Math.min(1, entry.distance / game.distanceLeft)
-    const remainingAtStop = telemetry.navigationDistance * (1 - entryShare)
+    const remainingAtStop = distanceLeft * (1 - entryShare)
     const rawPercent = totalDistance > 0 ? Math.round(((totalDistance - remainingAtStop) / totalDistance) * 100) : 50
     const percent = Math.max(minStopPercent, Math.min(96, rawPercent))
     return { number: entry.number, percent, isNext: idx === 0 }

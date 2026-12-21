@@ -1,7 +1,7 @@
 import { type CSSProperties, type RefObject, useEffect, useRef, useState } from 'react'
 import { hvtMapMessage } from '../maps/blockedMap'
 import { mapUiScaleOf, visualCenterPadding, visualShiftXOf } from '../maps/camera'
-import { guidanceFor } from '../maps/guidanceDistance'
+import { effectiveNavigationDistance, guidanceFor } from '../maps/guidanceDistance'
 import { recentreLiveMap, setLiveMapVisualInsets, useMapBrowsing } from '../maps/liveMap'
 import { MapCacheNotice } from '../maps/MapCacheNotice'
 import { DashboardMapControls, MapControls } from '../maps/MapControls'
@@ -36,7 +36,7 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
   const data = useMapData()
   const hvtMap = useLive((state) => state.hvtMap)
   const chosen = useLive((state) => state.chosenLanguage)
-  const hasRoute = useLive((state) => state.route !== null && (state.telemetry?.navigationDistance ?? 0) > 0)
+  const hasRoute = useLive((state) => state.route !== null && effectiveNavigationDistance(state) > 0)
   const mapUiSize = useCabin((state) => state.mapUiSize)
   const navUiScale = interactive ? mapUiScaleOf(mapUiSize) : 1
   const [searchOpen, setSearchOpen] = useState(false)

@@ -177,6 +177,9 @@ body,
 }
 
 /* Lite / low-spec performance mode: eliminate expensive multi-pass Gaussian backdrop blurs over live WebGL. */
+.shell[data-lite] *,
+.shell[data-lite] *::before,
+.shell[data-lite] *::after,
 .shell[data-lite] .glass,
 .shell[data-lite] .guidance,
 .shell[data-lite] .speed-stack,

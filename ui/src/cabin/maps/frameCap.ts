@@ -39,19 +39,36 @@ export function mapFrameDue(now: number, last: number, frameMs: number, pace = L
   return now - last >= (framesApart(frameMs, pace) - 0.5) * frameMs
 }
 
-/** The display's frames as they come: their lengths, kept for [`displayFrameMs`]. */
+/** The display's frames as they come: their lengths, kept for [`displayFrameMs`] with zero per-tick allocations. */
 export function displayClock(): { tick(now: number): number } {
-  const gaps: number[] = []
+  const gaps = new Float64Array(MEASURED)
+  const scratch = new Float64Array(MEASURED)
+  let count = 0
+  let head = 0
+  let ticks = 0
+  let cached = 1000 / 60
   let previous: number | null = null
   return {
     /** The display frame at `now`: the display's frame length, measured with it. */
     tick(now: number) {
       if (previous !== null && now > previous) {
-        gaps.push(now - previous)
-        if (gaps.length > MEASURED) gaps.shift()
+        gaps[head] = now - previous
+        head = (head + 1) % MEASURED
+        if (count < MEASURED) count++
+        ticks++
+        if (count <= 4 || (ticks & 7) === 0) {
+          for (let i = 0; i < count; i++) scratch[i] = gaps[i]
+          const view = scratch.subarray(0, count)
+          view.sort()
+          const start = Math.floor(count / 4)
+          const end = Math.max(Math.ceil((count * 3) / 4), 1)
+          let sum = 0
+          for (let i = start; i < end; i++) sum += view[i]
+          cached = sum / (end - start)
+        }
       }
       previous = now
-      return displayFrameMs(gaps)
+      return cached
     },
   }
 }

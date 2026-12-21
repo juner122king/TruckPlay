@@ -11,7 +11,6 @@
 //! - For rare single-page full-LCD vehicles (only `id: 100` present), a lightweight fallback polls `host.display_key_vk`
 //!   (parsed from `controls.sii`, defaulting to `VK_I`).
 
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
@@ -19,10 +18,13 @@ use westplay_shared::cluster::{
     CLUSTER_HEIGHT, CLUSTER_SUPPORTED, CLUSTER_UNSUPPORTED, CLUSTER_WIDTH, MAX_CLUSTER_SLOTS, cluster_texture_height,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_IMMUTABLE,
-    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_RENDER_TARGET_VIEW_DESC,
+    D3D11_RTV_DIMENSION_TEXTURE2D, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11DeviceContext,
+    ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+};
 use windows::core::Interface;
 
 use crate::frame::{FrameSource, StreamKind, copy_with_bottom_repeat};
@@ -187,7 +189,7 @@ pub unsafe fn refresh(context: &ID3D11DeviceContext, texture: &ID3D11Texture2D, 
             && bridge.is_some_and(|b| b.host.cluster_enabled.load(Ordering::Acquire) == 1);
 
         let target = &mut state.textures[idx];
-        let latest = if enabled { state.frames.update(&target.device, context) } else { None };
+        let latest = if enabled { state.frames.latest() } else { None };
         match latest {
             Some((src, version)) => {
                 if target.version != version {
@@ -208,7 +210,7 @@ pub unsafe fn refresh(context: &ID3D11DeviceContext, texture: &ID3D11Texture2D, 
             None => {
                 if target.version != TRANSPARENT {
                     if state.transparent.is_none() {
-                        state.transparent = create_transparent(&target.device);
+                        state.transparent = create_transparent(&target.device, context);
                     }
                     if let Some(transparent) = &state.transparent {
                         let all = D3D11_BOX {
@@ -237,10 +239,22 @@ pub unsafe fn refresh(context: &ID3D11DeviceContext, texture: &ID3D11Texture2D, 
     }
 }
 
+/// Synchronizes the cluster shared frame texture at the `Present` boundary.
+///
 /// # Safety
-/// `device` is the game's live D3D11 device on its render thread.
-unsafe fn create_transparent(device: &ID3D11Device) -> Option<ID3D11Texture2D> {
-    // SAFETY: `zeros` covers the full `CLUSTER_WIDTH x max_height` texture and stays live through `CreateTexture2D`.
+/// On the game's render thread with its live `device` and immediate `context`.
+pub unsafe fn sync_frame(device: &ID3D11Device, context: &ID3D11DeviceContext, device_addr: usize) {
+    let mut guard = state();
+    if guard.0.device == device_addr && !guard.0.textures.is_empty() {
+        // SAFETY: caller guarantees live device/context on the render thread matching `guard.0.device`.
+        unsafe { guard.0.frames.sync(device, context) };
+    }
+}
+
+/// # Safety
+/// `device` and `context` are the game's live D3D11 device/context on its render thread.
+unsafe fn create_transparent(device: &ID3D11Device, context: &ID3D11DeviceContext) -> Option<ID3D11Texture2D> {
+    // SAFETY: created on `device` and cleared on the GPU with zero CPU heap allocation.
     unsafe {
         let height = cluster_texture_height(MAX_CLUSTER_SLOTS - 1);
         let desc = D3D11_TEXTURE2D_DESC {
@@ -250,25 +264,31 @@ unsafe fn create_transparent(device: &ID3D11Device) -> Option<ID3D11Texture2D> {
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_TYPELESS,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_IMMUTABLE,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
             CPUAccessFlags: 0,
             MiscFlags: 0,
         };
-        let zeros = vec![0u8; (CLUSTER_WIDTH * height * 4) as usize];
-        let initial = D3D11_SUBRESOURCE_DATA {
-            pSysMem: zeros.as_ptr() as *const c_void,
-            SysMemPitch: CLUSTER_WIDTH * 4,
-            SysMemSlicePitch: 0,
-        };
         let mut texture = None;
-        match device.CreateTexture2D(&desc, Some(&initial), Some(&mut texture)) {
-            Ok(()) => texture,
-            Err(e) => {
-                log!("cluster: cannot create transparent texture: {e}");
-                None
-            }
+        if let Err(e) = device.CreateTexture2D(&desc, None, Some(&mut texture)) {
+            log!("cluster: cannot create transparent texture: {e}");
+            return None;
         }
+        let tex = texture?;
+        let rtv_desc = D3D11_RENDER_TARGET_VIEW_DESC {
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            ViewDimension: D3D11_RTV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        let mut rtv = None;
+        if let Err(e) = device.CreateRenderTargetView(&tex, Some(&rtv_desc), Some(&mut rtv)) {
+            log!("cluster: cannot create transparent RTV: {e}");
+            return None;
+        }
+        if let Some(rtv) = rtv {
+            context.ClearRenderTargetView(&rtv, &[0.0, 0.0, 0.0, 0.0]);
+        }
+        Some(tex)
     }
 }
 

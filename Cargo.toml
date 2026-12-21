@@ -21,6 +21,12 @@ codegen-units = 1
 debug = "line-tables-only"
 strip = false
 
+[profile.release.package.westplay-mapdata]
+opt-level = 3
+
+[profile.release.package.westplay-maps]
+opt-level = 3
+
 # Debug builds keep line numbers (panics, backtraces) but not full debug symbols: Windows' .pdb files, kept
 # for every kind of build (tauri dev, tests, clippy, examples), grew target/ past 40 GB. Third-party crates
 # get none at all.

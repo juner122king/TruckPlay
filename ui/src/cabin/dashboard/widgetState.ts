@@ -1,5 +1,5 @@
 import { useShallow } from 'zustand/react/shallow'
-import { guidanceFor } from '../maps/guidanceDistance'
+import { effectiveNavigationDistance, guidanceFor } from '../maps/guidanceDistance'
 import { useMapData } from '../maps/mapData'
 import { useClockStyle } from '../state/hooks'
 import { useCabin, useLive } from '../state/store'
@@ -39,7 +39,7 @@ export function useHasDestination(): boolean {
   return useLive(
     (state) =>
       state.job !== null ||
-      Boolean(state.route && state.route.nodes.length > 0 && state.telemetry && state.telemetry.navigationDistance > 0),
+      Boolean(state.route && state.route.nodes.length > 0 && effectiveNavigationDistance(state) > 0),
   )
 }
 

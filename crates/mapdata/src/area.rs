@@ -1192,14 +1192,25 @@ fn shown_water(
             edge_cells.entry(key).or_default().push(index as u32);
         }
     }
-    let heights_at = |triangles: &[[Vertex; 3]], cells: &HashMap<(i32, i32), Vec<u32>>, p: Point| {
+    let max_height_at = |triangles: &[[Vertex; 3]], cells: &HashMap<(i32, i32), Vec<u32>>, p: Point| {
         cells
             .get(&cell(p[0], p[1]))
             .into_iter()
             .flatten()
             .filter_map(|&index| height_in(&triangles[index as usize], p))
-            .collect::<Vec<f32>>()
+            .reduce(f32::max)
     };
+    let has_height_at = |triangles: &[[Vertex; 3]], cells: &HashMap<(i32, i32), Vec<u32>>, p: Point| {
+        cells
+            .get(&cell(p[0], p[1]))
+            .is_some_and(|list| list.iter().any(|&index| height_in(&triangles[index as usize], p).is_some()))
+    };
+    let all_heights_below =
+        |triangles: &[[Vertex; 3]], cells: &HashMap<(i32, i32), Vec<u32>>, p: Point, limit: f32| {
+            cells
+                .get(&cell(p[0], p[1]))
+                .is_none_or(|list| list.iter().all(|&index| height_in(&triangles[index as usize], p).is_none_or(|h| h <= limit)))
+        };
     let (w, h) = (nx + 2, nz + 2);
     let mut field = vec![-reach; w * h];
     // Where it shows next to its own edge (where it goes on into the water beyond it).
@@ -1210,7 +1221,7 @@ fn shown_water(
         }
         for i in 0..nx {
             let p = [origin[0] + i as f32 * step, origin[1] + j as f32 * step];
-            let water_height = heights_at(&water_triangles, &water_cells, p).into_iter().reduce(f32::max);
+            let water_height = max_height_at(&water_triangles, &water_cells, p);
             let (near, edge) = edge_cells
                 .get(&cell(p[0], p[1]))
                 .into_iter()
@@ -1220,9 +1231,7 @@ fn shown_water(
             let inside = if water_height.is_some() { near } else { -near };
             let above_land = match water_height {
                 None => reach,
-                Some(water) => heights_at(&land, &land_cells, p)
-                    .into_iter()
-                    .reduce(f32::max)
+                Some(water) => max_height_at(&land, &land_cells, p)
                     .map_or(reach, |land| (water + LAND_OVER_WATER - land).clamp(-reach, reach)),
             };
             field[(j + 1) * w + i + 1] = inside.min(above_land);
@@ -1238,8 +1247,8 @@ fn shown_water(
                 // Past it: whichever side its own water isn't.
                 [1.0, -1.0].into_iter().any(|side: f32| {
                     let past = [on[0] - way[1] * side * step, on[1] + way[0] * side * step];
-                    heights_at(&water_triangles, &water_cells, past).is_empty()
-                        && heights_at(&land, &land_cells, past).into_iter().all(|land| land <= water + LAND_OVER_WATER)
+                    !has_height_at(&water_triangles, &water_cells, past)
+                        && all_heights_below(&land, &land_cells, past, water + LAND_OVER_WATER)
                 })
             };
             at_edge[(j + 1) * w + i + 1] = match (water_height, edge) {

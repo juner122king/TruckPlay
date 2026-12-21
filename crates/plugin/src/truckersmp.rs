@@ -281,19 +281,30 @@ pub unsafe extern "C" fn truckersmp_shutdown() {
         }
         // None around any more, as far as the app knows.
         if let Some(bridge) = bridge::get() {
-            bridge.plugin.nearby.write(&Nearby::default());
+            bridge.plugin.nearby.write_active(&Nearby::default());
         }
         log!("TruckersMP: SDK session closed");
     });
 }
+
+static LAST_PUBLISH_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static HAS_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Every SDK event the plugin listens to, on the game's thread.
 ///
 /// # Safety
 /// Called by TruckersMP's client with the event's payload (`size` bytes) alive through the call.
 unsafe extern "C" fn on_event(_user: *mut c_void, event: u64, payload: *mut c_void, size: u32) {
-    if event == EVT_PRE_RENDER && !bridge::host_alive() {
-        return;
+    if event == EVT_PRE_RENDER {
+        if !bridge::host_alive() {
+            return;
+        }
+        let now = bridge::tick_count_ms();
+        let last = LAST_PUBLISH_MS.load(Ordering::Relaxed);
+        let min_gap = if HAS_DIRTY.load(Ordering::Relaxed) { 16 } else { PUBLISH_INTERVAL_MS };
+        if now.saturating_sub(last) < min_gap {
+            return;
+        }
     }
     hooks::contained("a TruckersMP event", (), || {
         let mut guard = session();
@@ -315,6 +326,7 @@ unsafe extern "C" fn on_event(_user: *mut c_void, event: u64, payload: *mut c_vo
                     }
                     open.streamed.insert(handle, id);
                     open.dirty = true;
+                    HAS_DIRTY.store(true, Ordering::Relaxed);
                 }
             }
             EVT_PLAYER_STREAM_OUT => {
@@ -322,6 +334,7 @@ unsafe extern "C" fn on_event(_user: *mut c_void, event: u64, payload: *mut c_vo
                     && open.streamed.remove(&handle).is_some()
                 {
                     open.dirty = true;
+                    HAS_DIRTY.store(true, Ordering::Relaxed);
                 }
             }
             // SAFETY: on the game's thread, inside the client's callback: where the SDK may be called.
@@ -338,11 +351,14 @@ unsafe extern "C" fn on_event(_user: *mut c_void, event: u64, payload: *mut c_vo
 unsafe fn publish(open: &mut Session) {
     let Some(bridge) = bridge::get() else { return };
     let now = bridge::tick_count_ms();
-    if !open.dirty && now.saturating_sub(open.last_publish_ms) < PUBLISH_INTERVAL_MS {
+    let min_gap = if open.dirty { 16 } else { PUBLISH_INTERVAL_MS };
+    if now.saturating_sub(open.last_publish_ms) < min_gap {
         return;
     }
     open.dirty = false;
+    HAS_DIRTY.store(false, Ordering::Relaxed);
     open.last_publish_ms = now;
+    LAST_PUBLISH_MS.store(now, Ordering::Relaxed);
     let ctx = open.ctx;
     // SAFETY: the client's tables and context, called as the SDK's header declares, each with its own handles.
     unsafe {
@@ -387,7 +403,7 @@ unsafe fn publish(open: &mut Session) {
                 NearbyPlayer { id, heading: heading_of(&placement), x: placement.x, z: placement.z };
             nearby.count += 1;
         }
-        bridge.plugin.nearby.write(&nearby);
+        bridge.plugin.nearby.write_active(&nearby);
     }
 }
 

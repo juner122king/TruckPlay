@@ -824,7 +824,7 @@ impl YouTube {
     /// Passes a command on to YouTube's page (held until it's there).
     fn pass(&self, command: &Command) -> windows::core::Result<()> {
         match self.outbox.borrow_mut().send(command) {
-            Some(message) => self.view.post_json(&message),
+            Some(message) => self.view.post_raw(&message),
             None => Ok(()),
         }
     }
@@ -852,7 +852,7 @@ impl YouTube {
         for message in self.view.take_page_messages() {
             if message == r#"{"ready":true}"# {
                 for owed in self.outbox.borrow_mut().ready() {
-                    let _ = self.view.post_json(&owed);
+                    let _ = self.view.post_raw(&owed);
                 }
             } else if let Some(bars) = speakers::read_spectrum(&message) {
                 reports.push(Report::Spectrum(bars));

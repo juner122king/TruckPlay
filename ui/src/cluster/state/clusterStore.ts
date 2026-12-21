@@ -1743,6 +1743,7 @@ function syncDemoTimer() {
   if (shouldRun) {
     if (demoTimer === null) {
       demoTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return
         const cur = useClusterStore.getState()
         if (runtimeInHost && (!cur.devPreview || cur.gameRunning)) {
           stopDemoTimer()

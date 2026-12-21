@@ -212,6 +212,7 @@ export function ClusterMiniMap({ state, preview = false, compact = false }: Prop
     spans,
     routeNext: state.routeNext,
     compact,
+    lite: Boolean(state.lite),
   })
   useEffect(() => {
     latestRef.current = {
@@ -223,6 +224,7 @@ export function ClusterMiniMap({ state, preview = false, compact = false }: Prop
       spans,
       routeNext: state.routeNext,
       compact,
+      lite: Boolean(state.lite),
     }
   })
 
@@ -330,8 +332,9 @@ export function ClusterMiniMap({ state, preview = false, compact = false }: Prop
           interactive: false,
           attributionControl: false,
           fadeDuration: 0,
-          pixelRatio: Math.min(1.5, window.devicePixelRatio || 1),
-          maxTileCacheSize: 28,
+          pixelRatio: Math.min(latest.lite ? 1.0 : 1.5, window.devicePixelRatio || 1),
+          maxTileCacheSize: latest.lite ? 14 : 28,
+          canvasContextAttributes: { antialias: !latest.lite },
           center,
           zoom: clusterZoom(latest.speed, latest.compact),
           pitch: latest.compact ? 42 : 52,
@@ -395,21 +398,49 @@ export function ClusterMiniMap({ state, preview = false, compact = false }: Prop
     }
   }, [useLiveMapLibre, activeManifest, manifestKey, compact])
 
-  // Follow truck position, heading, speed-adaptive zoom, and Head/Rest GPS route live (zero layout reads).
+  // Follow truck position, heading, speed-adaptive zoom, and Head/Rest GPS route on a throttled rAF (with samePose skip).
+  const poseRafRef = useRef<number>(0)
+  const lastPoseTsRef = useRef<number>(0)
+  const lastPoseRef = useRef<{ x: number; z: number; heading: number; speed: number; compact: boolean } | null>(null)
+  useEffect(() => {
+    pooledMap?.map.setPixelRatio(Math.min(state.lite ? 1.0 : 1.5, window.devicePixelRatio || 1))
+  }, [state.lite])
+
   useEffect(() => {
     const pool = pooledMap
     if (!pool || !useLiveMapLibre || pool.manifestKey !== manifestKey) return
-    const pos = toLngLat(state.telemetry.x, state.telemetry.z)
-    pool.marker.setLngLat(pos)
-    pool.map.jumpTo({
-      center: pos,
-      bearing: bearingOf(state.telemetry.heading),
-      zoom: clusterZoom(state.telemetry.speed, compact),
-      pitch: compact ? 42 : 52,
-      padding: paddingRef.current,
-    })
-
-    syncSplitRoute(pool, spans, state.routeNext, state.telemetry.x, state.telemetry.z, state.telemetry.heading)
+    const flush = (ts: number) => {
+      poseRafRef.current = 0
+      const p = pooledMap
+      if (!p || !useLiveMapLibre || p.manifestKey !== manifestKey) return
+      const cur = latestRef.current
+      const prev = lastPoseRef.current
+      const samePose =
+        prev !== null &&
+        prev.compact === cur.compact &&
+        Math.abs(prev.x - cur.x) < 0.05 &&
+        Math.abs(prev.z - cur.z) < 0.05 &&
+        Math.abs(prev.heading - cur.heading) < 0.0005 &&
+        Math.abs(prev.speed - cur.speed) < 0.1
+      const budget = cur.lite ? 32 : 15
+      if (!samePose && ts - lastPoseTsRef.current >= budget) {
+        lastPoseTsRef.current = ts
+        lastPoseRef.current = { x: cur.x, z: cur.z, heading: cur.heading, speed: cur.speed, compact: cur.compact }
+        const pos = toLngLat(cur.x, cur.z)
+        p.marker.setLngLat(pos)
+        p.map.jumpTo({
+          center: pos,
+          bearing: bearingOf(cur.heading),
+          zoom: clusterZoom(cur.speed, cur.compact),
+          pitch: cur.compact ? 42 : 52,
+          padding: paddingRef.current,
+        })
+      }
+      syncSplitRoute(p, cur.spans, cur.routeNext, cur.x, cur.z, cur.heading)
+    }
+    if (!poseRafRef.current) {
+      poseRafRef.current = requestAnimationFrame(flush)
+    }
   }, [
     useLiveMapLibre,
     manifestKey,
@@ -421,6 +452,15 @@ export function ClusterMiniMap({ state, preview = false, compact = false }: Prop
     spans,
     state.routeNext,
   ])
+
+  useEffect(() => {
+    return () => {
+      if (poseRafRef.current) {
+        cancelAnimationFrame(poseRafRef.current)
+        poseRafRef.current = 0
+      }
+    }
+  }, [useLiveMapLibre, manifestKey])
 
   // Keep route color synced with cluster accent color on both Rest and Head layers.
   useEffect(() => {

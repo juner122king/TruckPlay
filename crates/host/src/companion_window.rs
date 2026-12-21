@@ -329,7 +329,8 @@ fn update_shadow_bitmap(
     }
 }
 
-/// Writes a premultiplied BGRA soft rounded-rectangle shadow into `pixels` (`total_w * total_h * 4`).
+/// Writes a premultiplied BGRA soft rounded-rectangle shadow into `pixels` (`total_w * total_h * 4`) using a
+/// 1/4-corner + 1D edge lookup table so interior/edge strips avoid per-pixel `sqrt`/`exp`.
 fn fill_shadow_bgra(pixels: &mut [u8], win_w: i32, win_h: i32, pad: i32, radius: f32, sigma: f32) {
     let total_w = (win_w + pad * 2) as usize;
     let total_h = (win_h + pad * 2) as usize;
@@ -345,69 +346,81 @@ fn fill_shadow_bgra(pixels: &mut [u8], win_w: i32, win_h: i32, pad: i32, radius:
     let norm = 1.0 / (1.0 - edge_tail).max(1e-5);
     let peak_alpha = (SHADOW_MAX_ALPHA * 255.0).round() as u8;
 
-    // Fast path bounds for the interior rectangle away from edges & corners.
-    let solid_left = pad + radius.ceil() as i32;
-    let solid_right = (pad + win_w - radius.ceil() as i32).max(solid_left);
-    let solid_top = pad + radius.ceil() as i32;
-    let solid_bottom = (pad + win_h - radius.ceil() as i32).max(solid_top);
+    let corner_span = ((pad + radius.ceil() as i32).max(0) as usize).min(total_w / 2).min(total_h / 2);
+    let solid_left = corner_span;
+    let solid_right = total_w.saturating_sub(corner_span);
+    let solid_top = corner_span;
+    let solid_bottom = total_h.saturating_sub(corner_span);
 
-    for y in 0..total_h {
+    // 1D edge falloff LUT (reused for left, right, top, and bottom straight strips).
+    let edge_lut: Vec<u8> = (0..corner_span)
+        .map(|i| {
+            pixel_alpha(
+                i as f32 + 0.5,
+                center_y,
+                center_x,
+                center_y,
+                inner_x,
+                inner_y,
+                radius,
+                pad_f,
+                inv_two_sigma2,
+                edge_tail,
+                norm,
+            )
+        })
+        .collect();
+
+    // 1/4 top-left corner LUT (mirrored to all 4 corners).
+    let mut corner = vec![0u8; corner_span * corner_span];
+    for y in 0..corner_span {
+        for x in 0..corner_span {
+            corner[y * corner_span + x] = pixel_alpha(
+                x as f32 + 0.5,
+                y as f32 + 0.5,
+                center_x,
+                center_y,
+                inner_x,
+                inner_y,
+                radius,
+                pad_f,
+                inv_two_sigma2,
+                edge_tail,
+                norm,
+            );
+        }
+    }
+
+    // Top & bottom corner bands.
+    for y in 0..corner_span {
+        let top_row = y * total_w * 4;
+        let bot_row = (total_h - 1 - y) * total_w * 4;
+        let row_lut = &corner[y * corner_span..(y + 1) * corner_span];
+        let edge_a = edge_lut[y];
+        for x in 0..corner_span {
+            let a = row_lut[x];
+            let rx = total_w - 1 - x;
+            pixels[top_row + x * 4 + 3] = a;
+            pixels[top_row + rx * 4 + 3] = a;
+            pixels[bot_row + x * 4 + 3] = a;
+            pixels[bot_row + rx * 4 + 3] = a;
+        }
+        for x in solid_left..solid_right {
+            pixels[top_row + x * 4 + 3] = edge_a;
+            pixels[bot_row + x * 4 + 3] = edge_a;
+        }
+    }
+
+    // Middle horizontal rows: left/right 1D LUT + uniform interior peak_alpha.
+    for y in solid_top..solid_bottom {
         let row_offset = y * total_w * 4;
-        let yi = y as i32;
-        if yi >= solid_top && yi < solid_bottom {
-            // Left and right border bands; interior stays uniform peak_alpha.
-            for x in 0..solid_left.max(0) as usize {
-                let a = pixel_alpha(
-                    x as f32 + 0.5,
-                    y as f32 + 0.5,
-                    center_x,
-                    center_y,
-                    inner_x,
-                    inner_y,
-                    radius,
-                    pad_f,
-                    inv_two_sigma2,
-                    edge_tail,
-                    norm,
-                );
-                pixels[row_offset + x * 4 + 3] = a;
-            }
-            for x in (solid_left.max(0) as usize)..(solid_right.min(total_w as i32) as usize) {
-                pixels[row_offset + x * 4 + 3] = peak_alpha;
-            }
-            for x in (solid_right.min(total_w as i32) as usize)..total_w {
-                let a = pixel_alpha(
-                    x as f32 + 0.5,
-                    y as f32 + 0.5,
-                    center_x,
-                    center_y,
-                    inner_x,
-                    inner_y,
-                    radius,
-                    pad_f,
-                    inv_two_sigma2,
-                    edge_tail,
-                    norm,
-                );
-                pixels[row_offset + x * 4 + 3] = a;
-            }
-        } else {
-            for x in 0..total_w {
-                let a = pixel_alpha(
-                    x as f32 + 0.5,
-                    y as f32 + 0.5,
-                    center_x,
-                    center_y,
-                    inner_x,
-                    inner_y,
-                    radius,
-                    pad_f,
-                    inv_two_sigma2,
-                    edge_tail,
-                    norm,
-                );
-                pixels[row_offset + x * 4 + 3] = a;
-            }
+        for x in 0..corner_span {
+            let a = edge_lut[x];
+            pixels[row_offset + x * 4 + 3] = a;
+            pixels[row_offset + (total_w - 1 - x) * 4 + 3] = a;
+        }
+        for x in solid_left..solid_right {
+            pixels[row_offset + x * 4 + 3] = peak_alpha;
         }
     }
 }

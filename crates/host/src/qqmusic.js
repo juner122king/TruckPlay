@@ -304,8 +304,12 @@
       isPlaying = false;
       sendPlayback();
     });
+    let lastTimeSent = 0;
     el.addEventListener("timeupdate", () => {
       if (switchingTrack || !currentTrack || el.ended) return;
+      const now = performance.now();
+      if (now - lastTimeSent < 500) return;
+      lastTimeSent = now;
       sendPlayback();
     });
     el.addEventListener("ended", () => {

@@ -1,6 +1,7 @@
 import type maplibregl from 'maplibre-gl'
 import type { CustomLayerInterface, CustomRenderMethodInput } from 'maplibre-gl'
 import type { Appearance } from '../state/appearance'
+import { fetchGunzippedOffThread } from './geometryDecode'
 import { RAISED_LAYER } from './raisedRoads'
 import {
   BUILDING_LIGHT_SPHERE,
@@ -126,12 +127,17 @@ interface Run {
   count: number
 }
 
+const EMPTY_BUF = new ArrayBuffer(0)
+const EMPTY_I16 = new Int16Array(0)
+const EMPTY_U16 = new Uint16Array(0)
+
 interface Tile {
   x: number
   y: number
   placings: ArrayBuffer
   runs: Run[]
   bridge: Uint16Array
+  bridgeVertexCount: number
   buffer: WebGLBuffer | null
   bridgeArray: WebGLVertexArrayObject | null
   bridgeBuffer: WebGLBuffer | null
@@ -140,6 +146,8 @@ interface Tile {
 interface Level {
   vertices: Int16Array
   indices: Uint16Array | Uint32Array
+  indexCount: number
+  indexIsU32: boolean
   array: WebGLVertexArrayObject | null
   vertexBuffer: WebGLBuffer | null
   indexBuffer: WebGLBuffer | null
@@ -203,11 +211,6 @@ function linked(gl: WebGL2RenderingContext, vertex: string, fragment: string): W
   return program
 }
 
-async function gunzipped(response: Response): Promise<ArrayBuffer | null> {
-  if (!response.ok || !response.body) return null
-  return new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
-}
-
 /** A model's file (meshes.rs), or `null` if it isn't whole. */
 export function readModel(bytes: ArrayBuffer): Model | null {
   const view = new DataView(bytes)
@@ -224,7 +227,15 @@ export function readModel(bytes: ArrayBuffer): Model | null {
     const vertices = new Int16Array(bytes, at, vertexCount * 3)
     const indices =
       indexBytes === 2 ? new Uint16Array(bytes, vertexEnd, indexCount) : new Uint32Array(bytes, vertexEnd, indexCount)
-    levels.push({ vertices, indices, array: null, vertexBuffer: null, indexBuffer: null })
+    levels.push({
+      vertices,
+      indices,
+      indexCount: indices.length,
+      indexIsU32: indexBytes === 4,
+      array: null,
+      vertexBuffer: null,
+      indexBuffer: null,
+    })
     at = indexEnd
   }
   return { unit, top, levels, used: 0 }
@@ -244,12 +255,14 @@ export function readTile(x: number, y: number, bytes: ArrayBuffer): Tile | null 
     if (last && last.model === model) last.count++
     else runs.push({ model, first: i, count: 1 })
   }
+  const bridge = new Uint16Array(bytes.slice(bridgeAt, bridgeAt + vertices * 6))
   return {
     x,
     y,
     placings: bytes.slice(12, bridgeAt),
     runs,
-    bridge: new Uint16Array(bytes.slice(bridgeAt, bridgeAt + vertices * 6)),
+    bridge,
+    bridgeVertexCount: bridge.length / 3,
     buffer: null,
     bridgeArray: null,
     bridgeBuffer: null,
@@ -312,8 +325,7 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
 
   function loadTile(key: Key, x: number, y: number) {
     loading.add(key)
-    void fetch(`${address}/${x}/${y}.bin`, { signal: requests.signal })
-      .then(gunzipped)
+    void fetchGunzippedOffThread(`${address}/${x}/${y}.bin`, requests.signal)
       .then((bytes) => {
         if (disposed) return
         const tile = bytes && readTile(x, y, bytes)
@@ -334,8 +346,7 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
 
   function loadModel(id: number) {
     loadingModels.add(id)
-    void fetch(`${address}/models/${id}.bin`, { signal: requests.signal })
-      .then(gunzipped)
+    void fetchGunzippedOffThread(`${address}/models/${id}.bin`, requests.signal)
       .then((bytes) => {
         if (disposed) return
         const model = bytes && readModel(bytes)
@@ -509,6 +520,9 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
     gl.bufferData(gl.ARRAY_BUFFER, level.vertices, gl.STATIC_DRAW)
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, level.indexBuffer)
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, level.indices, gl.STATIC_DRAW)
+    // Release CPU backing arrays once uploaded to VRAM (cuts model RAM roughly in half).
+    level.vertices = EMPTY_I16
+    level.indices = EMPTY_U16
   }
 
   function vaoFor(gl: WebGL2RenderingContext, tile: Tile, run: Run, level: Level): WebGLVertexArrayObject {
@@ -552,6 +566,7 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
     tile.buffer = gl.createBuffer()
     gl.bindBuffer(gl.ARRAY_BUFFER, tile.buffer)
     gl.bufferData(gl.ARRAY_BUFFER, tile.placings, gl.STATIC_DRAW)
+    tile.placings = EMPTY_BUF
     if (tile.bridge.length > 0) {
       tile.bridgeArray = gl.createVertexArray()
       tile.bridgeBuffer = gl.createBuffer()
@@ -561,6 +576,7 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
       gl.enableVertexAttribArray(attributes.a_pos)
       gl.vertexAttribPointer(attributes.a_pos, 3, gl.UNSIGNED_SHORT, false, 6, 0)
       gl.bindVertexArray(null)
+      tile.bridge = EMPTY_U16
     }
   }
 
@@ -570,8 +586,15 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
     renderingMode: '3d',
     onAdd(_, raw) {
       const gl = raw as WebGL2RenderingContext
+      // A new context (context loss/restore): clear cached GPU/CPU entries so they reload cleanly.
+      const prevContext = context
       context = gl
-      // A new context, if the last was lost: nothing made in it is there any more.
+      if (prevContext && prevContext !== gl) {
+        tiles.clear()
+        models.clear()
+        lastScanKey = null
+        needsRescan = true
+      }
       runVaos.clear()
       for (const tile of tiles.values()) Object.assign(tile, { buffer: null, bridgeArray: null, bridgeBuffer: null })
       for (const model of models.values()) {
@@ -637,19 +660,19 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
           if (!model) continue
           model.used = frame
           const level = model.levels[near ? 0 : Math.min(1, model.levels.length - 1)]
-          if (!level || level.indices.length === 0) continue
+          if (!level || level.indexCount === 0) continue
           if (!level.vertexBuffer) uploadLevel(gl, level)
           gl.bindVertexArray(vaoFor(gl, tile, run, level))
           gl.uniform1f(uniforms.u_unit, model.unit)
           gl.uniform1f(uniforms.u_top, model.top)
-          const type = level.indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT
-          gl.drawElementsInstanced(gl.TRIANGLES, level.indices.length, type, 0, run.count)
+          const type = level.indexIsU32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT
+          gl.drawElementsInstanced(gl.TRIANGLES, level.indexCount, type, 0, run.count)
           drawn += run.count
         }
         if (tile.bridgeArray && !flat) {
           gl.bindVertexArray(tile.bridgeArray)
           gl.uniform1f(uniforms.u_bridge, 1)
-          gl.drawArrays(gl.TRIANGLES, 0, tile.bridge.length / 3)
+          gl.drawArrays(gl.TRIANGLES, 0, tile.bridgeVertexCount)
         }
       }
       gl.bindVertexArray(null)

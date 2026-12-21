@@ -107,7 +107,8 @@ export interface InstallReport {
   done: boolean
 }
 
-export const setupState = () => call<SetupState>('setup_state')
+export const setupState = (skipScan = false) =>
+  skipScan ? call<SetupState>('setup_state', { skipScan: true }) : call<SetupState>('setup_state')
 export const gameRunning = () => call<boolean>('game_running')
 /** Validate explicit game/profile targets and prepare only when needed; force bypasses validation. */
 export const prepareMaps = (targets: string[], force = false) => call<void>('prepare_maps', { targets, force })

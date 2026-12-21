@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { resolveEffectiveAccent } from '../clusterMeta'
 import { CruiseGlyph } from '../components/ClusterGlyphs'
 import { SpeedLimitSign } from '../components/DialGauge'
@@ -22,7 +23,7 @@ interface Props {
 
 const SPEED_TICKS = Array.from({ length: 21 }, (_, i) => i)
 
-export function BarsView({ state }: Props) {
+export const BarsView = memo(function BarsView({ state }: Props) {
   const { telemetry: t, settings, profile, truck, engine, nav, mph, isAts, language } = state
   const zh = isZhLang(language)
   const spd = speedValue(t.speed, mph)
@@ -253,4 +254,4 @@ export function BarsView({ state }: Props) {
       </div>
     </div>
   )
-}
+})

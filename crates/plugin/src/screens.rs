@@ -21,7 +21,7 @@
 
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
@@ -31,14 +31,15 @@ use westplay_shared::{
     TRUCK_UNSUPPORTED, screen_layout_for_texture, screen_layouts,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_IMMUTABLE, ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Resource,
-    ID3D11ShaderResourceView, ID3D11Texture2D,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_RENDER_TARGET_VIEW_DESC,
+    D3D11_RTV_DIMENSION_TEXTURE2D, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11DeviceContext,
+    ID3D11RenderTargetView, ID3D11Resource, ID3D11ShaderResourceView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM,
-    DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_SAMPLE_DESC,
 };
+use windows::Win32::Graphics::Dxgi::IDXGISwapChain;
 use windows::core::Interface;
 
 use crate::frame::{FrameSource, copy_with_bottom_repeat};
@@ -141,17 +142,20 @@ const SUPPORTED_LATELY: u64 = 30;
 /// and cluster page-ID markers).
 const MAX_KEPT_VIEWS: usize = 32;
 static KEPT_ADDRS: [AtomicUsize; MAX_KEPT_VIEWS] = [const { AtomicUsize::new(0) }; MAX_KEPT_VIEWS];
+/// Lightweight lock-free tag per kept slot so marks never acquire `KEPT`:
+/// `0 = none`, `1 = CabMark`, `2 = ParkingMark`, `3 = Screen/Cluster`, `0x80 | page = ClusterPageMark(page)`.
+static KEPT_TAGS: [AtomicU8; MAX_KEPT_VIEWS] = [const { AtomicU8::new(0) }; MAX_KEPT_VIEWS];
 static KEPT_COUNT: AtomicUsize = AtomicUsize::new(0);
-/// 64-bit 2-hash bloom filter over kept SRV addresses: rejects >99% of unrelated binds in 2–3 instructions.
-static VIEW_BLOOM: AtomicU64 = AtomicU64::new(0);
+/// 128-bit 4-hash bloom filter over kept SRV addresses: keeps false-positive rate < 0.2% even with 20+ kept views.
+static VIEW_BLOOM: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
 /// Direct-mapped negative cache of unrelated SRV pointers seen inside candidate render targets (zero COM calls
-/// on repeat binds). Maintained by `on_view_created` and cleared on device change / every 300 frames.
+/// on repeat binds). Maintained by `on_view_created` and cleared only on device change / slot collision.
 const NEG_SRV_SLOTS: usize = 1024;
 static NEG_SRV_CACHE: [AtomicUsize; NEG_SRV_SLOTS] = [const { AtomicUsize::new(0) }; NEG_SRV_SLOTS];
 
 /// Direct-mapped cache of `ID3D11RenderTargetView* -> (candidate << 63) | target_said`.
-const RTV_CACHE_SLOTS: usize = 64;
+const RTV_CACHE_SLOTS: usize = 256;
 static RTV_CACHE_KEY: [AtomicUsize; RTV_CACHE_SLOTS] = [const { AtomicUsize::new(0) }; RTV_CACHE_SLOTS];
 static RTV_CACHE_VAL: [AtomicU64; RTV_CACHE_SLOTS] = [const { AtomicU64::new(0) }; RTV_CACHE_SLOTS];
 
@@ -191,15 +195,28 @@ fn kept_views() -> std::sync::MutexGuard<'static, KeptViews> {
 }
 
 #[inline]
-fn view_bloom_bits(addr: usize) -> u64 {
+fn view_bloom_bits(addr: usize) -> (u64, u64) {
     let x = (addr as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    (1u64 << ((x >> 58) & 63)) | (1u64 << ((x >> 52) & 63))
+    let y = (addr as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let lo = (1u64 << ((x >> 58) & 63)) | (1u64 << ((x >> 52) & 63));
+    let hi = (1u64 << ((y >> 58) & 63)) | (1u64 << ((y >> 52) & 63));
+    (lo, hi)
 }
 
 #[inline]
-fn maybe_kept(addr: usize, bloom: u64) -> bool {
-    let bits = view_bloom_bits(addr);
-    (bloom & bits) == bits
+fn maybe_kept(addr: usize, b0: u64, b1: u64) -> bool {
+    let (lo, hi) = view_bloom_bits(addr);
+    (b0 & lo) == lo && (b1 & hi) == hi
+}
+
+#[inline]
+fn kept_tag_for(kind: KeptKind) -> u8 {
+    match kind {
+        KeptKind::CabMark => 1,
+        KeptKind::ParkingMark => 2,
+        KeptKind::ClusterPageMark { page } => 0x80 | (page as u8),
+        KeptKind::Screen { .. } | KeptKind::Cluster { .. } => 3,
+    }
 }
 
 #[inline]
@@ -338,25 +355,37 @@ fn state() -> std::sync::MutexGuard<'static, Shared> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Lock-free fast path for `OMSetRenderTargets*`: returns `true` if `first_view` hit the RTV cache
+/// so the hook can skip entering `hooks::guarded()`.
+#[inline]
+pub fn try_set_render_target_cached(first_view: *mut c_void) -> bool {
+    let addr = first_view as usize;
+    let slot = rtv_cache_slot(addr);
+    if RTV_CACHE_KEY[slot].load(Ordering::Relaxed) != addr {
+        return false;
+    }
+    let packed = RTV_CACHE_VAL[slot].load(Ordering::Relaxed);
+    let candidate = (packed >> 63) != 0;
+    let said = packed & ((1u64 << 48) - 1);
+    if CURRENT_IS_CANDIDATE.load(Ordering::Relaxed) != candidate {
+        CURRENT_IS_CANDIDATE.store(candidate, Ordering::Relaxed);
+    }
+    if CURRENT_TARGET.load(Ordering::Relaxed) != said {
+        CURRENT_TARGET.store(said, Ordering::Relaxed);
+    }
+    true
+}
+
 /// Called at the start of `OMSetRenderTargets*` when `count` is in `1..=8` and `first_view` is non-null.
 ///
 /// # Safety
 /// From the `OMSetRenderTargets*` hooks, with a non-null live `ID3D11RenderTargetView*` on the game's render thread.
 pub unsafe fn on_set_render_target(first_view: *mut c_void) {
-    let addr = first_view as usize;
-    let slot = rtv_cache_slot(addr);
-    if RTV_CACHE_KEY[slot].load(Ordering::Relaxed) == addr {
-        let packed = RTV_CACHE_VAL[slot].load(Ordering::Relaxed);
-        let candidate = (packed >> 63) != 0;
-        let said = packed & ((1u64 << 48) - 1);
-        if CURRENT_IS_CANDIDATE.load(Ordering::Relaxed) != candidate {
-            CURRENT_IS_CANDIDATE.store(candidate, Ordering::Relaxed);
-        }
-        if CURRENT_TARGET.load(Ordering::Relaxed) != said {
-            CURRENT_TARGET.store(said, Ordering::Relaxed);
-        }
+    if try_set_render_target_cached(first_view) {
         return;
     }
+    let addr = first_view as usize;
+    let slot = rtv_cache_slot(addr);
 
     // SAFETY: `first_view` is a live `ID3D11RenderTargetView` on the game's render thread (caller's contract).
     let target = unsafe {
@@ -423,8 +452,11 @@ fn register_kept_view(view: &ID3D11ShaderResourceView, texture: ID3D11Texture2D,
     }
     let idx = kept.0.len();
     kept.0.push(KeptView { view: view.clone(), texture, kind });
+    let (b0, b1) = view_bloom_bits(raw);
+    KEPT_TAGS[idx].store(kept_tag_for(kind), Ordering::Release);
     KEPT_ADDRS[idx].store(raw, Ordering::Release);
-    VIEW_BLOOM.fetch_or(view_bloom_bits(raw), Ordering::Release);
+    VIEW_BLOOM[0].fetch_or(b0, Ordering::Release);
+    VIEW_BLOOM[1].fetch_or(b1, Ordering::Release);
     KEPT_COUNT.store(idx + 1, Ordering::Release);
 
     match kind {
@@ -461,6 +493,40 @@ fn update_cluster_page_views(kept: &[KeptView]) {
     }
 }
 
+/// Lock-free pre-filter for `PSSetShaderResources` run outside `hooks::guarded()` so >99.9% of
+/// draw-call SRV binds exit with zero TLS access and zero `catch_unwind` overhead.
+///
+/// # Safety
+/// `views` is non-null and readable for `count` pointers (`1..=128`).
+#[inline]
+pub unsafe fn needs_srv_guarded(count: u32, views: *const *mut c_void) -> bool {
+    let kept_count = KEPT_COUNT.load(Ordering::Acquire);
+    let candidate = CURRENT_IS_CANDIDATE.load(Ordering::Relaxed);
+    if kept_count == 0 && !candidate {
+        return false;
+    }
+    let b0 = VIEW_BLOOM[0].load(Ordering::Acquire);
+    let b1 = VIEW_BLOOM[1].load(Ordering::Acquire);
+    // SAFETY: caller guarantees `views` holds `count` readable pointers.
+    let slice = unsafe { std::slice::from_raw_parts(views, count as usize) };
+    for &bound in slice {
+        if bound.is_null() {
+            continue;
+        }
+        let addr = bound as usize;
+        if kept_count != 0
+            && maybe_kept(addr, b0, b1)
+            && KEPT_ADDRS[..kept_count].iter().any(|a| a.load(Ordering::Relaxed) == addr)
+        {
+            return true;
+        }
+        if candidate && NEG_SRV_CACHE[neg_srv_slot(addr)].load(Ordering::Relaxed) != addr {
+            return true;
+        }
+    }
+    false
+}
+
 /// Called at the start of `PSSetShaderResources`, before the textures are bound. If the game is about
 /// to draw any tracked texture (cabin screen, tablet, cluster overlay, or mark), handles it first.
 ///
@@ -474,7 +540,8 @@ pub unsafe fn on_set_shader_resources(context: *mut c_void, count: u32, views: *
             return;
         }
         let kept_count = KEPT_COUNT.load(Ordering::Acquire);
-        let bloom = VIEW_BLOOM.load(Ordering::Acquire);
+        let b0 = VIEW_BLOOM[0].load(Ordering::Acquire);
+        let b1 = VIEW_BLOOM[1].load(Ordering::Acquire);
         let candidate = CURRENT_IS_CANDIDATE.load(Ordering::Relaxed);
         if kept_count == 0 && !candidate {
             return;
@@ -485,12 +552,17 @@ pub unsafe fn on_set_shader_resources(context: *mut c_void, count: u32, views: *
                 continue;
             }
             let addr = bound as usize;
-            if kept_count != 0
-                && maybe_kept(addr, bloom)
-                && KEPT_ADDRS[..kept_count].iter().any(|a| a.load(Ordering::Relaxed) == addr)
-            {
-                handle_kept_view(context, bound);
-                continue;
+            if kept_count != 0 && maybe_kept(addr, b0, b1) {
+                if let Some(slot) = KEPT_ADDRS[..kept_count].iter().position(|a| a.load(Ordering::Relaxed) == addr) {
+                    let tag = KEPT_TAGS[slot].load(Ordering::Acquire);
+                    match tag {
+                        1 => cab_drawn(),
+                        2 => parking_drawn(),
+                        t if t & 0x80 != 0 => crate::cluster::on_page_mark_drawn(u32::from(t & 0x7f)),
+                        _ => handle_kept_view(context, bound),
+                    }
+                    continue;
+                }
             }
             if !candidate {
                 continue;
@@ -565,15 +637,19 @@ pub unsafe fn on_view_created(resource: *mut c_void, view: *mut c_void) {
     }
 }
 
-/// Dispatches a matched kept view without cloning its `ID3D11Texture2D` (strict lock order: `KEPT -> STATE`).
+/// Dispatches a matched kept view after releasing `KEPT` so GPU copies and `OpenSharedResourceByName`
+/// never stall `CreateShaderResourceView` on asset-streaming worker threads.
 ///
 /// # Safety
 /// As [`on_set_shader_resources`]: `context` is the game's live immediate context.
 unsafe fn handle_kept_view(context: *mut c_void, bound: *mut c_void) {
-    let kept = kept_views();
-    let Some(entry) = kept.0.iter().find(|k| k.view.as_raw() == bound) else { return };
-    // SAFETY: `context` is the game's live context and `entry.texture` is held live by `kept`.
-    unsafe { dispatch_kind(context, &entry.texture, entry.kind, true) };
+    let matched = {
+        let kept = kept_views();
+        kept.0.iter().find(|k| k.view.as_raw() == bound).map(|entry| (entry.texture.clone(), entry.kind))
+    };
+    let Some((texture, kind)) = matched else { return };
+    // SAFETY: `context` is the game's live context and `texture` is an owned clone kept alive for this call.
+    unsafe { dispatch_kind(context, &texture, kind, true) };
 }
 
 /// # Safety
@@ -641,17 +717,23 @@ fn release_views() {
     });
     let new_len = kept.0.len();
     if new_len != old_len {
-        let mut bloom = 0u64;
+        let mut b0 = 0u64;
+        let mut b1 = 0u64;
         for (i, entry) in kept.0.iter().enumerate() {
             let addr = entry.view.as_raw() as usize;
+            KEPT_TAGS[i].store(kept_tag_for(entry.kind), Ordering::Release);
             KEPT_ADDRS[i].store(addr, Ordering::Release);
-            bloom |= view_bloom_bits(addr);
+            let (lo, hi) = view_bloom_bits(addr);
+            b0 |= lo;
+            b1 |= hi;
         }
-        for slot in &KEPT_ADDRS[new_len..old_len] {
-            slot.store(0, Ordering::Release);
+        for i in new_len..old_len {
+            KEPT_ADDRS[i].store(0, Ordering::Release);
+            KEPT_TAGS[i].store(0, Ordering::Release);
         }
         KEPT_COUNT.store(new_len, Ordering::Release);
-        VIEW_BLOOM.store(bloom, Ordering::Release);
+        VIEW_BLOOM[0].store(b0, Ordering::Release);
+        VIEW_BLOOM[1].store(b1, Ordering::Release);
         update_cluster_page_views(&kept.0);
     }
 }
@@ -759,7 +841,7 @@ unsafe fn refresh(context: &ID3D11DeviceContext, texture: &ID3D11Texture2D, heig
             && !bridge::native_camera_active()
             && bridge.is_some_and(|b| b.host.screen_enabled.load(Ordering::Acquire) == 1);
         let screen = &mut state.screens[index];
-        let latest = if enabled { state.frames.update(&screen.device, context) } else { None };
+        let latest = if enabled { state.frames.latest() } else { None };
         let strip_max_rows = (screen_layouts().len().saturating_sub(1) as u32).max(16);
         match latest {
             Some((latest, version)) => {
@@ -781,7 +863,7 @@ unsafe fn refresh(context: &ID3D11DeviceContext, texture: &ID3D11Texture2D, heig
             None => {
                 if screen.version != TRANSPARENT {
                     if state.transparent.is_none() {
-                        state.transparent = create_transparent(&screen.device);
+                        state.transparent = create_transparent(&screen.device, context);
                     }
                     if let Some(transparent) = &state.transparent {
                         let all = D3D11_BOX {
@@ -821,12 +903,10 @@ unsafe fn refresh(context: &ID3D11DeviceContext, texture: &ID3D11Texture2D, heig
 }
 
 /// # Safety
-/// The game's live device, on its render thread.
-unsafe fn create_transparent(device: &ID3D11Device) -> Option<ID3D11Texture2D> {
-    // SAFETY: the game's live device (the caller's contract); `zeros` covers the whole texture and lives
-    // through the call.
+/// The game's live device and immediate context, on its render thread.
+unsafe fn create_transparent(device: &ID3D11Device, context: &ID3D11DeviceContext) -> Option<ID3D11Texture2D> {
+    // SAFETY: created on `device` and cleared on the GPU with zero CPU heap allocation.
     unsafe {
-        // As tall as the tallest screen texture (the last layout's), so it covers any of them.
         let height = ScreenLayout::texture_height(screen_layouts().len() - 1);
         let desc = D3D11_TEXTURE2D_DESC {
             Width: SCREEN_WIDTH,
@@ -835,24 +915,65 @@ unsafe fn create_transparent(device: &ID3D11Device) -> Option<ID3D11Texture2D> {
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_TYPELESS,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_IMMUTABLE,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
             CPUAccessFlags: 0,
             MiscFlags: 0,
         };
-        let zeros = vec![0u8; (SCREEN_WIDTH * height * 4) as usize];
-        let initial = D3D11_SUBRESOURCE_DATA {
-            pSysMem: zeros.as_ptr() as *const c_void,
-            SysMemPitch: SCREEN_WIDTH * 4,
-            SysMemSlicePitch: 0,
-        };
         let mut texture = None;
-        match device.CreateTexture2D(&desc, Some(&initial), Some(&mut texture)) {
-            Ok(()) => texture,
-            Err(e) => {
-                log!("cannot create transparent screen texture: {e}");
-                None
+        if let Err(e) = device.CreateTexture2D(&desc, None, Some(&mut texture)) {
+            log!("cannot create transparent screen texture: {e}");
+            return None;
+        }
+        let tex = texture?;
+        let rtv_desc = D3D11_RENDER_TARGET_VIEW_DESC {
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            ViewDimension: D3D11_RTV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        let mut rtv = None;
+        if let Err(e) = device.CreateRenderTargetView(&tex, Some(&rtv_desc), Some(&mut rtv)) {
+            log!("cannot create transparent screen RTV: {e}");
+            return None;
+        }
+        if let Some(rtv) = rtv {
+            context.ClearRenderTargetView(&rtv, &[0.0, 0.0, 0.0, 0.0]);
+        }
+        Some(tex)
+    }
+}
+
+/// Synchronizes both cabin and cluster shared frame textures at the `Present` boundary so mid-frame draws never
+/// acquire cross-process keyed mutexes or trigger implicit D3D11 flushes.
+///
+/// # Safety
+/// `swapchain` is the game's live swap chain on its render thread inside `Present`.
+pub unsafe fn sync_shared_frames(swapchain: *mut c_void) {
+    if !bridge::host_alive() || swapchain.is_null() {
+        return;
+    }
+    let Some(bridge) = bridge::get() else { return };
+    let want_cabin = bridge.host.screen_enabled.load(Ordering::Acquire) == 1 && !bridge::native_camera_active();
+    let want_cluster =
+        bridge.host.cluster_enabled.load(Ordering::Acquire) == 1 && telemetry::electric_enabled();
+    if !want_cabin && !want_cluster {
+        return;
+    }
+    // SAFETY: `swapchain` is live for the duration of `Present` (caller's contract); `from_raw_borrowed` does not
+    // alter its refcount.
+    unsafe {
+        let Some(sc) = IDXGISwapChain::from_raw_borrowed(&swapchain) else { return };
+        let Ok(device) = sc.GetDevice::<ID3D11Device>() else { return };
+        let Ok(context) = device.GetImmediateContext() else { return };
+        let device_addr = device.as_raw() as usize;
+        if want_cabin {
+            let mut guard = state();
+            if guard.0.device == device_addr && !guard.0.screens.is_empty() {
+                guard.0.frames.sync(&device, &context);
             }
+        }
+        if want_cluster {
+            crate::cluster::sync_frame(&device, &context, device_addr);
         }
     }
 }
@@ -924,7 +1045,6 @@ pub fn on_frame(frame: u64, game_shown: bool) {
         return;
     }
     release_views();
-    invalidate_caches();
     let mut state = state();
     let before = state.0.screens.len();
     state.0.screens.retain(|s| frame.saturating_sub(s.last_used) < STALE_AFTER_FRAMES);

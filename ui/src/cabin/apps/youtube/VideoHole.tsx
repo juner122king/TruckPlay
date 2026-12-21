@@ -37,11 +37,21 @@ export function VideoHole({
   app?: VideoApp
   thumbnailSrc?: string | null
 }) {
-  const ytThumbnail = useYouTube((store) => store.current?.thumbnail ?? null)
-  const dyThumbnail = useDouyin((store) => store.playback?.artwork ?? null)
-  const hgThumbnail = useHongguo((store) => store.playback?.artwork ?? null)
-  const biliThumbnail = useBilibili((store) => store.playback?.artwork ?? null)
-  const playerThumbnail = usePlayer((store) => coverOf(currentSong(store), store.posters))
+  const ytThumbnail = useYouTube((store) =>
+    app === 'youtube' && !thumbnailSrc ? (store.current?.thumbnail ?? null) : null,
+  )
+  const dyThumbnail = useDouyin((store) =>
+    app === 'douyin' && !thumbnailSrc ? (store.playback?.artwork ?? null) : null,
+  )
+  const hgThumbnail = useHongguo((store) =>
+    app === 'hongguo' && !thumbnailSrc ? (store.playback?.artwork ?? null) : null,
+  )
+  const biliThumbnail = useBilibili((store) =>
+    app === 'bilibili' && !thumbnailSrc ? (store.playback?.artwork ?? null) : null,
+  )
+  const playerThumbnail = usePlayer((store) =>
+    app === 'player' && !thumbnailSrc ? coverOf(currentSong(store), store.posters) : null,
+  )
   const thumbnail =
     thumbnailSrc ??
     (app === 'douyin'

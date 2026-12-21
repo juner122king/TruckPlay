@@ -75,6 +75,8 @@ struct TrackedSemaphore {
 
 static TRACKED: LazyLock<Mutex<HashMap<usize, TrackedSemaphore>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+static HOST_ALIVE_CACHE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 unsafe extern "system" fn detour_update(actor: *mut u8) {
     let original = ORIG_UPDATE.load(Ordering::Acquire);
     if original != 0 {
@@ -84,12 +86,9 @@ unsafe extern "system" fn detour_update(actor: *mut u8) {
             orig_fn(actor);
         }
     }
-    // Skip actor reads and mutex locking when the host app is not running or between sample ticks.
-    if !bridge::host_alive() {
-        return;
-    }
+    // Check frame cadence and per-frame cached host liveness before touching GetTickCount64 or shared memory.
     let frame = FRAME_COUNT.load(Ordering::Relaxed);
-    if frame > 0 && !frame.is_multiple_of(4) {
+    if (frame > 0 && !frame.is_multiple_of(4)) || !HOST_ALIVE_CACHE.load(Ordering::Relaxed) {
         return;
     }
     hooks::guarded(|| {
@@ -366,12 +365,21 @@ unsafe fn record_actor(actor: *mut u8, frame: u64) {
 
 /// Publishes active semaphores around the truck to the bridge shared memory.
 pub fn publish(truck_x: f64, truck_z: f64) {
-    let Some(bridge) = bridge::get() else { return };
-    if !bridge::host_alive() {
+    let Some(bridge) = bridge::get() else {
+        if HOST_ALIVE_CACHE.load(Ordering::Relaxed) {
+            HOST_ALIVE_CACHE.store(false, Ordering::Relaxed);
+        }
+        return;
+    };
+    let alive = bridge::host_alive();
+    if HOST_ALIVE_CACHE.load(Ordering::Relaxed) != alive {
+        HOST_ALIVE_CACHE.store(alive, Ordering::Relaxed);
+    }
+    if !alive {
         if PREV_PUBLISHED_COUNT.load(Ordering::Relaxed) != 0 {
             let frame = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
             let empty = SemaphoresBlock { frame, count: 0, semaphores: [Semaphore::default(); SEMAPHORES_MAX] };
-            bridge.plugin.semaphores.write(&empty);
+            bridge.plugin.semaphores.write_active(&empty);
             PREV_PUBLISHED_COUNT.store(0, Ordering::Relaxed);
         }
         return;
@@ -448,7 +456,7 @@ pub fn publish(truck_x: f64, truck_z: f64) {
         block.semaphores[i] = *sem;
     }
 
-    bridge.plugin.semaphores.write(&block);
+    bridge.plugin.semaphores.write_active(&block);
 }
 
 /// Finds the `traffic_semaphore_actor_t` update function and installs the MinHook hook.

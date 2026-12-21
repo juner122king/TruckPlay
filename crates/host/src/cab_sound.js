@@ -447,7 +447,7 @@ window.westplayCabSound = (media, say) => {
       const [x, y, z] = speaker.at;
       const panner = keep(
         new PannerNode(context, {
-          panningModel: "HRTF",
+          panningModel: window.__WESTPLAY_LITE__ ? "equalpower" : "HRTF",
           distanceModel: "inverse",
           refDistance: NEAR,
           rolloffFactor: 1,

@@ -268,28 +268,29 @@ impl GameFiles {
                 });
             }
             let Some((op, path)) = key.split_once(':') else { return Ok(false) };
-            // Reads from the same source are shared even when two profiles have different other mods.
-            let identity = if op == "read" {
-                self.source(path)
-                    .map(|source| {
-                        let input = if source.is_dir() { source.join(path) } else { source.to_path_buf() };
-                        format!("{}:{}", source.to_string_lossy(), crate::dependencies::input_stamp(&[input]))
-                    })
-                    .unwrap_or_else(|| stack_stamp.clone())
-            } else {
-                stack_stamp.clone()
-            };
-            let cache_key = format!("{identity}:{key}");
-            let cached = if allow_cache {
-                cache.lock().unwrap_or_else(|e| e.into_inner()).get(&cache_key).cloned()
+            let cache_key = if allow_cache {
+                // Reads from the same source are shared even when two profiles have different other mods.
+                let identity = if op == "read" {
+                    self.source(path)
+                        .map(|source| {
+                            let input = if source.is_dir() { source.join(path) } else { source.to_path_buf() };
+                            format!("{}:{}", source.to_string_lossy(), crate::dependencies::input_stamp(&[input]))
+                        })
+                        .unwrap_or_else(|| stack_stamp.clone())
+                } else {
+                    stack_stamp.clone()
+                };
+                let key_str = format!("{identity}:{key}");
+                let cached = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key_str).cloned();
+                if let Some(value) = cached {
+                    VERIFIED_HITS.fetch_add(1, Ordering::Relaxed);
+                    self.recorder.record(op, path, value);
+                    continue;
+                }
+                Some(key_str)
             } else {
                 None
             };
-            if let Some(value) = cached {
-                VERIFIED_HITS.fetch_add(1, Ordering::Relaxed);
-                self.recorder.record(op, path, value);
-                continue;
-            }
             VERIFIED_READS.fetch_add(1, Ordering::Relaxed);
             let bytes = match op {
                 "read" => self.read(path)?.map_or(0, |v| v.len()),
@@ -300,7 +301,9 @@ impl GameFiles {
                 _ => return Ok(false),
             };
             VERIFIED_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
-            if let Some(value) = self.recorder.value(key) {
+            if let Some(cache_key) = cache_key
+                && let Some(value) = self.recorder.value(key)
+            {
                 let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
                 if cache.len() >= 200_000 {
                     cache.clear();

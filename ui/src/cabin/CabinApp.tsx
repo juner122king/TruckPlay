@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { IS_DEMO, isInHost, postToHost } from '../shared/host'
 import { appleMusicPlayer } from './apps/music/pauseWithGame'
 import { BRIGHTNESS_STEP, createMediaCoordinator, type MediaCoordinator, stepped } from './apps/media/coordinator'
@@ -14,8 +14,10 @@ import { safariPlayer } from './apps/safari/pauseWithGame'
 import { AppScreen } from './apps/AppScreen'
 import { startClusterBridgeSync } from './apps/cluster/useClusterBridgeSync'
 import { BootScreen } from './boot/BootScreen'
-import { Dashboard } from './dashboard/Dashboard'
 import { Home } from './home/Home'
+
+const loadDashboard = () => import('./dashboard/Dashboard').then((m) => ({ default: m.Dashboard }))
+const Dashboard = lazy(loadDashboard)
 import { followTruckersMp } from './maps/truckersmp'
 import { logGuidance } from './maps/guidanceLog'
 import { routeClicksDuringTransitions } from './shell/clickThrough'
@@ -66,6 +68,13 @@ export function CabinApp() {
     useCabin.setState({ power: { phase: 'on', since: performance.now(), observed: true } })
   }, [devAutoPower, phase])
   useEffect(() => connectHost(), [])
+  // Pre-warm Dashboard (and its MapLibre chunk) in the background after BootScreen first paint.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadDashboard()
+    }, 800)
+    return () => clearTimeout(timer)
+  }, [])
   // Centralized media arbitration: one player at a time, game pause/return fades, truck power-off hard stop,
   // and in-game media keybinds (apps/media/coordinator.ts).
   useEffect(() => {
@@ -229,7 +238,11 @@ function RouteScreen({ route }: { route: Route }) {
     case 'home':
       return <Home />
     case 'dashboard':
-      return <Dashboard />
+      return (
+        <Suspense fallback={null}>
+          <Dashboard />
+        </Suspense>
+      )
     case 'app':
       return <AppScreen app={route.app} />
   }

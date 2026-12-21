@@ -2399,8 +2399,11 @@ export const AssistCanvas = memo(function AssistCanvas({ state, preview = false 
       lastTs = ts
       lastDrawTs = ts
 
-      const w = preview ? 720 : Math.max(800, Math.round(s.profile.width || 1600))
-      const h = preview ? 270 : Math.max(400, Math.round(s.profile.height || 600))
+      const baseW = preview ? 720 : Math.max(800, Math.round(s.profile.width || 1600))
+      const baseH = preview ? 270 : Math.max(400, Math.round(s.profile.height || 600))
+      const liteScale = !preview && s.lite ? 0.75 : 1
+      const w = Math.round(baseW * liteScale)
+      const h = Math.round(baseH * liteScale)
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w
         canvas.height = h
@@ -3397,9 +3400,12 @@ export const AssistCanvas = memo(function AssistCanvas({ state, preview = false 
 
       if (preview) return
 
-      // Stop rAF loop while game is continuously paused; `kickRef` resumes immediately on unpause or state change.
-      if (t.paused) {
-        const key = `${t.x}:${t.y}:${t.z}:${t.heading}:${t.pitch}:${t.steering ?? 0}:${s.routeId ?? ''}:${s.routeNext}:${assistLiveRef.version}:${tileVersionRef.current}:${accent}:${night ? 1 : 0}`
+      // Stop rAF loop while game is paused or ego vehicle is completely stationary in live mode;
+      // `kickRef` resumes immediately on unpause, motion, traffic, or any state change.
+      const stationary =
+        !s.devPreview && Math.abs(t.speed || 0) < 0.05 && !t.leftBlinker && !t.rightBlinker && !t.hazardWarning
+      if (t.paused || stationary) {
+        const key = `${t.x.toFixed(2)}:${t.y.toFixed(2)}:${t.z.toFixed(2)}:${t.heading.toFixed(4)}:${t.pitch.toFixed(4)}:${(t.steering ?? 0).toFixed(3)}:${s.routeId ?? ''}:${s.routeNext}:${assistLiveRef.version}:${tileVersionRef.current}:${accent}:${night ? 1 : 0}:${s.lite ? 1 : 0}`
         if (pausedDrawnKey === key) return
         pausedDrawnKey = key
         return

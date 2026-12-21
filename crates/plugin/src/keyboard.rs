@@ -115,6 +115,10 @@ unsafe extern "system" fn get_async_key_state(key: i32) -> i16 {
     unsafe {
         let original: GetKeyStateFn = std::mem::transmute(ORIG_GET_ASYNC_KEY_STATE.load(Ordering::Acquire));
         let mut state = original(key);
+        // Fast path: when the real key is up and no synthetic action is running, zeroing is a no-op.
+        if state == 0 && !game_action::is_active() {
+            return 0;
+        }
         // Our own calls (inside `guarded`) get the real state.
         guarded(|| {
             if game_action::synthetic_vk_down(key as u32) {
@@ -134,6 +138,9 @@ unsafe extern "system" fn get_key_state(key: i32) -> i16 {
     unsafe {
         let original: GetKeyStateFn = std::mem::transmute(ORIG_GET_KEY_STATE.load(Ordering::Acquire));
         let mut state = original(key);
+        if state == 0 && !game_action::is_active() {
+            return 0;
+        }
         guarded(|| {
             if game_action::synthetic_vk_down(key as u32) {
                 state = -32768i16;

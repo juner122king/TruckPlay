@@ -755,6 +755,7 @@ pub fn add_service(dir: &Path, rings: &[&Vec<[f64; 3]>]) -> std::io::Result<(usi
     let round = |p: &Spot| [(f64::from(p.x) / f64::from(FINE)).round() as i64, (f64::from(p.y) / f64::from(FINE)).round() as i64];
     let mut written = 0;
     let mut bytes = 0u64;
+    let mut created_dirs = std::collections::HashSet::<u32>::new();
     for ((x, y), list) in in_tile {
         let to_tile = TileGrid::new(x, y);
         let here: Vec<Ring> = list.iter().map(|&ring| rings[ring as usize].iter().map(|p| to_tile.spot(p[0], p[2])).collect()).collect();
@@ -768,7 +769,9 @@ pub fn add_service(dir: &Path, rings: &[&Vec<[f64; 3]>]) -> std::io::Result<(usi
         let mut tile = Vec::new();
         writer.finish(&mut tile);
         let folder = dir.join(SURFACE_ZOOM.to_string()).join(x.to_string());
-        std::fs::create_dir_all(&folder)?;
+        if created_dirs.insert(x) {
+            std::fs::create_dir_all(&folder)?;
+        }
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(folder.join(format!("{y}.pbf")))?;
         std::io::Write::write_all(&mut file, &tile)?;
         written += 1;

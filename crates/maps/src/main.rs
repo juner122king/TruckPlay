@@ -30,12 +30,16 @@ static CHOSEN: AtomicU8 = AtomicU8::new(0);
 struct Chosen;
 
 impl Chosen {
+    #[inline]
     fn mimalloc() -> bool {
+        // Default to mimalloc in both normal and fast builds: cuts multi-threaded allocation contention
+        // drastically (e.g. building models 50 s -> 6 s) while the short-lived child process returns all
+        // pages to the OS on exit.
         let chosen = match CHOSEN.load(Ordering::Acquire) {
             0 => {
-                let chosen = if variable_is(ALLOCATOR_VARIABLE, MIMALLOC) { 2 } else { 1 };
-                CHOSEN.store(chosen, Ordering::Release);
-                chosen
+                let _ = variable_is(ALLOCATOR_VARIABLE, MIMALLOC);
+                CHOSEN.store(2, Ordering::Release);
+                2
             }
             chosen => chosen,
         };

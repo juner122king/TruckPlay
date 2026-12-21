@@ -421,13 +421,14 @@ pub struct DisplayInputWatcher {
     trackers: Vec<BranchTracker>,
     dinput: Option<DirectInputBackend>,
     dinput_failed: bool,
+    needs_resync: bool,
 }
 
 impl Default for DisplayInputWatcher {
     fn default() -> Self {
         let bindings = DisplayBindings::default();
         let trackers = vec![BranchTracker::default(); bindings.branches.len()];
-        Self { bindings, trackers, dinput: None, dinput_failed: false }
+        Self { bindings, trackers, dinput: None, dinput_failed: false, needs_resync: true }
     }
 }
 
@@ -438,6 +439,7 @@ impl DisplayInputWatcher {
         }
         self.bindings = bindings;
         self.trackers = vec![BranchTracker::default(); self.bindings.branches.len()];
+        self.needs_resync = true;
     }
 
     /// Polls all configured `mix display` branches and returns how many view-cycle triggers occurred this tick.
@@ -446,6 +448,15 @@ impl DisplayInputWatcher {
             return 0;
         }
         let snapshot = self.sample(now);
+        // After an idle period (game unfocused, paused, cluster off, or Layer A live), re-align baselines
+        // once without firing a spurious edge trigger.
+        if self.needs_resync {
+            self.needs_resync = false;
+            for (branch, tracker) in self.bindings.branches.iter().zip(self.trackers.iter_mut()) {
+                tracker.sync(snapshot.is_down(branch.input));
+            }
+            return 0;
+        }
         let custom_active = self.eval_custom_modifiers(&snapshot);
         let mut triggers = 0u32;
         for (branch, tracker) in self.bindings.branches.iter().zip(self.trackers.iter_mut()) {
@@ -458,15 +469,10 @@ impl DisplayInputWatcher {
         triggers
     }
 
-    /// Synchronizes current button states without firing triggers (used when paused, unfocused, or Layer A is active).
-    pub fn sync_idle(&mut self, now: Instant) {
-        if self.bindings.branches.is_empty() {
-            return;
-        }
-        let snapshot = self.sample(now);
-        for (branch, tracker) in self.bindings.branches.iter().zip(self.trackers.iter_mut()) {
-            tracker.sync(snapshot.is_down(branch.input));
-        }
+    /// Marks input baselines stale so the next active `poll` re-syncs without firing a spurious edge.
+    /// Avoids polling DirectInput, XInput, or `GetAsyncKeyState` while paused, unfocused, or idle.
+    pub fn sync_idle(&mut self, _now: Instant) {
+        self.needs_resync = true;
     }
 
     fn eval_custom_modifiers(&self, snapshot: &PolledSnapshot) -> [bool; MAX_JOY_SLOTS] {

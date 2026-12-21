@@ -37,6 +37,7 @@ use crate::gpu::Gpu;
 
 const PORT: u16 = 8765;
 const FPS_INTERVAL: Duration = Duration::from_micros(16_667);
+const CABIN_FPS_INTERVAL: Duration = Duration::from_micros(33_333);
 const FPS_JITTER: Duration = Duration::from_micros(3_000);
 const CABIN_JPEG_QUALITY: u8 = 75;
 const CLUSTER_JPEG_QUALITY: u8 = 80;
@@ -54,6 +55,7 @@ pub struct TapConfig {
     pub target_width: u32,
     pub target_height: u32,
     pub jpeg_quality: u8,
+    pub frame_interval: Duration,
     pub label: &'static str,
 }
 
@@ -62,6 +64,7 @@ impl TapConfig {
         target_width: FRAME_WIDTH,
         target_height: FRAME_HEIGHT,
         jpeg_quality: CABIN_JPEG_QUALITY,
+        frame_interval: CABIN_FPS_INTERVAL,
         label: "cabin",
     };
 
@@ -69,6 +72,7 @@ impl TapConfig {
         target_width: CLUSTER_WIDTH,
         target_height: CLUSTER_HEIGHT,
         jpeg_quality: CLUSTER_JPEG_QUALITY,
+        frame_interval: FPS_INTERVAL,
         label: "cluster",
     };
 }
@@ -1036,13 +1040,23 @@ fn sha1(input: &[u8]) -> [u8; 20] {
 #[derive(Clone, Copy)]
 struct CaptureSchedule {
     due: Instant,
+    interval: Duration,
     last_frame: u64,
     had_viewers: bool,
 }
 
 impl CaptureSchedule {
+    #[cfg(test)]
     fn new(now: Instant) -> Self {
-        Self { due: now, last_frame: 0, had_viewers: false }
+        Self::new_with_interval(now, FPS_INTERVAL)
+    }
+
+    fn new_with_interval(now: Instant, interval: Duration) -> Self {
+        Self { due: now, interval, last_frame: 0, had_viewers: false }
+    }
+
+    fn set_interval(&mut self, interval: Duration) {
+        self.interval = interval;
     }
 
     fn ready(&mut self, has_viewers: bool, closed: bool, frame_seq: u64, now: Instant) -> bool {
@@ -1060,10 +1074,10 @@ impl CaptureSchedule {
     }
 
     fn sent(&mut self, frame_seq: u64, now: Instant) {
-        if !self.had_viewers || now >= self.due + FPS_INTERVAL {
-            self.due = now + FPS_INTERVAL;
+        if !self.had_viewers || now >= self.due + self.interval {
+            self.due = now + self.interval;
         } else {
-            self.due += FPS_INTERVAL;
+            self.due += self.interval;
         }
         self.last_frame = frame_seq;
         self.had_viewers = true;
@@ -1162,6 +1176,7 @@ impl Tap {
                 };
                 let mut rgb = Vec::new();
                 let mut wic_logged_fallback = false;
+                let mut last_jpeg_cap: usize = 128 * 1024;
                 let mut stat_start = Instant::now();
                 let mut stat_frames = 0u64;
                 let mut stat_encode = Duration::ZERO;
@@ -1174,7 +1189,7 @@ impl Tap {
                         continue;
                     }
                     let t0 = Instant::now();
-                    let mut jpeg = Vec::with_capacity(128 * 1024);
+                    let mut jpeg = Vec::with_capacity(last_jpeg_cap);
                     let wic_ok = match wic.as_mut() {
                         Some(encoder) => match encoder.encode(
                             &bgra,
@@ -1210,6 +1225,7 @@ impl Tap {
                             .is_ok()
                     };
                     if encoded {
+                        last_jpeg_cap = last_jpeg_cap.max(jpeg.len()).min(1024 * 1024);
                         stat_encode += t0.elapsed();
                         stat_frames += 1;
                         encode_hub.publish(jpeg);
@@ -1234,10 +1250,17 @@ impl Tap {
             free,
             free_sender: free_tx,
             frames,
-            schedule: Cell::new(CaptureSchedule::new(Instant::now())),
+            schedule: Cell::new(CaptureSchedule::new_with_interval(Instant::now(), config.frame_interval)),
             read_worker,
             jpeg_worker,
         })
+    }
+
+    pub fn set_max_fps(&self, fps: u32) {
+        let clamped = fps.clamp(15, 60);
+        let mut schedule = self.schedule.get();
+        schedule.set_interval(Duration::from_micros(1_000_000 / u64::from(clamped)));
+        self.schedule.set(schedule);
     }
 
     pub fn failed(&self) -> bool {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { LaneHint } from '../../shared/host'
 import { formatTripDistance } from '../../shared/format'
 import {
+  effectiveNavigationDistance,
   gameGuidanceDistancesOf,
   guidanceDistancesOf,
   guidanceFor,
@@ -249,6 +250,25 @@ describe('game-scaled card guidance distances', () => {
     for (const navigationDistance of [0, -1, NaN, Infinity])
       expect(guidanceFor({ ...state, telemetry: { ...state.telemetry!, navigationDistance } })).toBeNull()
     for (const routeNext of [-1, 0.5, NaN, Infinity]) expect(guidanceFor({ ...state, routeNext })).toBeNull()
+  })
+
+  it('falls back to route remaining distance only while paused so newly set routes show navigation UI immediately', () => {
+    const state = stateOf(3, 0)
+    const pausedZero: GuidanceState = {
+      ...state,
+      routeNext: 0,
+      telemetry: { ...state.telemetry!, navigationDistance: 0, paused: true },
+    }
+    expect(effectiveNavigationDistance(pausedZero)).toBe(state.route!.distances[0])
+    expect(guidanceFor(pausedZero)).not.toBeNull()
+
+    const runningZero: GuidanceState = {
+      ...state,
+      routeNext: 0,
+      telemetry: { ...state.telemetry!, navigationDistance: 0, paused: false },
+    }
+    expect(effectiveNavigationDistance(runningZero)).toBe(0)
+    expect(guidanceFor(runningZero)).toBeNull()
   })
 })
 

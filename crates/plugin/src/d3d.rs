@@ -369,20 +369,55 @@ struct DummyFunctions {
 /// How long the probe may take to say where the functions are (it makes a device: well under a second).
 const PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The functions to hook, as the probe beside the plugin found them in its own process, each resolved in the game's
-/// copy of its DLL (the same file: `westplay_shared::probe::resolve`).
+/// The functions to hook, as cached on disk (validated by exact DLL path, PE `TimeDateStamp`, and `SizeOfImage`
+/// via `probe::resolve`) or as the probe beside the plugin finds them in its own process.
 fn probed_functions() -> Result<DummyFunctions, String> {
     use westplay_shared::probe;
+    let cache_path = crate::log::log_dir().parent().map(|p| p.join("cache").join("probe_rva.txt"));
+    if let Some(ref cp) = cache_path
+        && let Ok(text) = std::fs::read_to_string(cp)
+        && let Ok(found) = probe::parse(&text)
+        && let Ok(funcs) = resolve_probed(&found)
+    {
+        log!(
+            "probe: loaded cached offsets (Present at +{:#x}, swapchain vtable at +{:#x})",
+            found["present"].offset,
+            found["swapchain_vtable"].offset
+        );
+        return Ok(funcs);
+    }
     let plugin = probe::locate(probed_functions as *const () as usize).ok_or("the plugin's own file not found")?;
     let path = std::path::Path::new(&plugin.module).with_file_name(probe::FILE_NAME);
     if !path.is_file() {
         return Err(format!("no {} beside the plugin", probe::FILE_NAME));
     }
-    probe_at(&path)
+    let (funcs, raw_output) = probe_at(&path)?;
+    if let Some(ref cp) = cache_path {
+        if let Some(parent) = cp.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(cp, &raw_output);
+    }
+    Ok(funcs)
+}
+
+fn resolve_probed(found: &HashMap<String, westplay_shared::probe::Located>) -> Result<DummyFunctions, String> {
+    use westplay_shared::probe;
+    let at = |name: &str| probe::resolve(&found[name]).map_err(|why| format!("{name}: {why}"));
+    Ok(DummyFunctions {
+        create_texture2d: at("create_texture2d")?,
+        create_shader_resource_view: at("create_shader_resource_view")?,
+        ps_set_shader_resources: at("ps_set_shader_resources")?,
+        om_set_render_targets: at("om_set_render_targets")?,
+        om_set_render_targets_and_uavs: at("om_set_render_targets_and_uavs")?,
+        present: at("present")?,
+        present1: at("present1")?,
+        swapchain_vtable: at("swapchain_vtable")?,
+    })
 }
 
 /// The functions to hook, as the probe at `path` finds them, resolved here.
-fn probe_at(path: &std::path::Path) -> Result<DummyFunctions, String> {
+fn probe_at(path: &std::path::Path) -> Result<(DummyFunctions, String), String> {
     use std::io::Read;
     use std::os::windows::process::CommandExt;
     use westplay_shared::probe;
@@ -422,23 +457,14 @@ fn probe_at(path: &std::path::Path) -> Result<DummyFunctions, String> {
         return Err(format!("it ended with {status}: {}", why.trim()));
     }
     let found = probe::parse(&output)?;
-    let at = |name: &str| probe::resolve(&found[name]).map_err(|why| format!("{name}: {why}"));
+    let funcs = resolve_probed(&found)?;
     log!(
         "probe: dxgi.dll's Present at +{:#x}, its swap chain vtable at +{:#x}, in {:.0} ms",
         found["present"].offset,
         found["swapchain_vtable"].offset,
         started.elapsed().as_secs_f64() * 1000.0
     );
-    Ok(DummyFunctions {
-        create_texture2d: at("create_texture2d")?,
-        create_shader_resource_view: at("create_shader_resource_view")?,
-        ps_set_shader_resources: at("ps_set_shader_resources")?,
-        om_set_render_targets: at("om_set_render_targets")?,
-        om_set_render_targets_and_uavs: at("om_set_render_targets_and_uavs")?,
-        present: at("present")?,
-        present1: at("present1")?,
-        swapchain_vtable: at("swapchain_vtable")?,
-    })
+    Ok((funcs, output))
 }
 
 /// Creates a hidden window + D3D11 device + swap chain and returns the functions to hook (without the probe: it
@@ -587,7 +613,12 @@ unsafe extern "system" fn ps_set_shader_resources_hook(
     // the trampoline was stored before the hooks were switched on (`install`, then `enable_all`), so it's
     // the original function, called with the game's arguments as they came.
     unsafe {
-        if !views.is_null() && count > 0 && count <= 128 && screens::wants_srv_hook() {
+        if !views.is_null()
+            && count > 0
+            && count <= 128
+            && screens::wants_srv_hook()
+            && screens::needs_srv_guarded(count, views)
+        {
             guarded(|| screens::on_set_shader_resources(this, count, views));
         }
         let original: PSSetShaderResourcesFn =
@@ -612,7 +643,9 @@ unsafe extern "system" fn om_set_render_targets_hook(
             screens::clear_render_target();
         } else {
             let first = *views;
-            guarded(|| screens::on_set_render_target(first));
+            if !screens::try_set_render_target_cached(first) {
+                guarded(|| screens::on_set_render_target(first));
+            }
         }
         let original: OMSetRenderTargetsFn = std::mem::transmute(ORIG_OM_SET_RENDER_TARGETS.load(Ordering::Acquire));
         original(this, count, views, depth_stencil)
@@ -642,7 +675,9 @@ unsafe extern "system" fn om_set_render_targets_and_uavs_hook(
                 screens::clear_render_target();
             } else {
                 let first = *views;
-                guarded(|| screens::on_set_render_target(first));
+                if !screens::try_set_render_target_cached(first) {
+                    guarded(|| screens::on_set_render_target(first));
+                }
             }
         }
         let original: OMSetRenderTargetsAndUavsFn =
@@ -812,6 +847,7 @@ unsafe fn on_present(swapchain: *mut c_void) {
         let frame = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
         let shown = game_shown();
         screens::on_frame(frame, shown);
+        screens::sync_shared_frames(swapchain);
         // The interaction key's toggle, then the keybinds (which may need it), then synthetic phone actions.
         crate::input::on_frame();
         crate::keybinds::on_frame(shown);
@@ -1023,7 +1059,7 @@ mod tests {
             .join("../../target/debug")
             .join(westplay_shared::probe::FILE_NAME);
         assert!(probe.is_file(), "no probe at {}: cargo build -p westplay-probe", probe.display());
-        let probed = probe_at(&probe).unwrap();
+        let (probed, _) = probe_at(&probe).unwrap();
         // SAFETY: a throwaway device of this test's, as the plugin made one in the game before the probe.
         let here = unsafe { dummy_functions() }.unwrap();
         assert_eq!(probed.create_texture2d, here.create_texture2d);

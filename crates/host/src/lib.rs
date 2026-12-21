@@ -331,6 +331,27 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     } else {
         None
     };
+    // Prepare virtual-host directories and register mappings BEFORE navigating so initial page scripts
+    // never race against unregistered `westplay.maps` / `westplay.customize` origins.
+    let maps_dir = config.data_dir.join("maps");
+    let customize_dir = config.data_dir.join(customize::FOLDER);
+    let music_covers = config.data_dir.join("music-covers");
+    let safari_pictures = config.data_dir.join("safari-tabs");
+    for dir in [&maps_dir, &customize_dir, &music_covers, &safari_pictures] {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    webview.map_folder_to_any_page("westplay.maps", &maps_dir)?;
+    webview.map_folder_to_any_page("westplay.customize", &customize_dir)?;
+    webview.map_folder_to_any_page(music_folder::COVERS_HOST, &music_covers)?;
+    webview.map_folder_to_any_page(safari::TABS_HOST, &safari_pictures)?;
+    let music_watch = music_folder::FolderWatch::start(music_covers);
+    let map_watch = maps::MapWatch::start(
+        maps_dir.clone(),
+        config.game.clone(),
+        config.settings.clone(),
+        config.map_builder.clone(),
+    );
+
     match &config.content {
         Content::Url(url) => webview.navigate(url)?,
         Content::Html(html) => webview.navigate_to_string(html)?,
@@ -346,36 +367,12 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         Content::Html(_) => String::new(),
         Content::Folder { .. } => "westplay.cabin".to_string(),
     });
-    // The player's maps, built from their game (maps.rs), for the cab's Maps app.
-    let maps_dir = config.data_dir.join("maps");
-    let _ = std::fs::create_dir_all(&maps_dir);
-    webview.map_folder_to_any_page("westplay.maps", &maps_dir)?;
-    // The player's own wallpapers and icon sets (customize.rs), listed off this thread: deciding whether an
-    // image is dark or light decodes it, which mustn't hold the screen up.
-    let customize_dir = config.data_dir.join(customize::FOLDER);
-    let _ = std::fs::create_dir_all(&customize_dir);
-    webview.map_folder_to_any_page("westplay.customize", &customize_dir)?;
-    // Player: the game's music folder, listed off this thread (music_folder.rs); its songs' covers for the page.
-    let music_covers = config.data_dir.join("music-covers");
-    let _ = std::fs::create_dir_all(&music_covers);
-    webview.map_folder_to_any_page(music_folder::COVERS_HOST, &music_covers)?;
-    let music_watch = music_folder::FolderWatch::start(music_covers);
-    // Safari: its tabs' pictures for its tab overview (safari.rs).
-    let safari_pictures = config.data_dir.join("safari-tabs");
-    let _ = std::fs::create_dir_all(&safari_pictures);
-    webview.map_folder_to_any_page(safari::TABS_HOST, &safari_pictures)?;
     // The folders and their media as last listed (sent again when the page reloads).
     let mut music_folders = music_folder::Folders::default();
     let mut music_listing: Option<String> = None;
     let (customize_list, customize_listed) = std::sync::mpsc::channel::<String>();
     let mut customize_posted: Option<u64> = None;
     let mut customize_message: Option<String> = None;
-    let map_watch = maps::MapWatch::start(
-        maps_dir.clone(),
-        config.game.clone(),
-        config.settings.clone(),
-        config.map_builder.clone(),
-    );
     let mut map_shown: (Option<String>, Option<u64>) = (None, None);
     let mut status = Status {
         webview_version: webview.version.clone(),
@@ -390,6 +387,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut last_check = Instant::now() - Duration::from_secs(10);
     let mut last_stats = Instant::now();
     let mut last_telemetry_post = Instant::now();
+    let mut last_telemetry_sent_at = Instant::now() - Duration::from_secs(1);
     // TruckersMP's players around the player (the plugin's, from TruckersMP's SDK), as last sent: the game
     // frame they're from, and when that was last sent.
     let mut nearby_sent: Option<u64> = None;
@@ -581,10 +579,15 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut safari: Option<safari::Safari> = None;
     let mut safari_tabs: std::collections::BTreeMap<u32, String> = std::collections::BTreeMap::new();
     let mut safari_playing = false;
+    let mut safari_idle_since: Option<Instant> = None;
+    let mut cab_idle_since: Option<Instant> = None;
+    let mut cab_suspended = false;
     // The settings generation last applied (`None`: apply them once at startup).
     let mut applied_settings = None;
     let mut effective_lite = config.settings.get().graphics.performance == settings::PerformanceMode::Lite;
     let mut low_fps_windows: u8 = 0;
+    let mut recover_fps_windows: u8 = 0;
+    let mut auto_degraded = false;
     let mut last_cab_update = Instant::now();
     // Each keybind's presses the page was told of (`PluginBlock::keybind_presses`).
     let mut keybind_presses =
@@ -1106,19 +1109,30 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 meter.second(now, sample, &webview, &profiles);
                 if let Some(snap) = meter.take_latest_snapshot() {
                     if snap.game_fps > 1.0
-                        && snap.game_fps < 40.0
+                        && snap.game_fps < 42.0
                         && snap.gpu_busy_percent.is_none_or(|pct| pct >= 85.0)
                     {
                         low_fps_windows = low_fps_windows.saturating_add(1);
-                    } else if snap.game_fps >= 52.0 {
+                        recover_fps_windows = 0;
+                        if low_fps_windows >= 2 {
+                            auto_degraded = true;
+                        }
+                    } else if snap.game_fps >= 55.0 && snap.gpu_busy_percent.is_none_or(|pct| pct < 75.0) {
+                        recover_fps_windows = recover_fps_windows.saturating_add(1);
                         low_fps_windows = 0;
+                        if recover_fps_windows >= 3 {
+                            auto_degraded = false;
+                        }
+                    } else {
+                        low_fps_windows = 0;
+                        recover_fps_windows = 0;
                     }
                 }
                 let perf_mode = cur_settings.graphics.performance;
                 let desired_lite = match perf_mode {
                     settings::PerformanceMode::Lite => true,
                     settings::PerformanceMode::Quality => false,
-                    settings::PerformanceMode::Auto => meter.low_end_renderer() || low_fps_windows >= 2,
+                    settings::PerformanceMode::Auto => meter.low_end_renderer() || auto_degraded,
                 };
                 if desired_lite != effective_lite {
                     effective_lite = desired_lite;
@@ -1129,6 +1143,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     );
                     if let Some(pipeline) = &pipeline {
                         pipeline.capture.set_max_fps(if effective_lite { capture::LITE_FPS } else { capture::MAX_FPS });
+                    }
+                    if let Some(tap) = &cluster_tap {
+                        tap.set_max_fps(if effective_lite { 30 } else { 60 });
                     }
                     cluster_host.set_max_fps(effective_lite);
                     let settings_msg = settings_message(&cur_settings, effective_lite);
@@ -1257,10 +1274,13 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             effective_lite = match graphics.performance {
                 settings::PerformanceMode::Lite => true,
                 settings::PerformanceMode::Quality => false,
-                settings::PerformanceMode::Auto => meter.low_end_renderer() || low_fps_windows >= 2,
+                settings::PerformanceMode::Auto => meter.low_end_renderer() || auto_degraded,
             };
             if let Some(pipeline) = &pipeline {
                 pipeline.capture.set_max_fps(if effective_lite { capture::LITE_FPS } else { capture::MAX_FPS });
+            }
+            if let Some(tap) = &cluster_tap {
+                tap.set_max_fps(if effective_lite { 30 } else { 60 });
             }
             cluster_host.set_max_fps(effective_lite);
             host.cluster_enabled.store(u32::from(current_settings.cluster.enabled), Ordering::Release);
@@ -1317,7 +1337,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         Err(e) => error = Some(format!("LAN capture: {e}")),
                     }
                 }
-                if error.is_none() && cluster_host.is_running() && cluster_tap.is_none() {
+                if error.is_none() && cluster_host.is_running() && cluster_tap.is_none() && server.has_cluster_viewers() {
                     match lan::Tap::new(
                         &pipeline.gpu,
                         westplay_shared::cluster::CLUSTER_WIDTH,
@@ -1325,7 +1345,10 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         lan::TapConfig::CLUSTER,
                         server.cluster_shared(),
                     ) {
-                        Ok(created) => cluster_tap = Some(created),
+                        Ok(created) => {
+                            created.set_max_fps(if effective_lite { 30 } else { 60 });
+                            cluster_tap = Some(created);
+                        }
                         Err(e) => error = Some(format!("LAN cluster capture: {e}")),
                     }
                 }
@@ -1540,7 +1563,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             music_listing = Some(listing);
         }
 
-        for message in webview.take_page_messages() {
+        let page_messages = webview.take_page_messages();
+        let had_page_messages = !page_messages.is_empty();
+        for message in page_messages {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) else {
                 continue;
             };
@@ -2026,6 +2051,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 }
                 None => {}
             }
+        }
+        if had_page_messages {
             sync_media_resources!(now);
         }
         if let Some(answer) = game_actions.answer(&bridge.bridge().game_action, now) {
@@ -2152,11 +2179,43 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         follow.answered = None;
                     }
                 }
-            } else if now.saturating_duration_since(since) >= Duration::from_secs(6) {
-                // The game took it, but its route can't be read in a game run as administrator: said so.
-                let answer = if game_elevated { "elevated" } else { "noAnswer" };
-                let _ = webview.post_raw(&followed_message(follow.id, false, answer));
-                following = None;
+            } else {
+                let waited = now.saturating_duration_since(since);
+                let handed = follow.handover.handed().len();
+                let empty_after_via =
+                    !game_elevated && handed > 0 && route_uids.is_none() && waited >= Duration::from_millis(1500);
+                if empty_after_via || waited >= Duration::from_secs(6) {
+                    // The plugin already returned `Done`, so if the route went empty (fast 1.5 s rollback) or
+                    // readback stayed unchanged for 6 s (and the game isn't elevated), fall back to the destination
+                    // without handover waypoints so a bad via node cannot leave the game's route stuck empty.
+                    let answer = if game_elevated {
+                        "elevated"
+                    } else if handed > 0 {
+                        let picked = follow.handover.picked();
+                        let end = picked[picked.len() - 1];
+                        let block = &bridge.bridge().route;
+                        held_vias.clear();
+                        log!(
+                            "route handed over: plugin accepted ({handed} waypoint(s)), but route readback did not settle within {:.1} s (have_route={}); clearing handover waypoints",
+                            waited.as_secs_f32(),
+                            route_uids.is_some()
+                        );
+                        let _ = route_changes.ask(
+                            block,
+                            follow.id | FOLLOWING,
+                            westplay_shared::RouteAction::Follow,
+                            end,
+                            &[],
+                            now,
+                        );
+                        "ownWay"
+                    } else {
+                        log!("route handed over: plugin accepted, but no route readback arrived within 6 s");
+                        "noAnswer"
+                    };
+                    let _ = webview.post_raw(&followed_message(follow.id, false, answer));
+                    following = None;
+                }
             }
         }
 
@@ -2175,21 +2234,21 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     failed.close(&stage);
                 }
                 youtube_message = None;
-                let _ = webview.post_json(&youtube::state_message(None));
+                let _ = webview.post_media_json(&youtube::state_message(None), now);
             } else {
                 // Every answer, and how the player plays now.
                 let mut state = None;
                 for report in player.take_reports() {
                     match report {
                         youtube::Report::Spectrum(bars) => {
-                            let _ = webview.post_json(&speakers::spectrum_message(&bars));
+                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
                         }
                         youtube::Report::Answer(answer) => {
-                            let _ = webview.post_json(&youtube::answer_message(&answer));
+                            let _ = webview.post_media_json(&youtube::answer_message(&answer), now);
                         }
                         youtube::Report::Account(account) => {
                             let message = youtube::account_message(&account);
-                            let _ = webview.post_json(&message);
+                            let _ = webview.post_media_json(&message, now);
                             youtube_account_message = Some(message);
                             if status.youtube_signed_in != Some(account.signed_in) {
                                 status.youtube_signed_in = Some(account.signed_in);
@@ -2197,7 +2256,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             }
                         }
                         youtube::Report::SignInWindow(open) => {
-                            let _ = webview.post_json(&youtube::sign_in_message(open));
+                            let _ = webview.post_media_json(&youtube::sign_in_message(open), now);
                             youtube_window_open = open;
                             status.youtube_signing_in = youtube_window_open || youtube_confirming;
                             (config.on_status)(&status);
@@ -2244,7 +2303,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 }
                 if let Some(state) = state {
                     let message = youtube::state_message(Some(&state));
-                    let _ = webview.post_json(&message);
+                    let _ = webview.post_media_json(&message, now);
                     youtube_message = Some(message);
                 }
             }
@@ -2270,14 +2329,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 status.bilibili_signed_in = None;
                 status.bilibili_signing_in = false;
                 (config.on_status)(&status);
-                let _ = webview.post_json(&bilibili::state_message(None, false));
-                let _ = webview.post_json(&bilibili::playback_message(None));
+                let _ = webview.post_media_json(&bilibili::state_message(None, false), now);
+                let _ = webview.post_media_json(&bilibili::playback_message(None), now);
             } else {
                 let mut state_changed = false;
                 for report in player.take_reports() {
                     match report {
                         bilibili::Report::Spectrum(bars) => {
-                            let _ = webview.post_json(&speakers::spectrum_message(&bars));
+                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
                         }
                         bilibili::Report::State(state) => {
                             if status.bilibili_signed_in != Some(state.signed_in) {
@@ -2294,7 +2353,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             state_changed = true;
                         }
                         bilibili::Report::Answer(answer) => {
-                            let _ = webview.post_json(&bilibili::answer_message(&answer));
+                            let _ = webview.post_media_json(&bilibili::answer_message(&answer), now);
                         }
                         bilibili::Report::Playback(playback) => {
                             let heard = playback.as_ref().map(|pb| play_log::Heard {
@@ -2310,14 +2369,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 log!("{line}");
                             }
                             let message = bilibili::playback_message(playback.as_ref());
-                            let _ = webview.post_json(&message);
+                            let _ = webview.post_media_json(&message, now);
                             bilibili_playback = playback.as_ref().map(|_| message);
                         }
                     }
                 }
                 if state_changed {
                     let signing_in = bilibili_window_open || bilibili_confirming;
-                    let _ = webview.post_json(&bilibili::state_message(bilibili_state.as_ref(), signing_in));
+                    let _ = webview.post_media_json(&bilibili::state_message(bilibili_state.as_ref(), signing_in), now);
                 }
             }
         }
@@ -2343,14 +2402,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 status.ximalaya_signed_in = None;
                 status.ximalaya_signing_in = false;
                 (config.on_status)(&status);
-                let _ = webview.post_json(&ximalaya::state_message(None, false));
-                let _ = webview.post_json(&ximalaya::playback_message(None));
+                let _ = webview.post_media_json(&ximalaya::state_message(None, false), now);
+                let _ = webview.post_media_json(&ximalaya::playback_message(None), now);
             } else {
                 let mut state_changed = false;
                 for report in player.take_reports() {
                     match report {
                         ximalaya::Report::Spectrum(bars) => {
-                            let _ = webview.post_json(&speakers::spectrum_message(&bars));
+                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
                         }
                         ximalaya::Report::State(state) => {
                             if status.ximalaya_signed_in != Some(state.signed_in) {
@@ -2367,7 +2426,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             state_changed = true;
                         }
                         ximalaya::Report::Answer(answer) => {
-                            let _ = webview.post_json(&ximalaya::answer_message(&answer));
+                            let _ = webview.post_media_json(&ximalaya::answer_message(&answer), now);
                         }
                         ximalaya::Report::Playback(playback) => {
                             let heard = playback.as_ref().map(|pb| play_log::Heard {
@@ -2391,14 +2450,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 ximalaya_last_error = next_error;
                             }
                             let message = ximalaya::playback_message(playback.as_ref());
-                            let _ = webview.post_json(&message);
+                            let _ = webview.post_media_json(&message, now);
                             ximalaya_playback = Some(message);
                         }
                     }
                 }
                 if state_changed {
                     let signing_in = ximalaya_window_open || ximalaya_confirming;
-                    let _ = webview.post_json(&ximalaya::state_message(ximalaya_state.as_ref(), signing_in));
+                    let _ = webview.post_media_json(&ximalaya::state_message(ximalaya_state.as_ref(), signing_in), now);
                 }
             }
         }
@@ -2423,14 +2482,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 status.douyin_signed_in = None;
                 status.douyin_signing_in = false;
                 (config.on_status)(&status);
-                let _ = webview.post_json(&douyin::state_message(None, false));
-                let _ = webview.post_json(&douyin::playback_message(None));
+                let _ = webview.post_media_json(&douyin::state_message(None, false), now);
+                let _ = webview.post_media_json(&douyin::playback_message(None), now);
             } else {
                 let mut state_changed = false;
                 for report in player.take_reports() {
                     match report {
                         douyin::Report::Spectrum(bars) => {
-                            let _ = webview.post_json(&speakers::spectrum_message(&bars));
+                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
                         }
                         douyin::Report::State(state) => {
                             if status.douyin_signed_in != Some(state.signed_in) {
@@ -2447,7 +2506,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             state_changed = true;
                         }
                         douyin::Report::Answer(answer) => {
-                            let _ = webview.post_json(&douyin::answer_message(&answer));
+                            let _ = webview.post_media_json(&douyin::answer_message(&answer), now);
                         }
                         douyin::Report::Playback(playback) => {
                             let heard = playback.as_ref().map(|pb| play_log::Heard {
@@ -2463,14 +2522,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 log!("{line}");
                             }
                             let message = douyin::playback_message(playback.as_ref());
-                            let _ = webview.post_json(&message);
+                            let _ = webview.post_media_json(&message, now);
                             douyin_playback = Some(message);
                         }
                     }
                 }
                 if state_changed {
                     let signing_in = douyin_window_open || douyin_confirming;
-                    let _ = webview.post_json(&douyin::state_message(douyin_state.as_ref(), signing_in));
+                    let _ = webview.post_media_json(&douyin::state_message(douyin_state.as_ref(), signing_in), now);
                 }
             }
         }
@@ -2495,14 +2554,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 status.hongguo_signed_in = None;
                 status.hongguo_signing_in = false;
                 (config.on_status)(&status);
-                let _ = webview.post_json(&hongguo::state_message(None, false));
-                let _ = webview.post_json(&hongguo::playback_message(None));
+                let _ = webview.post_media_json(&hongguo::state_message(None, false), now);
+                let _ = webview.post_media_json(&hongguo::playback_message(None), now);
             } else {
                 let mut state_changed = false;
                 for report in player.take_reports() {
                     match report {
                         hongguo::Report::Spectrum(bars) => {
-                            let _ = webview.post_json(&speakers::spectrum_message(&bars));
+                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
                         }
                         hongguo::Report::State(state) => {
                             if status.hongguo_signed_in != Some(state.signed_in) {
@@ -2519,7 +2578,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             state_changed = true;
                         }
                         hongguo::Report::Answer(answer) => {
-                            let _ = webview.post_json(&hongguo::answer_message(&answer));
+                            let _ = webview.post_media_json(&hongguo::answer_message(&answer), now);
                         }
                         hongguo::Report::Playback(playback) => {
                             let heard = playback.as_ref().map(|pb| play_log::Heard {
@@ -2535,14 +2594,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 log!("{line}");
                             }
                             let message = hongguo::playback_message(playback.as_ref());
-                            let _ = webview.post_json(&message);
+                            let _ = webview.post_media_json(&message, now);
                             hongguo_playback = playback.as_ref().map(|_| message);
                         }
                     }
                 }
                 if state_changed {
                     let signing_in = hongguo_window_open || hongguo_confirming;
-                    let _ = webview.post_json(&hongguo::state_message(hongguo_state.as_ref(), signing_in));
+                    let _ = webview.post_media_json(&hongguo::state_message(hongguo_state.as_ref(), signing_in), now);
                 }
             }
         }
@@ -2567,14 +2626,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 status.netease_signed_in = None;
                 status.netease_signing_in = false;
                 (config.on_status)(&status);
-                let _ = webview.post_json(&netease::state_message(None, false));
-                let _ = webview.post_json(&netease::playback_message(None));
+                let _ = webview.post_media_json(&netease::state_message(None, false), now);
+                let _ = webview.post_media_json(&netease::playback_message(None), now);
             } else {
                 let mut state_changed = false;
                 for report in player.take_reports() {
                     match report {
                         netease::Report::Spectrum(bars) => {
-                            let _ = webview.post_json(&speakers::spectrum_message(&bars));
+                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
                         }
                         netease::Report::State(state) => {
                             if status.netease_signed_in != Some(state.signed_in) {
@@ -2591,7 +2650,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             state_changed = true;
                         }
                         netease::Report::Answer(answer) => {
-                            let _ = webview.post_json(&netease::answer_message(&answer));
+                            let _ = webview.post_media_json(&netease::answer_message(&answer), now);
                         }
                         netease::Report::Playback(playback) => {
                             let heard = playback.as_ref().map(|pb| play_log::Heard {
@@ -2607,14 +2666,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 log!("{line}");
                             }
                             let message = netease::playback_message(playback.as_ref());
-                            let _ = webview.post_json(&message);
+                            let _ = webview.post_media_json(&message, now);
                             netease_playback = Some(message);
                         }
                     }
                 }
                 if state_changed {
                     let signing_in = netease_window_open || netease_confirming;
-                    let _ = webview.post_json(&netease::state_message(netease_state.as_ref(), signing_in));
+                    let _ = webview.post_media_json(&netease::state_message(netease_state.as_ref(), signing_in), now);
                 }
             }
         }
@@ -2639,14 +2698,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 status.qqmusic_signed_in = None;
                 status.qqmusic_signing_in = false;
                 (config.on_status)(&status);
-                let _ = webview.post_json(&qqmusic::state_message(None, false));
-                let _ = webview.post_json(&qqmusic::playback_message(None));
+                let _ = webview.post_media_json(&qqmusic::state_message(None, false), now);
+                let _ = webview.post_media_json(&qqmusic::playback_message(None), now);
             } else {
                 let mut state_changed = false;
                 for report in player.take_reports() {
                     match report {
                         qqmusic::Report::Spectrum(bars) => {
-                            let _ = webview.post_json(&speakers::spectrum_message(&bars));
+                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
                         }
                         qqmusic::Report::State(state) => {
                             if status.qqmusic_signed_in != Some(state.signed_in) {
@@ -2663,7 +2722,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             state_changed = true;
                         }
                         qqmusic::Report::Answer(answer) => {
-                            let _ = webview.post_json(&qqmusic::answer_message(&answer));
+                            let _ = webview.post_media_json(&qqmusic::answer_message(&answer), now);
                         }
                         qqmusic::Report::Playback(playback) => {
                             let heard = playback.as_ref().map(|pb| play_log::Heard {
@@ -2679,14 +2738,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 log!("{line}");
                             }
                             let message = qqmusic::playback_message(playback.as_ref());
-                            let _ = webview.post_json(&message);
+                            let _ = webview.post_media_json(&message, now);
                             qqmusic_playback = playback.as_ref().map(|_| message);
                         }
                     }
                 }
                 if state_changed {
                     let signing_in = qqmusic_window_open || qqmusic_confirming;
-                    let _ = webview.post_json(&qqmusic::state_message(qqmusic_state.as_ref(), signing_in));
+                    let _ = webview.post_media_json(&qqmusic::state_message(qqmusic_state.as_ref(), signing_in), now);
                 }
             }
         }
@@ -2711,14 +2770,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 status.apple_music_signed_in = None;
                 status.apple_music_signing_in = false;
                 (config.on_status)(&status);
-                let _ = webview.post_json(&apple_music::state_message(None, false));
-                let _ = webview.post_json(&apple_music::playback_message(None));
+                let _ = webview.post_media_json(&apple_music::state_message(None, false), now);
+                let _ = webview.post_media_json(&apple_music::playback_message(None), now);
             } else {
                 let mut state_changed = false;
                 for report in player.take_reports() {
                     match report {
                         apple_music::Report::Spectrum(bars) => {
-                            let _ = webview.post_json(&speakers::spectrum_message(&bars));
+                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
                         }
                         apple_music::Report::State(state) => {
                             if status.apple_music_signed_in != Some(state.signed_in) {
@@ -2740,7 +2799,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         }
                         // Answers and what plays go straight on to the page (never logged).
                         apple_music::Report::Answer(answer) => {
-                            let _ = webview.post_json(&apple_music::answer_message(&answer));
+                            let _ = webview.post_media_json(&apple_music::answer_message(&answer), now);
                         }
                         // Times only (never what played): for the log.
                         apple_music::Report::Timing(timing) => log!("{}", timing.line()),
@@ -2754,7 +2813,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 log!("{line}");
                             }
                             let message = apple_music::playback_message(playback.as_deref());
-                            let _ = webview.post_json(&message);
+                            let _ = webview.post_media_json(&message, now);
                             apple_music_playback = Some(message);
                         }
                     }
@@ -2766,7 +2825,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         (config.on_status)(&status);
                     }
                     let message = apple_music::state_message(apple_music_state.as_ref(), signing_in);
-                    let _ = webview.post_json(&message);
+                    let _ = webview.post_media_json(&message, now);
                 }
             }
         }
@@ -2786,12 +2845,12 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     failed.close(&stage);
                 }
                 music_player_playback = None;
-                let _ = webview.post_json(&music_folder::playback_message(None));
+                let _ = webview.post_media_json(&music_folder::playback_message(None), now);
             } else {
                 for report in player.take_reports() {
                     match report {
                         music_folder::Report::Spectrum(bars) => {
-                            let _ = webview.post_json(&speakers::spectrum_message(&bars));
+                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
                         }
                         music_folder::Report::Playback(playback) => {
                             // Times only in the log, never the song.
@@ -2804,7 +2863,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 log!("{line}");
                             }
                             let message = music_folder::playback_message(playback.as_deref());
-                            let _ = webview.post_json(&message);
+                            let _ = webview.post_media_json(&message, now);
                             music_player_playback = Some(message);
                         }
                     }
@@ -2827,7 +2886,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     safari::Report::Playing(playing) => safari_playing = *playing,
                     _ => {}
                 }
-                let _ = webview.post_json(&message);
+                let _ = webview.post_raw(&message);
             }
             if browser.failed() || players_closing {
                 if players_closing {
@@ -2836,7 +2895,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     log!("[safari] its browser failed: closed, the page opens it again");
                 }
                 for tab in browser.live() {
-                    let _ = webview.post_json(&safari::Report::LetGo { tab }.message());
+                    let _ = webview.post_raw(&safari::Report::LetGo { tab }.message());
                 }
                 if let Some(gone) = safari.take() {
                     gone.close(&stage);
@@ -2844,7 +2903,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 safari_tabs.clear();
                 if safari_playing {
                     safari_playing = false;
-                    let _ = webview.post_json(&safari::Report::Playing(false).message());
+                    let _ = webview.post_raw(&safari::Report::Playing(false).message());
                 }
             }
         }
@@ -2867,6 +2926,50 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         // Recheck actual playback and login state before making an idle page non-resident.
         if now.saturating_duration_since(last_resource_check) >= Duration::from_secs(1) {
             last_resource_check = now;
+            // Safari idle recycle: release its dedicated Chromium process tree after 3 min hidden & silent
+            // (tabs, cookies, and history remain preserved; reopening restores the active tab on demand).
+            if let Some(browser) = &safari {
+                if browser.shown().is_some() || safari_playing {
+                    safari_idle_since = None;
+                } else {
+                    let idle_since = *safari_idle_since.get_or_insert(now);
+                    if now.saturating_duration_since(idle_since) >= Duration::from_secs(180) {
+                        log!("[resources] safari idle for 3 m: recycling its browser process tree");
+                        for tab in browser.live() {
+                            let _ = webview.post_raw(&safari::Report::LetGo { tab }.message());
+                        }
+                        if let Some(gone) = safari.take() {
+                            gone.close(&stage);
+                        }
+                        safari_tabs.clear();
+                        safari_idle_since = None;
+                    }
+                }
+            } else {
+                safari_idle_since = None;
+            }
+            // Cabin WebView2 progressive suspend: when neither game, LAN cabin viewer, dev window, nor Safari
+            // needs the cabin page for 60 s, suspend it to drop active CPU/memory; resume instantly on demand.
+            let cab_needed = game_running
+                || status.game_connected
+                || _dev_window.is_some()
+                || safari.is_some()
+                || lan.as_ref().is_some_and(lan::Lan::has_cabin_viewers);
+            if cab_needed {
+                cab_idle_since = None;
+                if cab_suspended {
+                    cab_suspended = false;
+                    webview.resume();
+                    log!("[resources] cab resumed");
+                }
+            } else {
+                let idle_since = *cab_idle_since.get_or_insert(now);
+                if !cab_suspended && now.saturating_duration_since(idle_since) >= Duration::from_secs(60) {
+                    cab_suspended = true;
+                    webview.try_suspend();
+                    log!("[resources] cab suspended (idle 60 s with no game or LAN viewer)");
+                }
+            }
             sync_media_resources!(now);
             for app in webview.media_due(now) {
                 log!("[resources] {} idle for 30 s: releasing its page", app.name());
@@ -3084,7 +3187,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
 
-        if now.saturating_duration_since(last_telemetry_post) >= TELEMETRY_POST_EVERY {
+        let telemetry_every =
+            if effective_lite { TELEMETRY_POST_EVERY_LITE } else { TELEMETRY_POST_EVERY };
+        if now.saturating_duration_since(last_telemetry_post) >= telemetry_every {
             last_telemetry_post = now;
             let plugin = &bridge.bridge().plugin;
             // A write the game never finished (it crashed in the middle) reads as nothing: nothing to send. A
@@ -3093,27 +3198,39 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 && let Some(telemetry) = plugin.telemetry.read()
                 && last_telemetry != Some(telemetry)
             {
-                let was_paused = last_telemetry.is_some_and(|prev| prev.paused);
-                let rpm_limit_changed = last_telemetry.is_some_and(|prev| {
-                    prev.rpm_limit > 800.0
-                        && telemetry.rpm_limit > 800.0
-                        && (prev.rpm_limit - telemetry.rpm_limit).abs() > 1.0
-                });
-                last_telemetry = Some(telemetry);
-                if was_paused != telemetry.paused {
-                    cluster_host.set_capture_fps(effective_lite, telemetry.paused);
+                let immediate = last_telemetry.is_none_or(|prev| telemetry_needs_immediate_post(&prev, &telemetry));
+                let min_gap = if telemetry.paused {
+                    Duration::from_millis(250)
+                } else {
+                    Duration::from_millis(100)
+                };
+                let should_send = immediate || now.saturating_duration_since(last_telemetry_sent_at) >= min_gap;
+                if !should_send {
+                    // Defer noisy micro-updates while stationary/paused (e.g. idle RPM/fuel float jitter).
+                } else {
+                    let was_paused = last_telemetry.is_some_and(|prev| prev.paused);
+                    let rpm_limit_changed = last_telemetry.is_some_and(|prev| {
+                        prev.rpm_limit > 800.0
+                            && telemetry.rpm_limit > 800.0
+                            && (prev.rpm_limit - telemetry.rpm_limit).abs() > 1.0
+                    });
+                    last_telemetry = Some(telemetry);
+                    last_telemetry_sent_at = now;
+                    if was_paused != telemetry.paused {
+                        cluster_host.set_capture_fps(effective_lite, telemetry.paused);
+                    }
+                    if rpm_limit_changed {
+                        player_watch.request_refresh(Duration::from_secs(5));
+                    }
+                    let msg = typed_data_message("telemetry", &telemetry);
+                    let _ = webview.post_raw(&msg);
+                    cluster_host.post_json(&msg);
+                    cluster_host.set_night_dimming(
+                        cur_settings.cluster.night_dimming,
+                        telemetry.dashboard_backlight,
+                        telemetry.low_beam,
+                    );
                 }
-                if rpm_limit_changed {
-                    player_watch.request_refresh(Duration::from_secs(5));
-                }
-                let msg = typed_data_message("telemetry", &telemetry);
-                let _ = webview.post_raw(&msg);
-                cluster_host.post_json(&msg);
-                cluster_host.set_night_dimming(
-                    cur_settings.cluster.night_dimming,
-                    telemetry.dashboard_backlight,
-                    telemetry.low_beam,
-                );
             }
             if let Some(truck) = plugin.truck.read()
                 && last_truck != Some(truck)
@@ -3230,7 +3347,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             if let Some(due) = cluster_host.next_deadline() {
                 deadline = deadline.min(due);
             }
-            deadline = deadline.min(last_telemetry_post + TELEMETRY_POST_EVERY);
+            let telemetry_every =
+                if effective_lite { TELEMETRY_POST_EVERY_LITE } else { TELEMETRY_POST_EVERY };
+            deadline = deadline.min(last_telemetry_post + telemetry_every);
             deadline = deadline.min(last_check + Duration::from_millis(200));
             let remaining = deadline.saturating_duration_since(Instant::now());
             (remaining.as_millis() as u32).clamp(1, 16)
@@ -3677,6 +3796,63 @@ fn mobile_cluster_aspect_for(lan: Option<&lan::Lan>, active: bool, grace: bool) 
 
 /// How often telemetry, truck, and cluster layout changes may go to the cabin and cluster pages (~60 Hz).
 const TELEMETRY_POST_EVERY: Duration = Duration::from_millis(16);
+const TELEMETRY_POST_EVERY_LITE: Duration = Duration::from_millis(33);
+
+/// Returns `true` when telemetry changed meaningfully (moving, steering, lamps, gears, pause, route, time)
+/// and should be forwarded at full cadence instead of being coalesced while idle/parked.
+fn telemetry_needs_immediate_post(prev: &Telemetry, next: &Telemetry) -> bool {
+    if prev.paused != next.paused
+        || prev.electric_enabled != next.electric_enabled
+        || prev.engine_enabled != next.engine_enabled
+        || prev.parking_brake != next.parking_brake
+        || prev.low_beam != next.low_beam
+        || prev.high_beam != next.high_beam
+        || prev.left_blinker != next.left_blinker
+        || prev.right_blinker != next.right_blinker
+        || prev.hazard_warning != next.hazard_warning
+        || prev.light_parking != next.light_parking
+        || prev.light_beacon != next.light_beacon
+        || prev.light_brake != next.light_brake
+        || prev.wipers != next.wipers
+        || prev.differential_lock != next.differential_lock
+        || prev.lift_axle_indicator != next.lift_axle_indicator
+        || prev.trailer_lift_axle_indicator != next.trailer_lift_axle_indicator
+        || prev.motor_brake != next.motor_brake
+        || prev.brake_air_pressure_warning != next.brake_air_pressure_warning
+        || prev.brake_air_pressure_emergency != next.brake_air_pressure_emergency
+        || prev.fuel_warning != next.fuel_warning
+        || prev.adblue_warning != next.adblue_warning
+        || prev.oil_pressure_warning != next.oil_pressure_warning
+        || prev.water_temperature_warning != next.water_temperature_warning
+        || prev.battery_voltage_warning != next.battery_voltage_warning
+        || prev.gear != next.gear
+        || prev.displayed_gear != next.displayed_gear
+        || prev.retarder_level != next.retarder_level
+        || prev.motor_brake_level != next.motor_brake_level
+        || prev.game_time != next.game_time
+        || prev.multiplayer_time_offset != next.multiplayer_time_offset
+        || prev.navigation_speed_limit != next.navigation_speed_limit
+        || (prev.navigation_distance - next.navigation_distance).abs() > 0.5
+        || prev.cruise_control_speed != next.cruise_control_speed
+        || prev.camera_known != next.camera_known
+        || prev.trailer_connected != next.trailer_connected
+    {
+        return true;
+    }
+    if next.speed.abs() >= 0.05 || prev.speed.abs() >= 0.05 {
+        return true;
+    }
+    (prev.x - next.x).abs() > 0.02
+        || (prev.z - next.z).abs() > 0.02
+        || (prev.heading - next.heading).abs() > 0.0005
+        || (prev.steering - next.steering).abs() > 0.005
+        || (prev.engine_rpm - next.engine_rpm).abs() > 15.0
+        || (prev.effective_throttle - next.effective_throttle).abs() > 0.02
+        || (prev.effective_brake - next.effective_brake).abs() > 0.02
+        || (prev.head_heading - next.head_heading).abs() > 0.002
+        || (prev.head_pitch - next.head_pitch).abs() > 0.002
+        || (prev.dashboard_backlight - next.dashboard_backlight).abs() > 0.01
+}
 
 /// How often the players around the player under TruckersMP may go to the page.
 const NEARBY_POST_EVERY: Duration = Duration::from_millis(33);

@@ -665,7 +665,7 @@ fn meshes(tile: (u32, u32), faces: &[Face], lows: &[[f32; 3]]) -> Vec<((u32, u32
 }
 
 fn gzipped(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
-    let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(bytes.len() / 2), flate2::Compression::default());
+    let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(bytes.len() / 2), flate2::Compression::fast());
     encoder.write_all(bytes)?;
     encoder.finish()
 }
@@ -920,6 +920,7 @@ pub(super) fn heights(scene: &Scene, blocks: &[((u32, u32), Vec<u32>)], threads:
 /// their bytes, and the roads in the air.
 pub(super) fn write(scene: &Scene, heights: &Heights, blocks: &[((u32, u32), Vec<u32>)], dir: &Path, threads: usize, stop: &AtomicBool, progress: &mut dyn FnMut(f32)) -> std::io::Result<(usize, u64, Decks)> {
     let written: Mutex<(Vec<(u32, u32)>, u64)> = Mutex::new((Vec::new(), 0));
+    let created_dirs: Mutex<std::collections::HashSet<u32>> = Mutex::new(std::collections::HashSet::new());
     let failure: Mutex<Option<std::io::Error>> = Mutex::new(None);
     let dir = dir.join(FOLDER);
     // Each block's by its tile (by when it was drawn they'd come in the threads' order: the first of two decks as low
@@ -934,7 +935,13 @@ pub(super) fn write(scene: &Scene, heights: &Heights, blocks: &[((u32, u32), Vec
         for (tile, bytes) in block(scene, heights, tile, items, &decks) {
             let folder = dir.join(tile.0.to_string());
             let put = gzipped(&bytes).and_then(|bytes| {
-                std::fs::create_dir_all(&folder)?;
+                {
+                    let mut created = created_dirs.lock().unwrap_or_else(|e| e.into_inner());
+                    if !created.contains(&tile.0) {
+                        std::fs::create_dir_all(&folder)?;
+                        created.insert(tile.0);
+                    }
+                }
                 std::fs::write(folder.join(format!("{}.bin", tile.1)), &bytes)?;
                 Ok(bytes.len())
             });

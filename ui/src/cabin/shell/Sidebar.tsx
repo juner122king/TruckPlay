@@ -14,21 +14,25 @@ import { useMessagesUnreadCount } from '../state/simulation'
  * (`sidebarApps`), and at the bottom the truck button (back to the truck's own screen, like CarPlay's car
  * button) and the Home button.
  */
+function SidebarClock() {
+  const gameTime = useLive((state) => (state.telemetry ? cabClock(state.telemetry, state.clockShift) : null))
+  const clock = useClockStyle(false)
+  return <div className="time">{gameTime === null ? '--:--' : formatGameTime(gameTime, clock)}</div>
+}
+
 export function Sidebar() {
   const recents = useCabin((state) => state.navigation.recents)
   const pinned = useCabin((state) => state.sidebarPinnedApps)
   const route = useCabin((state) => state.navigation.route)
   const homeTarget = useCabin((state) => homeButtonTarget(state.navigation))
-  const gameTime = useLive((state) => (state.telemetry ? cabClock(state.telemetry, state.clockShift) : null))
   const apps = sidebarApps(recents, useScreenProfile().recents ?? DEFAULT_SIDEBAR_SLOTS, pinned)
-  const clock = useClockStyle(false)
   const tablet = useLive((state) => state.screenLayout === 'tablet')
 
   return (
     // Its own transition name: it stays put while screens change (shell/transitions.css).
     <aside className="sidebar glass" style={{ viewTransitionName: 'sidebar' }}>
       <div className="status">
-        <div className="time">{gameTime === null ? '--:--' : formatGameTime(gameTime, clock)}</div>
+        <SidebarClock />
         {/* Placeholder until the phone remote (planned) reports the real phone. */}
         <div className="signal">
           <SignalBars /> 5G

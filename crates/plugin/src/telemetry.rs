@@ -66,29 +66,139 @@ pub fn layout_supported(layout: usize) -> bool {
     }
 }
 
-/// Current truck's model id (for diagnostic logging on rare transitions).
+/// Current truck's model id (for diagnostic logging on rare transitions; safe from any thread).
 pub fn truck_id() -> String {
-    STATE.lock().unwrap_or_else(|e| e.into_inner()).truck_id.as_str().to_owned()
+    TRUCK_ID.lock().unwrap_or_else(|e| e.into_inner()).as_str().to_owned()
 }
 
-/// Current truck's `(x, z)` world position (for route planning without reading back the shared-memory SeqLock).
+/// Current truck's `(x, z)` world position (lock-free mirror for route planning).
 pub fn truck_position() -> [f32; 2] {
-    let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    [state.snapshot.x as f32, state.snapshot.z as f32]
+    [f32::from_bits(TRUCK_POS_X.load(Ordering::Acquire)), f32::from_bits(TRUCK_POS_Z.load(Ordering::Acquire))]
 }
 
-/// Consolidated telemetry state written by SCS SDK callbacks on the game's main thread.
+static TRUCK_ID: LazyLock<Mutex<FixedStr<64>>> = LazyLock::new(|| Mutex::new(FixedStr::default()));
+static TRUCK_POS_X: AtomicU32 = AtomicU32::new(0);
+static TRUCK_POS_Z: AtomicU32 = AtomicU32::new(0);
+
+/// Consolidated telemetry state written by SCS SDK callbacks strictly on the game's main thread.
 struct TelemetryState {
     snapshot: Telemetry,
     head_offset: [f32; 3],
     head_default: [f32; 3],
     trailer_length: f32,
-    truck_id: FixedStr<64>,
     native_camera_truck: bool,
     motor_brake_sdk: bool,
+    last_published_paused: bool,
+    has_published: bool,
 }
 
 impl TelemetryState {
+    const fn new() -> Self {
+        Self {
+            snapshot: Telemetry {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                heading: 0.0,
+                pitch: 0.0,
+                roll: 0.0,
+                speed: 0.0,
+                engine_rpm: 0.0,
+                gear: 0,
+                displayed_gear: 0,
+                cruise_control_speed: 0.0,
+                fuel: 0.0,
+                fuel_range: 0.0,
+                navigation_distance: 0.0,
+                navigation_time: 0.0,
+                navigation_speed_limit: 0.0,
+                game_time: 0,
+                local_scale: 0.0,
+                dashboard_backlight: 0.0,
+                electric_enabled: false,
+                engine_enabled: false,
+                parking_brake: false,
+                low_beam: false,
+                high_beam: false,
+                left_blinker: false,
+                right_blinker: false,
+                paused: true,
+                head_x: 0.0,
+                head_y: 0.0,
+                head_z: 0.0,
+                head_heading: 0.0,
+                head_pitch: 0.0,
+                cabin_x: 0.0,
+                cabin_y: 0.0,
+                cabin_z: 0.0,
+                steering: 0.0,
+                camera_known: false,
+                camera_x: 0.0,
+                camera_y: 0.0,
+                camera_z: 0.0,
+                multiplayer_time_offset: 0,
+                next_rest_stop: 0,
+                fuel_capacity: 0.0,
+                cargo_damage: 0.0,
+                wear_engine: 0.0,
+                wear_transmission: 0.0,
+                wear_cabin: 0.0,
+                wear_chassis: 0.0,
+                wear_wheels: 0.0,
+                wear_trailer_chassis: 0.0,
+                wear_trailer_wheels: 0.0,
+                wear_trailer_body: 0.0,
+                brake_air_pressure: 0.0,
+                brake_air_pressure_warning: false,
+                brake_air_pressure_emergency: false,
+                brake_temperature: 0.0,
+                fuel_warning: false,
+                fuel_avg_consumption: 0.0,
+                adblue: 0.0,
+                adblue_capacity: 0.0,
+                adblue_warning: false,
+                oil_pressure: 0.0,
+                oil_pressure_warning: false,
+                oil_temperature: 0.0,
+                water_temperature: 0.0,
+                water_temperature_warning: false,
+                battery_voltage: 0.0,
+                battery_voltage_warning: false,
+                odometer: 0.0,
+                rpm_limit: 0.0,
+                forward_gears: 0,
+                shifter_type: 0,
+                retarder_level: 0,
+                retarder_steps: 0,
+                motor_brake: false,
+                motor_brake_level: 0,
+                motor_brake_steps: 0,
+                effective_throttle: 0.0,
+                effective_brake: 0.0,
+                hazard_warning: false,
+                light_parking: false,
+                light_beacon: false,
+                light_brake: false,
+                wipers: false,
+                differential_lock: false,
+                lift_axle_indicator: false,
+                trailer_lift_axle_indicator: false,
+                trailer_connected: false,
+                trailer_x: 0.0,
+                trailer_z: 0.0,
+                trailer_heading: 0.0,
+                trailer_length: 0.0,
+            },
+            head_offset: [0.0; 3],
+            head_default: [0.0; 3],
+            trailer_length: 0.0,
+            native_camera_truck: false,
+            motor_brake_sdk: false,
+            last_published_paused: false,
+            has_published: false,
+        }
+    }
+
     #[inline]
     fn sync_head(&mut self) {
         self.snapshot.head_x = self.head_offset[0] + self.head_default[0];
@@ -108,17 +218,10 @@ impl TelemetryState {
     }
 }
 
-static STATE: LazyLock<Mutex<TelemetryState>> = LazyLock::new(|| {
-    Mutex::new(TelemetryState {
-        snapshot: Telemetry { paused: true, ..Telemetry::default() },
-        head_offset: [0.0; 3],
-        head_default: [0.0; 3],
-        trailer_length: 0.0,
-        truck_id: FixedStr::default(),
-        native_camera_truck: false,
-        motor_brake_sdk: false,
-    })
-});
+thread_local! {
+    /// Main-thread-exclusive telemetry accumulator: eliminates 65 mutex lock/unlock pairs per game tick.
+    static MAIN_STATE: std::cell::RefCell<TelemetryState> = const { std::cell::RefCell::new(TelemetryState::new()) };
+}
 
 #[derive(Clone, Copy)]
 enum Field {
@@ -326,61 +429,75 @@ unsafe fn on_game_event(event: u32, info: *const c_void) {
             }
             return;
         }
-        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        match event {
-            // Logged as they come: the screen's use and the music stop and go on with them.
-            SCS_TELEMETRY_EVENT_PAUSED => {
-                if !state.snapshot.paused {
-                    log!("the game paused");
-                }
-                state.snapshot.paused = true;
-                PAUSED.store(true, Ordering::Release);
-            }
-            SCS_TELEMETRY_EVENT_STARTED => {
-                if state.snapshot.paused {
-                    log!("the game runs again");
-                }
-                state.snapshot.paused = false;
-                PAUSED.store(false, Ordering::Release);
-            }
-            SCS_TELEMETRY_EVENT_FRAME_END => {
-                crate::d3d::keep_present_hooked();
-                if let Some(bridge) = bridge::get() {
-                    let camera = crate::camera::position();
-                    let [camera_x, camera_y, camera_z] = camera.unwrap_or_default();
-                    state.snapshot.camera_known = camera.is_some();
-                    state.snapshot.camera_x = camera_x;
-                    state.snapshot.camera_y = camera_y;
-                    state.snapshot.camera_z = camera_z;
-                    if let Some(mb) = crate::motor_brake::read() {
-                        state.snapshot.motor_brake = state.motor_brake_sdk || mb.active;
-                        state.snapshot.motor_brake_level = mb.level;
-                        state.snapshot.motor_brake_steps = mb.steps;
-                    } else {
-                        state.snapshot.motor_brake = state.motor_brake_sdk;
-                        state.snapshot.motor_brake_level = 0;
-                        state.snapshot.motor_brake_steps = 0;
+        let (speed, paused, truck_x, truck_z) = MAIN_STATE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            match event {
+                // Logged as they come: the screen's use and the music stop and go on with them.
+                SCS_TELEMETRY_EVENT_PAUSED => {
+                    if !state.snapshot.paused {
+                        log!("the game paused");
                     }
-                    bridge.plugin.telemetry.write(&state.snapshot);
+                    state.snapshot.paused = true;
+                    PAUSED.store(true, Ordering::Release);
                 }
-                let electrics = state.snapshot.electric_enabled;
-                if ELECTRIC_ENABLED.load(Ordering::Relaxed) != electrics {
-                    ELECTRIC_ENABLED.store(electrics, Ordering::Release);
+                SCS_TELEMETRY_EVENT_STARTED => {
+                    if state.snapshot.paused {
+                        log!("the game runs again");
+                    }
+                    state.snapshot.paused = false;
+                    PAUSED.store(false, Ordering::Release);
                 }
-                state.sync_native_camera();
-                let (speed, paused) = (state.snapshot.speed, state.snapshot.paused);
-                let (truck_x, truck_z) = (state.snapshot.x, state.snapshot.z);
-                drop(state);
-                // Whether the player's keys type into WestPlay's field: they stop the moment the truck moves.
-                crate::typing::update(speed, paused);
-                // The end of a frame is on the game's main thread, where its navigator may be changed.
-                crate::navigation::serve();
-                // Publish traffic light semaphores around the truck to the bridge.
-                crate::semaphores::publish(truck_x, truck_z);
-                // Publish nearby single-player AI vehicles for the digital cluster's 3D Driver Assist view.
-                crate::traffic::publish(truck_x, truck_z);
+                SCS_TELEMETRY_EVENT_FRAME_END => {
+                    crate::d3d::keep_present_hooked();
+                    let electrics = state.snapshot.electric_enabled;
+                    if ELECTRIC_ENABLED.load(Ordering::Relaxed) != electrics {
+                        ELECTRIC_ENABLED.store(electrics, Ordering::Release);
+                    }
+                    state.sync_native_camera();
+                    let (px, pz) = (state.snapshot.x as f32, state.snapshot.z as f32);
+                    TRUCK_POS_X.store(px.to_bits(), Ordering::Release);
+                    TRUCK_POS_Z.store(pz.to_bits(), Ordering::Release);
+                    if let Some(bridge) = bridge::get()
+                        && bridge::host_alive()
+                    {
+                        let paused_now = state.snapshot.paused;
+                        let must_write = !state.has_published || !paused_now || !state.last_published_paused;
+                        if must_write {
+                            let camera = crate::camera::position();
+                            let [camera_x, camera_y, camera_z] = camera.unwrap_or_default();
+                            state.snapshot.camera_known = camera.is_some();
+                            state.snapshot.camera_x = camera_x;
+                            state.snapshot.camera_y = camera_y;
+                            state.snapshot.camera_z = camera_z;
+                            if let Some(mb) = crate::motor_brake::read() {
+                                state.snapshot.motor_brake = state.motor_brake_sdk || mb.active;
+                                state.snapshot.motor_brake_level = mb.level;
+                                state.snapshot.motor_brake_steps = mb.steps;
+                            } else {
+                                state.snapshot.motor_brake = state.motor_brake_sdk;
+                                state.snapshot.motor_brake_level = 0;
+                                state.snapshot.motor_brake_steps = 0;
+                            }
+                            bridge.plugin.telemetry.write(&state.snapshot);
+                            state.has_published = true;
+                            state.last_published_paused = paused_now;
+                        }
+                    }
+                    return (state.snapshot.speed, state.snapshot.paused, state.snapshot.x, state.snapshot.z);
+                }
+                _ => {}
             }
-            _ => {}
+            (0.0, true, 0.0, 0.0)
+        });
+        if event == SCS_TELEMETRY_EVENT_FRAME_END {
+            // Whether the player's keys type into WestPlay's field: they stop the moment the truck moves.
+            crate::typing::update(speed, paused);
+            // The end of a frame is on the game's main thread, where its navigator may be changed.
+            crate::navigation::serve();
+            // Publish traffic light semaphores around the truck to the bridge.
+            crate::semaphores::publish(truck_x, truck_z);
+            // Publish nearby single-player AI vehicles for the digital cluster's 3D Driver Assist view.
+            crate::traffic::publish(truck_x, truck_z);
         }
     }
 }
@@ -486,8 +603,9 @@ unsafe fn on_truck(configuration: &ConfigurationEvent) {
             truck.plate_country.as_str(),
             truck.axles
         );
-        {
-            let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        *TRUCK_ID.lock().unwrap_or_else(|e| e.into_inner()) = truck.id;
+        MAIN_STATE.with(|cell| {
+            let mut state = cell.borrow_mut();
             state.head_default = head;
             state.sync_head();
             state.snapshot.cabin_x = cabin[0];
@@ -498,10 +616,9 @@ unsafe fn on_truck(configuration: &ConfigurationEvent) {
             state.snapshot.rpm_limit = rpm_limit;
             state.snapshot.forward_gears = forward_gears;
             state.snapshot.retarder_steps = retarder_steps;
-            state.truck_id = truck.id;
             state.native_camera_truck = westplay_shared::native_camera_active(truck.id.as_str(), -1, 0);
             state.sync_native_camera();
-        }
+        });
         SUPPORTED_LAYOUTS_MASK.store(compute_supported_layouts_mask(truck.id.as_str()), Ordering::Release);
         if let Some(bridge) = bridge::get() {
             bridge.plugin.truck.write(&truck);
@@ -524,7 +641,7 @@ unsafe fn on_controls(configuration: &ConfigurationEvent) {
                     "hshifter" => 2,
                     _ => 0,
                 };
-                STATE.lock().unwrap_or_else(|e| e.into_inner()).snapshot.shifter_type = code;
+                MAIN_STATE.with(|cell| cell.borrow_mut().snapshot.shifter_type = code);
             }
         }
     }
@@ -557,9 +674,11 @@ unsafe fn on_trailer(configuration: &ConfigurationEvent) {
         } else {
             13.6
         };
-        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        state.trailer_length = length;
-        state.sync_trailer_length();
+        MAIN_STATE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            state.trailer_length = length;
+            state.sync_trailer_length();
+        });
     }
 }
 
@@ -614,7 +733,7 @@ unsafe fn on_gameplay_event(gameplay: &GameplayEventInfo) {
             return;
         }
         let id = CStr::from_ptr(gameplay.id).to_bytes();
-        let game_time = STATE.lock().unwrap_or_else(|e| e.into_inner()).snapshot.game_time;
+        let game_time = MAIN_STATE.with(|cell| cell.borrow().snapshot.game_time);
         let mut ev = GameplayEvent { game_time, ..Default::default() };
         match id {
             b"job.delivered" | b"car_job.delivered" => {
@@ -700,9 +819,10 @@ unsafe fn on_gameplay_event(gameplay: &GameplayEventInfo) {
 /// Called by the game, as the SDK says: `value` the channel's (or null, no value), alive through the
 /// call; `context` the index it was registered with.
 unsafe extern "system" fn on_channel(_name: *const c_char, _index: u32, value: *const ScsValue, context: *mut c_void) {
-    // SAFETY: as the SDK calls it (below), so `on_channel_value` is called.
+    // SAFETY: SCS SDK invokes `on_channel` strictly on the game's main thread with a valid `value` matching the
+    // registered type (or null). Skipping `catch_unwind` and global `Mutex` here eliminates 65 lock/unwind pairs/tick.
     unsafe {
-        crate::hooks::contained("a telemetry channel", (), || on_channel_value(value, context));
+        on_channel_value(value, context);
     }
 }
 
@@ -713,110 +833,106 @@ unsafe fn on_channel_value(value: *const ScsValue, context: *mut c_void) {
     // or null.
     unsafe {
         let Some(&(_, _, field)) = CHANNELS.get(context as usize) else { return };
-        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        // A null value means the channel currently has no value (e.g. no truck); reset to the default.
-        let Some(value) = value.as_ref() else {
-            reset(&mut state, field);
-            return;
-        };
-        let s = &mut state.snapshot;
-        match field {
-            Field::Placement => {
-                let p = value.dplacement();
-                (s.x, s.y, s.z) = (p.x, p.y, p.z);
-                (s.heading, s.pitch, s.roll) = (p.heading, p.pitch, p.roll);
-            }
-            Field::Speed => s.speed = value.float(),
-            Field::EngineRpm => s.engine_rpm = value.float(),
-            Field::Gear => {
-                s.gear = value.s32();
-                state.sync_native_camera();
-            }
-            Field::DisplayedGear => {
-                s.displayed_gear = value.s32();
-                state.sync_native_camera();
-            }
-            Field::CruiseControl => s.cruise_control_speed = value.float(),
-            Field::Fuel => s.fuel = value.float(),
-            Field::FuelRange => s.fuel_range = value.float(),
-            Field::NavigationDistance => s.navigation_distance = value.float(),
-            Field::NavigationTime => s.navigation_time = value.float(),
-            Field::NavigationSpeedLimit => s.navigation_speed_limit = value.float(),
-            Field::GameTime => s.game_time = value.u32(),
-            Field::LocalScale => s.local_scale = value.float(),
-            Field::DashboardBacklight => s.dashboard_backlight = value.float(),
-            Field::ElectricEnabled => {
-                let on = value.bool();
-                s.electric_enabled = on;
-                if ELECTRIC_ENABLED.load(Ordering::Relaxed) != on {
-                    ELECTRIC_ENABLED.store(on, Ordering::Release);
+        MAIN_STATE.with(|cell| {
+            let mut state = cell.borrow_mut();
+            // A null value means the channel currently has no value (e.g. no truck); reset to the default.
+            let Some(value) = value.as_ref() else {
+                reset(&mut state, field);
+                return;
+            };
+            let s = &mut state.snapshot;
+            match field {
+                Field::Placement => {
+                    let p = value.dplacement();
+                    (s.x, s.y, s.z) = (p.x, p.y, p.z);
+                    (s.heading, s.pitch, s.roll) = (p.heading, p.pitch, p.roll);
+                }
+                Field::Speed => s.speed = value.float(),
+                Field::EngineRpm => s.engine_rpm = value.float(),
+                Field::Gear => s.gear = value.s32(),
+                Field::DisplayedGear => s.displayed_gear = value.s32(),
+                Field::CruiseControl => s.cruise_control_speed = value.float(),
+                Field::Fuel => s.fuel = value.float(),
+                Field::FuelRange => s.fuel_range = value.float(),
+                Field::NavigationDistance => s.navigation_distance = value.float(),
+                Field::NavigationTime => s.navigation_time = value.float(),
+                Field::NavigationSpeedLimit => s.navigation_speed_limit = value.float(),
+                Field::GameTime => s.game_time = value.u32(),
+                Field::LocalScale => s.local_scale = value.float(),
+                Field::DashboardBacklight => s.dashboard_backlight = value.float(),
+                Field::ElectricEnabled => {
+                    let on = value.bool();
+                    s.electric_enabled = on;
+                    if ELECTRIC_ENABLED.load(Ordering::Relaxed) != on {
+                        ELECTRIC_ENABLED.store(on, Ordering::Release);
+                    }
+                }
+                Field::EngineEnabled => s.engine_enabled = value.bool(),
+                Field::ParkingBrake => s.parking_brake = value.bool(),
+                Field::LowBeam => s.low_beam = value.bool(),
+                Field::HighBeam => s.high_beam = value.bool(),
+                Field::LeftBlinker => s.left_blinker = value.bool(),
+                Field::RightBlinker => s.right_blinker = value.bool(),
+                Field::HeadOffset => {
+                    let p = value.fplacement();
+                    state.head_offset = [p.x, p.y, p.z];
+                    state.snapshot.head_heading = p.heading;
+                    state.snapshot.head_pitch = p.pitch;
+                    state.sync_head();
+                }
+                Field::Steering => s.steering = value.float(),
+                Field::MultiplayerTimeOffset => s.multiplayer_time_offset = value.s32(),
+                Field::NextRestStop => s.next_rest_stop = value.s32(),
+                Field::CargoDamage => s.cargo_damage = value.float(),
+                Field::WearEngine => s.wear_engine = value.float(),
+                Field::WearTransmission => s.wear_transmission = value.float(),
+                Field::WearCabin => s.wear_cabin = value.float(),
+                Field::WearChassis => s.wear_chassis = value.float(),
+                Field::WearWheels => s.wear_wheels = value.float(),
+                Field::WearTrailerChassis => s.wear_trailer_chassis = value.float(),
+                Field::WearTrailerWheels => s.wear_trailer_wheels = value.float(),
+                Field::WearTrailerBody => s.wear_trailer_body = value.float(),
+                Field::BrakeAirPressure => s.brake_air_pressure = value.float(),
+                Field::BrakeAirPressureWarning => s.brake_air_pressure_warning = value.bool(),
+                Field::BrakeAirPressureEmergency => s.brake_air_pressure_emergency = value.bool(),
+                Field::BrakeTemperature => s.brake_temperature = value.float(),
+                Field::FuelWarning => s.fuel_warning = value.bool(),
+                Field::FuelAvgConsumption => s.fuel_avg_consumption = value.float(),
+                Field::Adblue => s.adblue = value.float(),
+                Field::AdblueWarning => s.adblue_warning = value.bool(),
+                Field::OilPressure => s.oil_pressure = value.float(),
+                Field::OilPressureWarning => s.oil_pressure_warning = value.bool(),
+                Field::OilTemperature => s.oil_temperature = value.float(),
+                Field::WaterTemperature => s.water_temperature = value.float(),
+                Field::WaterTemperatureWarning => s.water_temperature_warning = value.bool(),
+                Field::BatteryVoltage => s.battery_voltage = value.float(),
+                Field::BatteryVoltageWarning => s.battery_voltage_warning = value.bool(),
+                Field::Odometer => s.odometer = value.float(),
+                Field::RetarderLevel => s.retarder_level = value.u32(),
+                Field::MotorBrake => {
+                    state.motor_brake_sdk = value.bool();
+                    state.snapshot.motor_brake = state.motor_brake_sdk;
+                }
+                Field::EffectiveThrottle => s.effective_throttle = value.float(),
+                Field::EffectiveBrake => s.effective_brake = value.float(),
+                Field::HazardWarning => s.hazard_warning = value.bool(),
+                Field::LightParking => s.light_parking = value.bool(),
+                Field::LightBeacon => s.light_beacon = value.bool(),
+                Field::LightBrake => s.light_brake = value.bool(),
+                Field::Wipers => s.wipers = value.bool(),
+                Field::DifferentialLock => s.differential_lock = value.bool(),
+                Field::LiftAxleIndicator => s.lift_axle_indicator = value.bool(),
+                Field::TrailerLiftAxleIndicator => s.trailer_lift_axle_indicator = value.bool(),
+                Field::TrailerConnected => {
+                    s.trailer_connected = value.bool();
+                    state.sync_trailer_length();
+                }
+                Field::TrailerPlacement => {
+                    let p = value.dplacement();
+                    (s.trailer_x, s.trailer_z, s.trailer_heading) = (p.x, p.z, p.heading);
                 }
             }
-            Field::EngineEnabled => s.engine_enabled = value.bool(),
-            Field::ParkingBrake => s.parking_brake = value.bool(),
-            Field::LowBeam => s.low_beam = value.bool(),
-            Field::HighBeam => s.high_beam = value.bool(),
-            Field::LeftBlinker => s.left_blinker = value.bool(),
-            Field::RightBlinker => s.right_blinker = value.bool(),
-            Field::HeadOffset => {
-                let p = value.fplacement();
-                state.head_offset = [p.x, p.y, p.z];
-                state.snapshot.head_heading = p.heading;
-                state.snapshot.head_pitch = p.pitch;
-                state.sync_head();
-            }
-            Field::Steering => s.steering = value.float(),
-            Field::MultiplayerTimeOffset => s.multiplayer_time_offset = value.s32(),
-            Field::NextRestStop => s.next_rest_stop = value.s32(),
-            Field::CargoDamage => s.cargo_damage = value.float(),
-            Field::WearEngine => s.wear_engine = value.float(),
-            Field::WearTransmission => s.wear_transmission = value.float(),
-            Field::WearCabin => s.wear_cabin = value.float(),
-            Field::WearChassis => s.wear_chassis = value.float(),
-            Field::WearWheels => s.wear_wheels = value.float(),
-            Field::WearTrailerChassis => s.wear_trailer_chassis = value.float(),
-            Field::WearTrailerWheels => s.wear_trailer_wheels = value.float(),
-            Field::WearTrailerBody => s.wear_trailer_body = value.float(),
-            Field::BrakeAirPressure => s.brake_air_pressure = value.float(),
-            Field::BrakeAirPressureWarning => s.brake_air_pressure_warning = value.bool(),
-            Field::BrakeAirPressureEmergency => s.brake_air_pressure_emergency = value.bool(),
-            Field::BrakeTemperature => s.brake_temperature = value.float(),
-            Field::FuelWarning => s.fuel_warning = value.bool(),
-            Field::FuelAvgConsumption => s.fuel_avg_consumption = value.float(),
-            Field::Adblue => s.adblue = value.float(),
-            Field::AdblueWarning => s.adblue_warning = value.bool(),
-            Field::OilPressure => s.oil_pressure = value.float(),
-            Field::OilPressureWarning => s.oil_pressure_warning = value.bool(),
-            Field::OilTemperature => s.oil_temperature = value.float(),
-            Field::WaterTemperature => s.water_temperature = value.float(),
-            Field::WaterTemperatureWarning => s.water_temperature_warning = value.bool(),
-            Field::BatteryVoltage => s.battery_voltage = value.float(),
-            Field::BatteryVoltageWarning => s.battery_voltage_warning = value.bool(),
-            Field::Odometer => s.odometer = value.float(),
-            Field::RetarderLevel => s.retarder_level = value.u32(),
-            Field::MotorBrake => {
-                state.motor_brake_sdk = value.bool();
-                state.snapshot.motor_brake = state.motor_brake_sdk;
-            }
-            Field::EffectiveThrottle => s.effective_throttle = value.float(),
-            Field::EffectiveBrake => s.effective_brake = value.float(),
-            Field::HazardWarning => s.hazard_warning = value.bool(),
-            Field::LightParking => s.light_parking = value.bool(),
-            Field::LightBeacon => s.light_beacon = value.bool(),
-            Field::LightBrake => s.light_brake = value.bool(),
-            Field::Wipers => s.wipers = value.bool(),
-            Field::DifferentialLock => s.differential_lock = value.bool(),
-            Field::LiftAxleIndicator => s.lift_axle_indicator = value.bool(),
-            Field::TrailerLiftAxleIndicator => s.trailer_lift_axle_indicator = value.bool(),
-            Field::TrailerConnected => {
-                s.trailer_connected = value.bool();
-                state.sync_trailer_length();
-            }
-            Field::TrailerPlacement => {
-                let p = value.dplacement();
-                (s.trailer_x, s.trailer_z, s.trailer_heading) = (p.x, p.z, p.heading);
-            }
-        }
+        });
     }
 }
 
