@@ -3,6 +3,12 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.6.0 (2026-12-21)
+- **车机「信息」应用与通知体验全面重构**：采用全新原生 CarPlay 视觉风格重设「信息」应用（支持双栏会话列表、气泡消息卡片、快捷回复栏及多频道行车动态提醒），并同步升级顶部通知横幅，调度、货运、车况与路况消息更清晰易读。
+- **全链路流畅度与内存优化**：全面优化车机、数字仪表盘、地图渲染与后台服务的运行效率，降低静止与暂停时的资源占用，大视野地图缩放与界面动画更加顺滑省电。
+- **导航路线交接与概览地图优化**：修复导航过程中新增途经点、接驳切换或游戏暂停时的路线衔接异常，消除误报提示；重新设计边境口岸图标，并强化路线概览模式下的起终点胶囊标识与途经点显示。
+- Redesigned the in-cabin **Messages** app and notification banners in native CarPlay style with a split conversation sidebar, message bubbles, quick-reply bar, and a 5-channel simulation feed; delivered broad runtime performance and memory optimizations across the cabin, digital cluster, map rendering, and background services; fixed route handover and pause-state navigation transitions; and polished the route overview map with a redesigned border-crossing icon and clearer endpoint/waypoint markers.
+
 ## 1.5.0 (2026-12-16)
 - **全液晶数字座舱 5 视图全新重构**：将仪表视图精简整合为 5 大核心布局（驾驶辅助、双表盘、地图、柱状进度与行车信息总览），支持白天/夜间双色温自适应、卡车品牌主题强调色自动匹配、小计里程（Trip A/B）一键清零，以及更直观的分级警示提示。
 - **3D 驾驶辅助与方向盘仪表键深度同步**：升级 3D 驾驶辅助视野的交通车辆识别、前车碰撞预警、车道偏离与红灯提示，蓝色导航引导线在路口、货场与倒车场景下更加贴合真实行驶车道；原生支持游戏内绑定的方向盘/手柄仪表切换键直接控制数字仪表盘，并新增手机端快速切换视图与小计里程清零按钮，同时兼容更多原版及扩展车型。
