@@ -120,7 +120,7 @@ export async function routePlaceWithFeedback(
   return { status: 'error', text: strings.phone.feedback.navFailed }
 }
 
-/** The three default built-in service hotlines: Roadside Assistance, Bank, and Used Trucks. */
+/** The default built-in service hotlines: Roadside Assistance and Bank. */
 export function buildDefaultContacts(truck: TruckInfo | null, strings: Strings): PhoneContact[] {
   const brand = truck?.brand?.trim() || ''
   return [
@@ -135,12 +135,6 @@ export function buildDefaultContacts(truck: TruckInfo | null, strings: Strings):
       kind: 'bank',
       name: strings.phone.defaults.bankName,
       subtitle: strings.phone.defaults.bankRole,
-    },
-    {
-      id: 'default-used-trucks',
-      kind: 'usedTrucks',
-      name: strings.phone.defaults.usedTrucksName,
-      subtitle: strings.phone.defaults.usedTrucksRole,
     },
   ]
 }
@@ -240,7 +234,6 @@ const CONTACT_SHORTCODES: Readonly<Record<string, PhoneContact['kind']>> = {
   '122': 'roadside',
   '95588': 'bank',
   '800': 'bank',
-  '888': 'usedTrucks',
 }
 
 const STOP_SHORTCODES: Readonly<Record<string, QuickStopCategory>> = {

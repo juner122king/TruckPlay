@@ -365,13 +365,13 @@ export function buildContextQuickReplies(thread: ThreadId, ctx: QuickReplyContex
       return ['confirm_fine', 'view_logbook']
     case 'company': {
       if (latestKind === 'company_used_truck') {
-        return ['call_used_trucks', 'call_bank', 'check_company_ok']
+        return ['open_used_trucks', 'call_bank', 'check_company_ok']
       }
       if (latestKind === 'company_low_balance' || latestKind === 'company_loan_change') {
         return ['call_bank', 'check_company_ok']
       }
       if ((ctx.company?.usedTrucks.length ?? 0) > 0) {
-        return ['call_bank', 'call_used_trucks', 'check_company_ok']
+        return ['call_bank', 'open_used_trucks', 'check_company_ok']
       }
       return ['call_bank', 'check_company_ok']
     }

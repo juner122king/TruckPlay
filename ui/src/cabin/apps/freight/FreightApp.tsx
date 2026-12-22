@@ -1,4 +1,4 @@
-import { type CSSProperties, type KeyboardEvent, type ReactNode, useId, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { IS_DEMO, isInHost } from '../../../shared/host'
 import { formatDeadline } from '../../dashboard/destination'
@@ -17,14 +17,16 @@ import {
   resolveLocalizedCity,
   resolveLocalizedCompany,
 } from './freight'
-import { HosGlyph, InspectionGlyph, MarketGlyph, TruckLineGlyph, WaybillGlyph } from './glyphs'
+import { HosGlyph, InspectionGlyph, MarketGlyph, TruckLineGlyph, UsedTruckGlyph, WaybillGlyph } from './glyphs'
 import { HosView } from './HosView'
 import { InspectionView } from './InspectionView'
 import { MarketView } from './MarketView'
+import { useUsedTrucks } from './usedTrucks'
+import { UsedTrucksView } from './UsedTrucksView'
 import { type FreightTab, WaybillView } from './WaybillView'
 import './freight.css'
 
-const TABS: readonly FreightTab[] = ['dispatch', 'inspection', 'hos']
+const TABS: readonly FreightTab[] = ['dispatch', 'inspection', 'hos', 'used']
 
 /**
  * Native Apple CarPlay / iOS 26 Freight Assistant:
@@ -46,10 +48,27 @@ export function FreightApp() {
   )
 
   const [activeTab, setActiveTab] = useState<FreightTab>('dispatch')
+  const [focusedUsedOfferId, setFocusedUsedOfferId] = useState<string | null>(null)
+  const pendingTab = useUsedTrucks((s) => s.pendingTab)
+  const pendingOfferId = useUsedTrucks((s) => s.pendingOfferId)
+  const consumePendingNavigation = useUsedTrucks((s) => s.consumePendingNavigation)
+
+  useEffect(() => {
+    if (!pendingTab && !pendingOfferId) return
+    const next = consumePendingNavigation()
+    if (next.tab) {
+      setActiveTab(next.tab)
+    }
+    if (next.offerId) {
+      setFocusedUsedOfferId(next.offerId)
+    }
+  }, [pendingTab, pendingOfferId, consumePendingNavigation])
+
   const tabRefs = useRef<Record<FreightTab, HTMLButtonElement | null>>({
     dispatch: null,
     inspection: null,
     hos: null,
+    used: null,
   })
 
   // Live simulator telemetry (quantized to ~1-2Hz) & market snapshot from store
@@ -143,6 +162,7 @@ export function FreightApp() {
       : { label: text.freight.tabs.market, icon: <MarketGlyph size={21} /> },
     inspection: { label: text.freight.tabs.inspection, icon: <InspectionGlyph size={21} /> },
     hos: { label: text.freight.tabs.hos, icon: <HosGlyph size={21} /> },
+    used: { label: text.freight.tabs.used, icon: <UsedTruckGlyph size={21} /> },
   }
 
   // Shared derived job/route metrics
@@ -243,7 +263,7 @@ export function FreightApp() {
         </nav>
 
         <div className="fr-bar-side end">
-          {preview && !rawJob?.active && (
+          {preview && !rawJob?.active && activeTab === 'dispatch' && (
             <button
               type="button"
               className="fr-preview-toggle"
@@ -304,6 +324,15 @@ export function FreightApp() {
             ) : (
               <MarketView job={job} telemetry={telemetry} mph={mph} isZh={isZh} preview={preview} labels={labels} />
             )
+          ) : activeTab === 'used' ? (
+            <UsedTrucksView
+              telemetry={telemetry}
+              mph={mph}
+              isZh={isZh}
+              preview={preview}
+              focusedOfferId={focusedUsedOfferId}
+              onConsumeFocusedOffer={() => setFocusedUsedOfferId(null)}
+            />
           ) : !telemetry ? (
             <div className="fr-empty">
               <div className="fr-empty-icon">

@@ -52,6 +52,7 @@ pub mod texture;
 pub mod threads;
 pub mod tiles;
 pub mod token;
+pub mod used_trucks;
 pub mod world;
 pub mod world_picture;
 

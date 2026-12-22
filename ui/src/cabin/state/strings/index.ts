@@ -741,7 +741,7 @@ export interface Strings {
       callRoadside: string
       callRoadsideShort: string
       callBank: string
-      callUsedTrucks: string
+      openUsedTrucks: string
       callShipper: string
       callReceiver: string
       openFreight: string
@@ -760,7 +760,7 @@ export interface Strings {
       confirmFine: string
       viewLogbook: string
       callBank: string
-      callUsedTrucks: string
+      openUsedTrucks: string
       checkCompanyOk: string
       driveSafe: string
     }
@@ -821,6 +821,8 @@ export interface Strings {
         odometer: string,
         extraCount: number,
       ) => string
+      companyUsedTruckExpiring: (model: string, remaining: string) => string
+      companyUsedTruckRemoved: (model: string) => string
       convoyJoined: string
       convoyBusy: (count: number) => string
       bannerTitle: (sender: string) => string
@@ -938,6 +940,7 @@ export interface Strings {
       market: string
       inspection: string
       hos: string
+      used: string
     }
     dashboard: {
       searchPlaceholder: string
@@ -1213,6 +1216,95 @@ export interface Strings {
       backToList: string
       payoutDetails: string
     }
+    used: {
+      refreshButton: string
+      refreshing: string
+      refreshTriggered: (keyLabel?: string) => string
+      refreshKeyUnbound: string
+      refreshGamePaused: string
+      refreshDone: string
+      nextRefreshIn: (duration: string) => string
+      balanceLabel: string
+      freeSlots: (free: number, total: number) => string
+      noFreeSlots: string
+      affordable: string
+      overBudget: (shortfall: string) => string
+      filterAll: string
+      filter4Plus: string
+      filter3Plus: string
+      filterLowPerm: string
+      filterAffordable: string
+      filterWatchlist: string
+      brandAll: string
+      sortStars: string
+      sortPrice: string
+      sortOdometer: string
+      sortPermWear: string
+      sortDiscount: string
+      sortExpiring: string
+      priceLabel: string
+      discountLabel: string
+      timeLeftLabel: string
+      compareAction: string
+      comparingCount: (count: number) => string
+      compareTitle: string
+      compareClose: string
+      compareClear: string
+      watchAction: string
+      watchedAction: string
+      watchRemovedTitle: string
+      watchRemovedDesc: string
+      removeWatch: string
+      starsLabel: (stars: number) => string
+      discountVsNew: (percent: number, refPrice: string) => string
+      saveAmount: (amount: string) => string
+      odometerLabel: string
+      integrityOdoLabel: string
+      expiresIn: (duration: string) => string
+      expiringSoon: string
+      fromDefBadge: string
+      inferredBadge: string
+      specsHeading: string
+      specEngine: string
+      specPower: string
+      specTorque: string
+      specTransmission: string
+      specGears: (count: number) => string
+      specRetarderYes: string
+      specRetarderNo: string
+      specChassis: string
+      specAxle: string
+      specTank: (liters: number) => string
+      specCabin: string
+      wearHeading: string
+      wearDamage: string
+      wearPermanent: string
+      wearNormal: string
+      wearCaution: string
+      wearCritical: string
+      aiDriverHeading: string
+      aiSuitable: string
+      aiCaution: string
+      aiUnsuitable: string
+      navBrandDealer: (brand: string) => string
+      navNearestDealer: string
+      openGameMenu: string
+      openGarageManager: string
+      navAdded: (name: string) => string
+      navNoDealer: string
+      navFailed: string
+      emptyNoSaveTitle: string
+      emptyNoSaveDesc: string
+      emptyDiagnostic: (detail: string) => string
+      emptyNoMatchTitle: string
+      emptyNoMatchDesc: string
+      backToList: string
+      selectHint: string
+      blueprintTip: string
+      scopeFootnote: string
+      rowWatchLabel: string
+      rowCompareLabel: string
+    }
   }
   /** Safari's words, as an iPad's Safari says them (iPadOS 26), in the cab's language. */
   safari: {
@@ -1303,8 +1395,6 @@ export interface Strings {
       roadsideBrandRole: (brand: string) => string
       bankName: string
       bankRole: string
-      usedTrucksName: string
-      usedTrucksRole: string
       shipperRole: (city: string) => string
       receiverRole: (city: string) => string
     }
@@ -1360,20 +1450,6 @@ export interface Strings {
       openGameMenu: string
       noSaveData: string
     }
-    usedTrucks: {
-      greeting: (count: number) => string
-      emptyGreeting: string
-      emptyTitle: string
-      emptyDesc: string
-      odometer: (distance: string) => string
-      wear: (percent: string) => string
-      conditionGood: string
-      conditionFair: string
-      conditionRough: string
-      expiresIn: (duration: string) => string
-      navDealer: string
-      openGameMenu: string
-    }
     company: {
       hqBadge: string
       garageStats: (vehicles: number, drivers: number) => string
@@ -1416,7 +1492,6 @@ export interface Strings {
       shortcutsTitle: string
       shortcutRoadside: string
       shortcutBank: string
-      shortcutUsedTrucks: string
       shortcutFuel: string
       shortcutRest: string
       shortcutService: string

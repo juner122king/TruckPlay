@@ -11,12 +11,12 @@ import {
 } from './phoneLogic'
 
 describe('phoneLogic', () => {
-  it('builds the three default service contacts with active truck brand', () => {
+  it('builds the default service contacts with active truck brand', () => {
     const list = buildDefaultContacts(
       { brandId: 'scania', brand: 'Scania', id: 'vehicle.scania.s_2016', name: 'S' },
       zhStrings,
     )
-    expect(list.map((c) => c.kind)).toEqual(['roadside', 'bank', 'usedTrucks'])
+    expect(list.map((c) => c.kind)).toEqual(['roadside', 'bank'])
     expect(list[0].subtitle).toContain('Scania')
   })
 
@@ -25,7 +25,7 @@ describe('phoneLogic', () => {
     expect(resolveDialCode('112', defaults)).toMatchObject({ kind: 'contact', contact: { kind: 'roadside' } })
     expect(resolveDialCode('911', defaults)).toMatchObject({ kind: 'contact', contact: { kind: 'roadside' } })
     expect(resolveDialCode('95588', defaults)).toMatchObject({ kind: 'contact', contact: { kind: 'bank' } })
-    expect(resolveDialCode('888', defaults)).toMatchObject({ kind: 'contact', contact: { kind: 'usedTrucks' } })
+    expect(resolveDialCode('888', defaults)).toEqual({ kind: 'unknown' })
     expect(resolveDialCode('1', defaults)).toEqual({ kind: 'quickStop', category: 'fuel' })
     expect(resolveDialCode('2', defaults)).toEqual({ kind: 'quickStop', category: 'rest' })
     expect(resolveDialCode('3', defaults)).toEqual({ kind: 'quickStop', category: 'service' })

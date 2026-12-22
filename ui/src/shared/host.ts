@@ -436,13 +436,56 @@ export interface HiredDriver {
   lastProfit?: number | null
 }
 
+export interface PartWear {
+  damage: number
+  permanent: number
+}
+
+export interface TruckWearBreakdown {
+  engine: PartWear
+  transmission: PartWear
+  cabin: PartWear
+  chassis: PartWear
+  wheels: PartWear
+}
+
+export interface UsedTruckSpec {
+  brandId?: string | null
+  brandName?: string | null
+  displayName?: string | null
+  engineName?: string | null
+  horsepower?: number | null
+  torqueNm?: number | null
+  transmissionName?: string | null
+  gears?: number | null
+  retarder?: boolean
+  chassisName?: string | null
+  axleConfig?: string | null
+  tankLiters?: number | null
+  cabinName?: string | null
+  referencePrice?: number | null
+  fromDef?: boolean
+}
+
+export interface UsedTruckMarketMeta {
+  saveGameTime?: number | null
+  nextGenerationGameTime?: number | null
+  diagnostic?: string | null
+}
+
 export interface UsedTruckOffer {
   id: string
   model: string
   price: number
   odometerKm: number
+  integrityOdometerKm?: number | null
   wear: number
+  permanentWear?: number
+  wearBreakdown?: TruckWearBreakdown
+  stars?: number
   expirationTime?: number | null
+  accessoryPaths?: string[]
+  spec?: UsedTruckSpec | null
 }
 
 export interface CompanySnapshot {
@@ -452,6 +495,7 @@ export interface CompanySnapshot {
   garages: GarageSummary[]
   drivers: HiredDriver[]
   usedTrucks: UsedTruckOffer[]
+  usedTruckMarket?: UsedTruckMarketMeta
 }
 
 export interface PlayerSkills {

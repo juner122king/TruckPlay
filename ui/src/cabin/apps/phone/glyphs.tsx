@@ -285,8 +285,6 @@ export function ContactAvatarGlyph({ kind, size = 22 }: { kind: PhoneContactKind
       return <WrenchGlyph size={size} />
     case 'bank':
       return <BankGlyph size={size} />
-    case 'usedTrucks':
-      return <TruckGlyph size={size} />
     case 'garage':
       return <GarageGlyph size={size} />
     case 'driver':

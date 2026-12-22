@@ -17,6 +17,7 @@ use westplay_mapdata::economy::{self, EconomyCatalog, JobMarketSnapshot, Snapsho
 use westplay_mapdata::engine::EngineProfile;
 use westplay_mapdata::locale;
 use westplay_mapdata::save::{self, CompanySnapshot, Garages, RawJobMarket};
+use westplay_mapdata::used_trucks::{UsedTruckDefResolver, infer_spec_from_paths};
 use westplay_setup::game::Kind;
 use westplay_setup::profiles::{self, find_mod, is_hvt_map};
 use westplay_setup::{game, places};
@@ -131,6 +132,7 @@ impl PlayerWatch {
             // Cached economy & cargo catalog, rebuilt only when game, active mods, or resolved language changes.
             let mut catalog_key: Option<CatalogKey> = None;
             let mut catalog = EconomyCatalog::fallback(false);
+            let mut used_truck_resolver: Option<UsedTruckDefResolver> = None;
             let mut last_market: Option<(RawJobMarket, SnapshotMeta, Option<String>)> = None;
             // The truck the player is in, the save's trucks and the profile's mods' files (in load order), and
             // what the parts' speakers were last found from.
@@ -151,6 +153,7 @@ impl PlayerWatch {
                     (last, saved, mod_files, found_from, found_engine_from) =
                         (None, Vec::new(), Vec::new(), None, None);
                     (catalog_key, last_market) = (None, None);
+                    used_truck_resolver = None;
                     catalog = EconomyCatalog::fallback(kind == Kind::Ats);
                     log!("player: {} ({:?})", kind.name(), documents.as_deref().map(Path::display));
                 }
@@ -207,22 +210,7 @@ impl PlayerWatch {
                                 );
                             }
                             let game_lang = documents.as_deref().and_then(game_language);
-                            let player = Player {
-                                garages: save::garages(&units),
-                                company: save::company_snapshot(&units, profile_units.as_deref()),
-                                keybinds,
-                                display_key_vk,
-                                display_bindings,
-                                hvt_map,
-                                language: game_lang.clone(),
-                                time_zones: config.as_deref().is_some_and(time_zones),
-                                mph: config.as_deref().and_then(mph),
-                            };
-                            if sender.send(player).is_err() {
-                                return;
-                            }
-
-                            // Refresh EconomyCatalog if game, active mods, or resolved language changed.
+                            // Refresh EconomyCatalog and UsedTruckDefResolver if game, active mods, or resolved language changed.
                             let effective_lang = ui_language.clone().or_else(|| game_lang.clone());
                             let next_key = CatalogKey {
                                 kind,
@@ -237,7 +225,50 @@ impl PlayerWatch {
                                     &mod_files,
                                     effective_lang.as_deref(),
                                 );
+                                used_truck_resolver = load_used_truck_resolver(
+                                    game.as_ref().map(|g| g.dir.as_path()),
+                                    &mod_files,
+                                    effective_lang.as_deref(),
+                                );
                                 catalog_key = Some(next_key);
+                            }
+
+                            let mut company = save::company_snapshot(&units, profile_units.as_deref());
+                            if let Some(diag) = &company.used_truck_market.diagnostic {
+                                log!("used_trucks: {diag}");
+                            }
+                            if !company.used_trucks.is_empty() {
+                                if let Some(resolver) = used_truck_resolver.as_mut() {
+                                    resolver.enrich_offers(&mut company.used_trucks);
+                                } else {
+                                    for offer in &mut company.used_trucks {
+                                        offer.spec = Some(infer_spec_from_paths(&offer.model, &offer.accessory_paths));
+                                    }
+                                }
+                                let from_def = company
+                                    .used_trucks
+                                    .iter()
+                                    .filter(|o| o.spec.as_ref().is_some_and(|s| s.from_def))
+                                    .count();
+                                log!(
+                                    "used_trucks: {} offer(s) parsed ({from_def} enriched from def)",
+                                    company.used_trucks.len()
+                                );
+                            }
+
+                            let player = Player {
+                                garages: save::garages(&units),
+                                company,
+                                keybinds,
+                                display_key_vk,
+                                display_bindings,
+                                hvt_map,
+                                language: game_lang.clone(),
+                                time_zones: config.as_deref().is_some_and(time_zones),
+                                mph: config.as_deref().and_then(mph),
+                            };
+                            if sender.send(player).is_err() {
+                                return;
                             }
 
                             let raw_market = save::raw_job_market(&units);
@@ -350,6 +381,11 @@ impl PlayerWatch {
                                     &mod_files,
                                     effective_lang.as_deref(),
                                 );
+                                used_truck_resolver = load_used_truck_resolver(
+                                    game.as_ref().map(|g| g.dir.as_path()),
+                                    &mod_files,
+                                    effective_lang.as_deref(),
+                                );
                                 catalog_key = Some(next_key);
                             }
                             let snapshot = catalog.build_job_market(raw, meta.clone());
@@ -394,6 +430,29 @@ fn load_economy_catalog(
         Err(error) => {
             log!("economy: couldn't mount {}: {error}", dir.display());
             EconomyCatalog::fallback(is_ats)
+        }
+    }
+}
+
+fn load_used_truck_resolver(
+    game_dir: Option<&Path>,
+    mod_files: &[PathBuf],
+    language: Option<&str>,
+) -> Option<UsedTruckDefResolver> {
+    let dir = game_dir?;
+    let started = Instant::now();
+    match UsedTruckDefResolver::load(dir, mod_files, language) {
+        Ok(resolver) => {
+            log!(
+                "used_trucks: mounted def resolver ({:?}) in {:.0} ms",
+                language,
+                started.elapsed().as_secs_f32() * 1000.0
+            );
+            Some(resolver)
+        }
+        Err(error) => {
+            log!("used_trucks: couldn't mount {}: {error}", dir.display());
+            None
         }
     }
 }

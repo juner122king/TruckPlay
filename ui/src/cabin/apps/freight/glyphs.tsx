@@ -605,3 +605,119 @@ export function ChevronGlyph({ size = 14, rotated = false }: { size?: number; ro
     </svg>
   )
 }
+
+export function UsedTruckGlyph({ size = 20 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.85"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 16.5V7.5a2 2 0 0 1 2-2h9.5v11H3z" />
+      <path d="M14.5 9.5h4.1l2.4 3.4v3.6h-6.5v-7z" />
+      <circle cx="7.2" cy="17.5" r="2.2" />
+      <circle cx="17.8" cy="17.5" r="2.2" />
+    </svg>
+  )
+}
+
+export function StarGlyph({ size = 14, filled = false }: { size?: number; filled?: boolean }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill={filled ? 'currentColor' : 'none'}
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polygon points="12 2.5 14.9 8.6 21.6 9.5 16.8 14.2 18 20.8 12 17.6 6 20.8 7.2 14.2 2.4 9.5 9.1 8.6 12 2.5" />
+    </svg>
+  )
+}
+
+export function CompareGlyph({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="5" width="7.5" height="14" rx="2" />
+      <rect x="13.5" y="5" width="7.5" height="14" rx="2" />
+    </svg>
+  )
+}
+
+export function BookmarkGlyph({ size = 16, filled = false }: { size?: number; filled?: boolean }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill={filled ? 'currentColor' : 'none'}
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M6.5 3.5h11a1.5 1.5 0 0 1 1.5 1.5v16l-7-4-7 4V5a1.5 1.5 0 0 1 1.5-1.5z" />
+    </svg>
+  )
+}
+
+export function ExternalIconGlyph({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M14 4h6v6" />
+      <path d="M20 4 10.5 13.5" />
+      <path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" />
+    </svg>
+  )
+}
+
+export function GarageGlyph({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3.5 10.5 12 4l8.5 6.5V20a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-9.5z" />
+      <path d="M8 21v-7h8v7" />
+      <line x1="8" y1="17" x2="16" y2="17" />
+    </svg>
+  )
+}

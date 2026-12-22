@@ -21,6 +21,13 @@ import {
   formatFuelRange,
   resolveLocalizedCity,
 } from '../../apps/freight/freight'
+import {
+  remainingOfferMinutes,
+  resolveOfferPermanentWear,
+  resolveOfferStars,
+  resolveOfferTitle,
+  useUsedTrucks,
+} from '../../apps/freight/usedTrucks'
 import type { Strings } from '../strings'
 import type {
   BannerItem,
@@ -215,8 +222,8 @@ export function quickReplyText(replyId: QuickReplyId, strings: Strings): string 
       return q.viewLogbook
     case 'call_bank':
       return q.callBank
-    case 'call_used_trucks':
-      return q.callUsedTrucks
+    case 'open_used_trucks':
+      return q.openUsedTrucks
     case 'check_company_ok':
       return q.checkCompanyOk
     case 'drive_safe':
@@ -1361,26 +1368,34 @@ export function evaluateCompanyIngestion(
     })
   }
 
-  // 3. Curated low-wear Used Truck new listing diff
-  const freshCurated = (company.usedTrucks ?? []).filter(
-    (offer) =>
-      !tracker.seenUsedTruckIds.has(offer.id) &&
-      Number.isFinite(offer.wear) &&
-      offer.wear <= CURATED_USED_TRUCK_MAX_WEAR,
-  )
-  for (const offer of company.usedTrucks ?? []) {
+  // 3. Curated high-star / low-wear Used Truck new listing diff
+  const offers = company.usedTrucks ?? []
+  const freshCurated = offers.filter((offer) => {
+    if (tracker.seenUsedTruckIds.has(offer.id)) return false
+    const stars = resolveOfferStars(offer)
+    const permWear = resolveOfferPermanentWear(offer)
+    const wearOk = Number.isFinite(offer.wear) && offer.wear <= CURATED_USED_TRUCK_MAX_WEAR && permWear <= 0.14
+    return (stars >= 4 && permWear <= 0.14) || wearOk
+  })
+  for (const offer of offers) {
     tracker.seenUsedTruckIds.add(offer.id)
   }
   if (tracker.seenUsedTruckIds.size > SEEN_USED_TRUCKS_LIMIT) {
-    const kept = (company.usedTrucks ?? []).map((o) => o.id)
-    tracker.seenUsedTruckIds = new Set(kept)
+    tracker.seenUsedTruckIds = new Set(offers.map((o) => o.id))
   }
 
   if (freshCurated.length > 0) {
-    freshCurated.sort((a, b) => a.wear - b.wear || a.price - b.price)
+    freshCurated.sort(
+      (a, b) =>
+        resolveOfferStars(b) - resolveOfferStars(a) ||
+        resolveOfferPermanentWear(a) - resolveOfferPermanentWear(b) ||
+        a.price - b.price,
+    )
     const best = freshCurated[0]
     const wearPercent = Math.round(clampUnit(best.wear) * 100)
-    const modelLabel = formatTruckModelLabel(best.model)
+    const permWearPercent = Math.round(clampUnit(resolveOfferPermanentWear(best)) * 100)
+    const stars = resolveOfferStars(best)
+    const modelLabel = resolveOfferTitle(best)
     newMessages.push({
       id: nextMessageId(tracker, 'used-trk'),
       thread: 'company',
@@ -1400,14 +1415,87 @@ export function evaluateCompanyIngestion(
       alertTone: 'info',
       payload: {
         kind: 'company_used_truck',
+        offerId: best.id,
         model: best.model,
+        displayName: modelLabel,
         price: best.price,
         wearPercent,
+        permanentWearPercent: permWearPercent,
+        stars,
         odometerKm: Math.round(best.odometerKm),
         offerCount: freshCurated.length,
+        alertReason: 'curated',
       },
-      action: { kind: 'callContact', target: 'usedTrucks' },
+      action: { kind: 'openApp', app: 'freight', freightTab: 'used', offerId: best.id },
     })
+  }
+
+  // 4. Watchlist expiring (<6h) and removed-listing alerts
+  const watchState = useUsedTrucks.getState()
+  const activeById = new Map(offers.map((o) => [o.id, o]))
+  for (const entry of Object.values(watchState.watchlist)) {
+    const liveOffer = activeById.get(entry.id)
+    if (!liveOffer) {
+      if (!entry.removedAlerted) {
+        watchState.markWatchAlerted(entry.id, 'removed')
+        newMessages.push({
+          id: nextMessageId(tracker, 'used-rm'),
+          thread: 'company',
+          sender: 'them',
+          body: strings.messages.events.companyUsedTruckRemoved(entry.displayName),
+          gameTime: cabNow,
+          createdAt: nowMs,
+          read: false,
+          priority: 'normal',
+          kind: 'company_used_truck',
+          alertTone: 'warning',
+          payload: {
+            kind: 'company_used_truck',
+            offerId: entry.id,
+            model: entry.model,
+            displayName: entry.displayName,
+            price: entry.price,
+            wearPercent: 0,
+            odometerKm: 0,
+            offerCount: offers.length,
+            alertReason: 'removed',
+          },
+          action: { kind: 'openApp', app: 'freight', freightTab: 'used' },
+        })
+      }
+      continue
+    }
+    const remMin = remainingOfferMinutes(liveOffer, company.usedTruckMarket?.saveGameTime ?? cabNow)
+    if (remMin !== null && remMin > 0 && remMin <= 360 && !entry.expiringAlerted) {
+      watchState.markWatchAlerted(entry.id, 'expiring')
+      const wearPercent = Math.round(clampUnit(liveOffer.wear) * 100)
+      newMessages.push({
+        id: nextMessageId(tracker, 'used-exp'),
+        thread: 'company',
+        sender: 'them',
+        body: strings.messages.events.companyUsedTruckExpiring(entry.displayName, formatDuration(remMin, isZh)),
+        gameTime: cabNow,
+        createdAt: nowMs,
+        read: false,
+        priority: 'high',
+        kind: 'company_used_truck',
+        alertTone: 'warning',
+        payload: {
+          kind: 'company_used_truck',
+          offerId: liveOffer.id,
+          model: liveOffer.model,
+          displayName: entry.displayName,
+          price: liveOffer.price,
+          wearPercent,
+          permanentWearPercent: Math.round(clampUnit(resolveOfferPermanentWear(liveOffer)) * 100),
+          stars: resolveOfferStars(liveOffer),
+          odometerKm: Math.round(liveOffer.odometerKm),
+          offerCount: offers.length,
+          alertReason: 'expiring',
+        },
+        action: { kind: 'openApp', app: 'freight', freightTab: 'used', offerId: liveOffer.id },
+      })
+    }
   }
 
   return newMessages

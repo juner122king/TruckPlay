@@ -637,7 +637,7 @@ describe('useSimulation', () => {
       topDriverId: '1',
       topCity: 'Duisburg',
     })
-    expect(companyMsgs[2].action).toEqual({ kind: 'callContact', target: 'usedTrucks' })
+    expect(companyMsgs[2].action).toMatchObject({ kind: 'openApp', app: 'freight', freightTab: 'used' })
 
     // Overdraft on subsequent refresh triggers critical bank alert
     useSimulation.getState().ingestCompany(

@@ -340,7 +340,112 @@ pub struct HiredDriver {
     pub last_profit: Option<i64>,
 }
 
-/// Used truck market offer defensively parsed from `game.sii` (ETS2/ATS 1.49+).
+/// Fixable damage and permanent (unfixable) wear for a single truck subsystem (`0.0..=1.0`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartWear {
+    pub damage: f32,
+    pub permanent: f32,
+}
+
+impl PartWear {
+    pub fn total(self) -> f32 {
+        (self.damage + self.permanent).clamp(0.0, 1.0)
+    }
+
+    fn merge_damage(&mut self, value: f32) {
+        self.damage = self.damage.max(value.clamp(0.0, 1.0));
+    }
+
+    fn merge_permanent(&mut self, value: f32) {
+        self.permanent = self.permanent.max(value.clamp(0.0, 1.0));
+    }
+}
+
+/// Five core truck subsystems tracked by ETS2/ATS 1.49+ used-truck listings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TruckWearBreakdown {
+    pub engine: PartWear,
+    pub transmission: PartWear,
+    pub cabin: PartWear,
+    pub chassis: PartWear,
+    pub wheels: PartWear,
+}
+
+impl TruckWearBreakdown {
+    pub fn max_damage(self) -> f32 {
+        [self.engine.damage, self.transmission.damage, self.cabin.damage, self.chassis.damage, self.wheels.damage]
+            .into_iter()
+            .fold(0.0f32, f32::max)
+    }
+
+    pub fn max_permanent(self) -> f32 {
+        [
+            self.engine.permanent,
+            self.transmission.permanent,
+            self.cabin.permanent,
+            self.chassis.permanent,
+            self.wheels.permanent,
+        ]
+        .into_iter()
+        .fold(0.0f32, f32::max)
+    }
+
+    pub fn avg_total(self) -> f32 {
+        (self.engine.total()
+            + self.transmission.total()
+            + self.cabin.total()
+            + self.chassis.total()
+            + self.wheels.total())
+            / 5.0
+    }
+
+    pub fn avg_permanent(self) -> f32 {
+        (self.engine.permanent
+            + self.transmission.permanent
+            + self.cabin.permanent
+            + self.chassis.permanent
+            + self.wheels.permanent)
+            / 5.0
+    }
+}
+
+/// Enriched truck specification resolved from game/DLC/mod `/def/vehicle/truck/...` definitions
+/// (or inferred from accessory `data_path` conventions when defs are unavailable).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsedTruckSpec {
+    pub brand_id: Option<String>,
+    pub brand_name: Option<String>,
+    pub display_name: Option<String>,
+    pub engine_name: Option<String>,
+    pub horsepower: Option<u32>,
+    pub torque_nm: Option<u32>,
+    pub transmission_name: Option<String>,
+    pub gears: Option<u32>,
+    pub retarder: bool,
+    pub chassis_name: Option<String>,
+    pub axle_config: Option<String>,
+    pub tank_liters: Option<u32>,
+    pub cabin_name: Option<String>,
+    /// Sum of base accessory prices from game/mod defs, used to compute relative discount vs new.
+    pub reference_price: Option<i64>,
+    /// True when populated from game/mod `.sii` definitions; false when inferred from path heuristics.
+    pub from_def: bool,
+}
+
+/// Used truck market metadata parsed from `used_vehicle_assortment` / `economy` in `game.sii`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsedTruckMarketMeta {
+    pub save_game_time: Option<u32>,
+    pub next_generation_game_time: Option<u32>,
+    /// Diagnostic hint when used-vehicle units exist in `game.sii` but yielded zero parsed offers.
+    pub diagnostic: Option<String>,
+}
+
+/// Used truck market offer defensively parsed from `game.sii` (ETS2/ATS 1.49–1.54+).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsedTruckOffer {
@@ -348,8 +453,15 @@ pub struct UsedTruckOffer {
     pub model: String,
     pub price: i64,
     pub odometer_km: u32,
+    pub integrity_odometer_km: Option<u32>,
     pub wear: f32,
+    pub permanent_wear: f32,
+    pub wear_breakdown: TruckWearBreakdown,
+    /// Condition star rating (1..=5).
+    pub stars: u8,
     pub expiration_time: Option<u32>,
+    pub accessory_paths: Vec<String>,
+    pub spec: Option<UsedTruckSpec>,
 }
 
 /// Company, fleet, financial, and used-truck data extracted from the player's latest save.
@@ -362,6 +474,7 @@ pub struct CompanySnapshot {
     pub garages: Vec<GarageSummary>,
     pub drivers: Vec<HiredDriver>,
     pub used_trucks: Vec<UsedTruckOffer>,
+    pub used_truck_market: UsedTruckMarketMeta,
 }
 
 /// Player progression and 6 skill tiers parsed from the `economy` unit in `game.sii`.
@@ -553,15 +666,76 @@ fn parse_hired_drivers(
     drivers
 }
 
-fn parse_used_trucks(units: &[Unit], by_name: &HashMap<&str, &Unit>) -> Vec<UsedTruckOffer> {
-    let mut offer_units: Vec<&Unit> = units
+fn derive_used_truck_stars(avg_total: f32, avg_permanent: f32, odometer_km: u32) -> u8 {
+    // ETS2/ATS 1.49+ weighs unfixable/permanent wear and odometer heavily; approximate 1..=5 star condition.
+    let penalty = (avg_total * 2.2) + (avg_permanent * 3.0) + (odometer_km as f32 / 500_000.0).min(1.4);
+    let score = (5.0 - penalty).round() as i32;
+    score.clamp(1, 5) as u8
+}
+
+fn parse_part_wear_fields(
+    u: &Unit,
+    target: &Unit,
+    damage_keys: &[&str],
+    perm_keys: &[&str],
+) -> PartWear {
+    let mut part = PartWear::default();
+    for k in damage_keys {
+        if let Some(v) = u.get(k).or_else(|| target.get(k)).and_then(parse_f32) {
+            part.merge_damage(v);
+        }
+    }
+    for k in perm_keys {
+        if let Some(v) = u.get(k).or_else(|| target.get(k)).and_then(parse_f32) {
+            part.merge_permanent(v);
+        }
+    }
+    part
+}
+
+fn parse_used_trucks(units: &[Unit], by_name: &HashMap<&str, &Unit>) -> (Vec<UsedTruckOffer>, UsedTruckMarketMeta) {
+    let economy = units.iter().find(|u| u.class == "economy");
+    let save_game_time = economy.and_then(|u| u.get("game_time")).and_then(parse_u32);
+
+    let assortment_units: Vec<&Unit> = units
         .iter()
-        .filter(|u| matches!(u.class.as_str(), "used_vehicle_offer" | "used_truck_offer" | "used_vehicle"))
+        .filter(|u| matches!(u.class.as_str(), "used_vehicle_assortment" | "used_truck_assortment")
+            || u.class.contains("used_vehicle_assortment")
+            || u.class.contains("used_truck_assortment"))
         .collect();
-    if offer_units.is_empty() {
-        for container in units.iter().filter(|u| u.class.contains("used_vehicle") || u.class == "economy") {
-            for r in container.all("used_vehicles").chain(container.all("offers")).filter(|v| is_ref(v)) {
-                if let Some(u) = by_name.get(r) {
+
+    let next_generation_game_time = assortment_units
+        .iter()
+        .find_map(|u| {
+            u.get("next_generation_game_time")
+                .or_else(|| u.get("next_refresh_game_time"))
+                .and_then(parse_u32)
+        })
+        .or_else(|| economy.and_then(|u| u.get("next_used_vehicle_generation_time")).and_then(parse_u32));
+
+    let mut seen_offer_names: HashSet<&str> = HashSet::new();
+    let mut offer_units: Vec<&Unit> = Vec::new();
+
+    for u in units.iter().filter(|u| {
+        matches!(
+            u.class.as_str(),
+            "used_vehicle_offer" | "used_truck_offer" | "used_vehicle" | "used_truck"
+        )
+    }) {
+        if seen_offer_names.insert(u.name.as_str()) {
+            offer_units.push(u);
+        }
+    }
+
+    // Collect referenced offers from `used_vehicle_assortment`, `economy`, or any `used_vehicle*` container.
+    for container in assortment_units.into_iter().chain(
+        units.iter().filter(|u| u.class.contains("used_vehicle") || u.class.contains("used_truck") || u.class == "economy"),
+    ) {
+        for key in ["used_vehicles", "used_trucks", "offers", "trucks", "vehicles"] {
+            for r in container.all(key).filter(|v| is_ref(v)) {
+                if let Some(u) = by_name.get(r)
+                    && seen_offer_names.insert(u.name.as_str())
+                {
                     offer_units.push(u);
                 }
             }
@@ -569,45 +743,202 @@ fn parse_used_trucks(units: &[Unit], by_name: &HashMap<&str, &Unit>) -> Vec<Used
     }
 
     let mut used_trucks = Vec::new();
-    for u in offer_units {
-        let vehicle_unit = u.get("vehicle").or_else(|| u.get("truck")).and_then(|vid| by_name.get(vid).copied());
+    for u in &offer_units {
+        let vehicle_unit = u
+            .get("vehicle")
+            .or_else(|| u.get("truck"))
+            .and_then(|vid| by_name.get(vid).copied());
         let target = vehicle_unit.unwrap_or(u);
+
+        let mut accessory_paths: Vec<String> = Vec::new();
+        let mut seen_paths: HashSet<String> = HashSet::new();
+        let mut breakdown = TruckWearBreakdown::default();
+
+        for acc_ref in target.all("accessories").chain(u.all("accessories")).filter(|v| is_ref(v)) {
+            let Some(acc) = by_name.get(acc_ref) else { continue };
+            let data_path = acc.get("data_path").filter(|s| !s.trim().is_empty());
+            if let Some(path) = data_path {
+                let owned = path.trim().to_owned();
+                if seen_paths.insert(owned.clone()) {
+                    accessory_paths.push(owned);
+                }
+            }
+            let acc_damage = acc.get("wear").and_then(parse_f32);
+            let acc_perm = acc
+                .get("wear_unfixable")
+                .or_else(|| acc.get("wear_permanent"))
+                .or_else(|| acc.get("permanent_wear"))
+                .and_then(parse_f32);
+            if let Some(path) = data_path {
+                let slot = if path.contains("/engine/") {
+                    Some(&mut breakdown.engine)
+                } else if path.contains("/transmission/") {
+                    Some(&mut breakdown.transmission)
+                } else if path.contains("/cabin/") {
+                    Some(&mut breakdown.cabin)
+                } else if path.contains("/chassis/") {
+                    Some(&mut breakdown.chassis)
+                } else if path.contains("/tire/") || path.contains("/wheel/") || path.contains("/rim/") {
+                    Some(&mut breakdown.wheels)
+                } else {
+                    None
+                };
+                if let Some(part) = slot {
+                    if let Some(d) = acc_damage {
+                        part.merge_damage(d);
+                    }
+                    if let Some(p) = acc_perm {
+                        part.merge_permanent(p);
+                    }
+                }
+            }
+        }
+
         let model = u
             .get("model")
             .or_else(|| u.get("vehicle_model"))
             .filter(|s| is_ref(s))
             .map(str::to_owned)
-            .or_else(|| {
-                target
-                    .all("accessories")
-                    .filter_map(|acc| by_name.get(acc))
-                    .filter_map(|acc| acc.get("data_path"))
-                    .find_map(truck_model_from_data_path)
-            })
+            .or_else(|| accessory_paths.iter().find_map(|p| truck_model_from_data_path(p)))
             .unwrap_or_default();
-        let price = u.get("price").or_else(|| u.get("offer_price")).and_then(parse_i64).unwrap_or(0);
+
+        let price = u
+            .get("price")
+            .or_else(|| u.get("offer_price"))
+            .or_else(|| u.get("value"))
+            .and_then(parse_i64)
+            .unwrap_or(0);
         if model.is_empty() && price <= 0 {
             continue;
         }
-        let odometer_km = u.get("odometer").or_else(|| target.get("odometer")).and_then(parse_u32).unwrap_or(0);
-        let wear =
-            ["wear", "permanent_wear", "engine_wear", "transmission_wear", "cabin_wear", "chassis_wear", "wheels_wear"]
-                .iter()
-                .filter_map(|k| u.get(k).or_else(|| target.get(k)).and_then(parse_f32))
-                .fold(0.0f32, f32::max)
-                .clamp(0.0, 1.0);
-        let expiration_time = u.get("expiration_game_time").or_else(|| u.get("expiration_time")).and_then(parse_u32);
+
+        let base_odometer = u.get("odometer").or_else(|| target.get("odometer")).and_then(parse_u32).unwrap_or(0);
+        let integrity_odometer_km = u
+            .get("integrity_odometer")
+            .or_else(|| target.get("integrity_odometer"))
+            .and_then(parse_u32);
+        let odometer_km = integrity_odometer_km.unwrap_or(base_odometer).max(base_odometer);
+
+        // Merge flat component wear fields from the offer / vehicle unit (ETS2/ATS 1.49–1.54+ conventions).
+        let engine_flat = parse_part_wear_fields(
+            u,
+            target,
+            &["engine_wear"],
+            &["engine_wear_unfixable", "engine_wear_permanent", "engine_permanent_wear"],
+        );
+        let transmission_flat = parse_part_wear_fields(
+            u,
+            target,
+            &["transmission_wear"],
+            &["transmission_wear_unfixable", "transmission_wear_permanent", "transmission_permanent_wear"],
+        );
+        let cabin_flat = parse_part_wear_fields(
+            u,
+            target,
+            &["cabin_wear"],
+            &["cabin_wear_unfixable", "cabin_wear_permanent", "cabin_permanent_wear"],
+        );
+        let chassis_flat = parse_part_wear_fields(
+            u,
+            target,
+            &["chassis_wear"],
+            &["chassis_wear_unfixable", "chassis_wear_permanent", "chassis_permanent_wear"],
+        );
+        let wheels_flat = parse_part_wear_fields(
+            u,
+            target,
+            &["wheels_wear", "wheel_wear", "tire_wear"],
+            &["wheels_wear_unfixable", "wheels_wear_permanent", "wheels_permanent_wear", "wheel_wear_unfixable"],
+        );
+
+        breakdown.engine.merge_damage(engine_flat.damage);
+        breakdown.engine.merge_permanent(engine_flat.permanent);
+        breakdown.transmission.merge_damage(transmission_flat.damage);
+        breakdown.transmission.merge_permanent(transmission_flat.permanent);
+        breakdown.cabin.merge_damage(cabin_flat.damage);
+        breakdown.cabin.merge_permanent(cabin_flat.permanent);
+        breakdown.chassis.merge_damage(chassis_flat.damage);
+        breakdown.chassis.merge_permanent(chassis_flat.permanent);
+        breakdown.wheels.merge_damage(wheels_flat.damage);
+        breakdown.wheels.merge_permanent(wheels_flat.permanent);
+
+        let top_damage = u
+            .get("wear")
+            .or_else(|| target.get("wear"))
+            .and_then(parse_f32)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let top_permanent = ["wear_unfixable", "wear_permanent", "permanent_wear"]
+            .iter()
+            .filter_map(|k| u.get(k).or_else(|| target.get(k)).and_then(parse_f32))
+            .fold(0.0f32, f32::max)
+            .clamp(0.0, 1.0);
+
+        let wear = breakdown.max_damage().max(top_damage).clamp(0.0, 1.0);
+        let permanent_wear = breakdown.max_permanent().max(top_permanent).clamp(0.0, 1.0);
+
+        let avg_total = if breakdown.avg_total() > 0.0 {
+            breakdown.avg_total()
+        } else {
+            (wear + permanent_wear).clamp(0.0, 1.0)
+        };
+        let avg_perm = if breakdown.avg_permanent() > 0.0 { breakdown.avg_permanent() } else { permanent_wear };
+
+        let explicit_stars = ["stars", "rating", "offer_rating", "condition_stars"]
+            .iter()
+            .filter_map(|k| u.get(k).and_then(parse_u32))
+            .find(|&s| (1..=5).contains(&s))
+            .map(|s| s as u8);
+        let stars = explicit_stars.unwrap_or_else(|| derive_used_truck_stars(avg_total, avg_perm, odometer_km));
+
+        let expiration_time = u
+            .get("expiration_game_time")
+            .or_else(|| u.get("expiration_time"))
+            .or_else(|| u.get("expire_time"))
+            .and_then(parse_u32);
+
         used_trucks.push(UsedTruckOffer {
             id: u.name.clone(),
             model: if model.is_empty() { u.name.clone() } else { model },
             price,
             odometer_km,
+            integrity_odometer_km,
             wear,
+            permanent_wear,
+            wear_breakdown: breakdown,
+            stars,
             expiration_time,
+            accessory_paths,
+            spec: None,
         });
     }
-    used_trucks.sort_by_key(|a| a.price);
-    used_trucks
+
+    used_trucks.sort_by(|a, b| b.stars.cmp(&a.stars).then_with(|| a.price.cmp(&b.price)));
+
+    // Emit a diagnostic summary when used-vehicle units exist in the save but yielded zero offers.
+    let diagnostic = if used_trucks.is_empty() {
+        let suspicious: Vec<String> = units
+            .iter()
+            .filter(|u| u.class.contains("used") || u.class.contains("assortment"))
+            .take(4)
+            .map(|u| {
+                let keys: Vec<&str> = u.attributes.iter().map(|(k, _)| k.as_str()).take(8).collect();
+                format!("{}[{}]", u.class, keys.join(","))
+            })
+            .collect();
+        if !suspicious.is_empty() {
+            Some(format!("found {} used-related unit(s) with 0 parsed offers: {}", suspicious.len(), suspicious.join("; ")))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    (
+        used_trucks,
+        UsedTruckMarketMeta { save_game_time, next_generation_game_time, diagnostic },
+    )
 }
 
 fn parse_u64(value: &str) -> Option<u64> {
@@ -758,9 +1089,9 @@ pub fn company_snapshot(units: &[Unit], profile_units: Option<&[Unit]>) -> Compa
     let bank = parse_bank_info(units, &by_name);
     let (garages, driver_garage, hired_ids) = parse_garages_and_hired(units, player_unit, hq_city.as_deref());
     let drivers = parse_hired_drivers(units, &by_name, &driver_garage, &hired_ids);
-    let used_trucks = parse_used_trucks(units, &by_name);
+    let (used_trucks, used_truck_market) = parse_used_trucks(units, &by_name);
 
-    CompanySnapshot { company_name, player_name, bank, garages, drivers, used_trucks }
+    CompanySnapshot { company_name, player_name, bank, garages, drivers, used_trucks, used_truck_market }
 }
 
 /// The mods a profile has enabled (its `profile.sii`, read with [`read`]), as the game lists them:
@@ -1336,7 +1667,79 @@ user_profile : _nameless.prof {
         assert_eq!(snap.used_trucks[0].price, 78_500);
         assert_eq!(snap.used_trucks[0].odometer_km, 142_300);
         assert!((snap.used_trucks[0].wear - 0.24).abs() < 1e-4);
+        assert!((snap.used_trucks[0].wear_breakdown.engine.damage - 0.24).abs() < 1e-4);
         assert_eq!(snap.used_trucks[0].expiration_time, Some(12000));
+        assert!((1..=5).contains(&snap.used_trucks[0].stars));
+        assert_eq!(snap.used_trucks[0].accessory_paths, vec!["/def/vehicle/truck/scania.s_2016/data.sii"]);
+    }
+
+    #[test]
+    fn extracts_used_truck_assortment_permanent_wear_and_diagnostic() {
+        let save_text = r#"SiiNunit
+{
+economy : _nameless.econ {
+ game_time: 10000
+}
+used_vehicle_assortment : _nameless.assort {
+ next_generation_game_time: 14320
+ used_vehicles: 1
+ used_vehicles[0]: _nameless.offer_hi
+}
+used_vehicle_offer : _nameless.offer_hi {
+ vehicle: _nameless.used_hi
+ price: 62000
+ expiration_game_time: 11200
+}
+vehicle : _nameless.used_hi {
+ odometer: 180000
+ integrity_odometer: 412000
+ engine_wear: 0.12
+ engine_wear_unfixable: 0.28
+ transmission_wear: 0.08
+ chassis_wear_unfixable: 0.19
+ accessories: 2
+ accessories[0]: _nameless.acc_data
+ accessories[1]: _nameless.acc_eng
+}
+vehicle_accessory : _nameless.acc_data {
+ data_path: "/def/vehicle/truck/daf.2021/data.sii"
+}
+vehicle_accessory : _nameless.acc_eng {
+ data_path: "/def/vehicle/truck/daf.2021/engine/mx13_390.sii"
+ wear: 0.15
+ wear_unfixable: 0.31
+}
+}
+"#;
+        let units = read(save_text.as_bytes()).unwrap();
+        let snap = company_snapshot(&units, None);
+        assert_eq!(snap.used_truck_market.save_game_time, Some(10000));
+        assert_eq!(snap.used_truck_market.next_generation_game_time, Some(14320));
+        assert_eq!(snap.used_truck_market.diagnostic, None);
+        assert_eq!(snap.used_trucks.len(), 1);
+        let offer = &snap.used_trucks[0];
+        assert_eq!(offer.model, "daf.2021");
+        assert_eq!(offer.odometer_km, 412_000);
+        assert_eq!(offer.integrity_odometer_km, Some(412_000));
+        assert!((offer.wear_breakdown.engine.damage - 0.15).abs() < 1e-4);
+        assert!((offer.wear_breakdown.engine.permanent - 0.31).abs() < 1e-4);
+        assert!((offer.wear_breakdown.chassis.permanent - 0.19).abs() < 1e-4);
+        assert!((offer.permanent_wear - 0.31).abs() < 1e-4);
+        assert_eq!(offer.accessory_paths.len(), 2);
+
+        // Diagnostic fires when unknown used-related units exist but yield 0 offers.
+        let unknown_text = r#"SiiNunit
+{
+used_truck_mystery : _nameless.m {
+ foo: 1
+ bar: 2
+}
+}
+"#;
+        let unknown_units = read(unknown_text.as_bytes()).unwrap();
+        let unknown_snap = company_snapshot(&unknown_units, None);
+        assert!(unknown_snap.used_trucks.is_empty());
+        assert!(unknown_snap.used_truck_market.diagnostic.as_deref().is_some_and(|d| d.contains("used_truck_mystery")));
     }
 
     #[test]

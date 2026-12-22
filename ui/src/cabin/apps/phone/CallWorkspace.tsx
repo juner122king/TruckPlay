@@ -11,10 +11,10 @@ import type { MapLabel } from '../../maps/mapData'
 import type { Destination } from '../../maps/places'
 import type { QuickStopCategory, RouteGeometryLike } from '../../maps/quickStop'
 import { type ActiveCall, triggerGameAction, usePhone } from '../../state/phone'
-import { formatDistance, formatMoney, type LogbookEntry } from '../../state/simulation'
+import { formatMoney, type LogbookEntry } from '../../state/simulation'
 import { go } from '../../state/store'
 import type { Strings } from '../../state/strings'
-import { evaluateBuffer, formatDuration, resolveLocalizedCity } from '../freight/freight'
+import { evaluateBuffer, resolveLocalizedCity } from '../freight/freight'
 import {
   ContactAvatarGlyph,
   ExternalMenuGlyph,
@@ -28,7 +28,6 @@ import {
 import {
   formatActionAnswer,
   formatCallDuration,
-  formatTruckModelName,
   type PhoneFeedback,
   roadsideDiagnosticLine,
   type RouteContext,
@@ -258,19 +257,6 @@ export function CallWorkspace({
             mph={mph}
             busyAction={busyAction}
             onOpenGameMenu={() => void runGameAction('openGameDesktop', strings.phone.bank.openGameMenu)}
-            strings={strings}
-          />
-        )}
-
-        {contact.kind === 'usedTrucks' && (
-          <UsedTrucksPanel
-            company={company}
-            currentCabTime={currentCabTime}
-            mph={mph}
-            isZh={isZh}
-            busyAction={busyAction}
-            onRouteDealer={() => routeToPlaceKind('dealer')}
-            onOpenGameMenu={() => void runGameAction('openGameDesktop', strings.phone.usedTrucks.openGameMenu)}
             strings={strings}
           />
         )}
@@ -512,94 +498,6 @@ function BankPanel({
         >
           <ExternalMenuGlyph size={16} />
           <span>{strings.phone.bank.openGameMenu}</span>
-        </button>
-      </div>
-    </div>
-  )
-}
-
-function UsedTrucksPanel({
-  company,
-  currentCabTime,
-  mph,
-  isZh,
-  busyAction,
-  onRouteDealer,
-  onOpenGameMenu,
-  strings,
-}: {
-  company: CompanySnapshot | null
-  currentCabTime: number | null
-  mph: boolean
-  isZh: boolean
-  busyAction: string | null
-  onRouteDealer: () => void
-  onOpenGameMenu: () => void
-  strings: Strings
-}) {
-  const offers = company?.usedTrucks ?? []
-
-  return (
-    <div className="phone-workspace-stack">
-      <PhoneCaptionCard>
-        {offers.length > 0 ? strings.phone.usedTrucks.greeting(offers.length) : strings.phone.usedTrucks.emptyGreeting}
-      </PhoneCaptionCard>
-
-      {offers.length === 0 ? (
-        <div className="phone-empty-card">
-          <strong>{strings.phone.usedTrucks.emptyTitle}</strong>
-          <p>{strings.phone.usedTrucks.emptyDesc}</p>
-        </div>
-      ) : (
-        <div className="phone-used-grid">
-          {offers.map((offer) => {
-            const wearPct = Math.round(offer.wear * 100)
-            const condTone = wearPct < 15 ? 'good' : wearPct < 30 ? 'fair' : 'rough'
-            const condLabel =
-              condTone === 'good'
-                ? strings.phone.usedTrucks.conditionGood
-                : condTone === 'fair'
-                  ? strings.phone.usedTrucks.conditionFair
-                  : strings.phone.usedTrucks.conditionRough
-            const remainingMin =
-              offer.expirationTime && currentCabTime !== null ? offer.expirationTime - currentCabTime : null
-            return (
-              <article key={offer.id} className="phone-used-card">
-                <div className="phone-used-top">
-                  <strong className="phone-used-model">{formatTruckModelName(offer.model)}</strong>
-                  <span className="phone-used-price">{formatMoney(offer.price, mph)}</span>
-                </div>
-                <div className="phone-used-meta">
-                  <span>{strings.phone.usedTrucks.odometer(formatDistance(offer.odometerKm, mph))}</span>
-                  <span>{strings.phone.usedTrucks.wear(`${wearPct}%`)}</span>
-                </div>
-                <div className="phone-used-badges">
-                  <span className={`phone-cond-pill ${condTone}`}>{condLabel}</span>
-                  {remainingMin !== null && remainingMin > 0 && (
-                    <span className="phone-exp-pill">
-                      {strings.phone.usedTrucks.expiresIn(formatDuration(remainingMin, isZh))}
-                    </span>
-                  )}
-                </div>
-              </article>
-            )
-          })}
-        </div>
-      )}
-
-      <div className="phone-helper-row">
-        <button
-          type="button"
-          className="phone-helper-btn primary"
-          disabled={busyAction !== null}
-          onClick={onRouteDealer}
-        >
-          <MapPinGlyph size={16} />
-          <span>{strings.phone.usedTrucks.navDealer}</span>
-        </button>
-        <button type="button" className="phone-helper-btn" disabled={busyAction !== null} onClick={onOpenGameMenu}>
-          <ExternalMenuGlyph size={16} />
-          <span>{strings.phone.usedTrucks.openGameMenu}</span>
         </button>
       </div>
     </div>

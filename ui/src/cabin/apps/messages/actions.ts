@@ -6,6 +6,7 @@ import { usePhone } from '../../state/phone'
 import { formatDistance, type MessageAction, type MessageActionState, useSimulation } from '../../state/simulation'
 import { go, useLive } from '../../state/store'
 import type { Strings } from '../../state/strings'
+import { useUsedTrucks } from '../freight/usedTrucks'
 import { buildDefaultContacts, buildTripContacts } from '../phone/phoneLogic'
 
 export interface ActionExecutionFeedback {
@@ -33,13 +34,12 @@ export function messageActionLabel(action: MessageAction, strings: Strings, comp
       if (action.stopType === 'rest') return compact ? a.addRestShort : a.addRestStop
       return compact ? a.addServiceShort : a.addServiceStop
     case 'openApp':
-      if (action.app === 'freight') return a.openFreight
+      if (action.app === 'freight') return action.freightTab === 'used' ? a.openUsedTrucks : a.openFreight
       if (action.app === 'calendar') return a.openCalendar
       return a.viewOnMap
     case 'callContact':
       if (action.target === 'roadside') return compact ? a.callRoadsideShort : a.callRoadside
       if (action.target === 'bank') return a.callBank
-      if (action.target === 'usedTrucks') return a.callUsedTrucks
       if (action.target === 'receiver') return a.callReceiver
       return a.callShipper
   }
@@ -55,6 +55,9 @@ export async function executeMessageAction(
   const stamp = liveNow.telemetry ? cabClock(liveNow.telemetry, liveNow.clockShift) : usingPreview ? 3780 : 0
 
   if (action.kind === 'openApp') {
+    if (action.app === 'freight' && action.freightTab) {
+      useUsedTrucks.getState().setPendingNavigation(action.freightTab, action.offerId ?? null)
+    }
     go({ type: 'openApp', app: action.app })
     return { status: 'ok', text: messageActionLabel(action, strings, true) }
   }

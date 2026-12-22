@@ -14,7 +14,7 @@ function isUtilityQuickReply(replyId: QuickReplyId): boolean {
     replyId === 'call_shipper' ||
     replyId === 'call_roadside' ||
     replyId === 'call_bank' ||
-    replyId === 'call_used_trucks' ||
+    replyId === 'open_used_trucks' ||
     replyId === 'view_logbook'
   )
 }

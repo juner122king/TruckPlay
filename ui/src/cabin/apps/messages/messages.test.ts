@@ -286,7 +286,7 @@ describe('messages helpers', () => {
       company: createPreviewCompany(true),
       latestIncoming: msg({ thread: 'company', kind: 'company_used_truck', alertTone: 'info' }),
     })
-    expect(usedTruckReplies[0]).toBe('call_used_trucks')
+    expect(usedTruckReplies[0]).toBe('open_used_trucks')
 
     const lateDispatch = buildContextQuickReplies('dispatch', {
       job: preview.job,

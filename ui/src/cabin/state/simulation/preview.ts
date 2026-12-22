@@ -1,6 +1,6 @@
 import { formatDuration, formatFuelRange, resolveLocalizedCity } from '../../apps/freight/freight'
 import type { Strings } from '../strings'
-import { formatDistance, formatMoney, formatSignedMoney, formatTruckModelLabel, isChinese } from './engine'
+import { formatDistance, formatMoney, formatSignedMoney, isChinese } from './engine'
 import type { LogbookEntry, PlannedRestNote, SimMessage } from './types'
 
 /** Builds deterministic demo messages and multi-day logbook entries for `?preview` / `?demo` browser previews. */
@@ -155,11 +155,11 @@ export function createPreviewSimulation(
       thread: 'company',
       sender: 'them',
       body: strings.messages.events.companyUsedTruck(
-        formatTruckModelLabel('scania.s_2016'),
-        formatMoney(94800, mph),
-        11,
-        formatDistance(148200, mph),
-        1,
+        'Scania S Highline',
+        formatMoney(89400, mph),
+        8,
+        formatDistance(84200, mph),
+        2,
       ),
       gameTime: todayBase - 18,
       createdAt: 9,
@@ -169,13 +169,18 @@ export function createPreviewSimulation(
       alertTone: 'info',
       payload: {
         kind: 'company_used_truck',
+        offerId: 'offer.scania.s730',
         model: 'scania.s_2016',
-        price: 94800,
-        wearPercent: 11,
-        odometerKm: 148200,
-        offerCount: 2,
+        displayName: 'Scania S Highline',
+        price: 89400,
+        wearPercent: 8,
+        permanentWearPercent: 6,
+        stars: 5,
+        odometerKm: 84200,
+        offerCount: 3,
+        alertReason: 'curated',
       },
-      action: { kind: 'callContact', target: 'usedTrucks' },
+      action: { kind: 'openApp', app: 'freight', freightTab: 'used', offerId: 'offer.scania.s730' },
     },
   ]
 

@@ -345,7 +345,28 @@ export function formatPayload(payload: MessagePayload, ctx: MessageFormatContext
     }
 
     case 'company_used_truck': {
-      const model = formatTruckModelLabel(payload.model)
+      const model = payload.displayName?.trim() || formatTruckModelLabel(payload.model)
+      if (payload.alertReason === 'removed') {
+        return {
+          body: ev.companyUsedTruckRemoved(model),
+          card: {
+            headline: model,
+            metrics: [{ label: cl.price, value: formatMoney(payload.price, mph) }],
+          },
+        }
+      }
+      if (payload.alertReason === 'expiring') {
+        return {
+          body: ev.companyUsedTruckExpiring(model, formatDuration(360, isZh)),
+          card: {
+            headline: model,
+            metrics: [
+              { label: cl.price, value: formatMoney(payload.price, mph), emphasis: 'warn' },
+              { label: cl.wear, value: `${payload.wearPercent}%` },
+            ],
+          },
+        }
+      }
       const price = formatMoney(payload.price, mph)
       const odo = formatDistance(payload.odometerKm, mph)
       return {

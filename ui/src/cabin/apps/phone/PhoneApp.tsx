@@ -235,7 +235,6 @@ export function PhoneApp() {
   const shortcutLabels = [
     text.phone.keypad.shortcutRoadside,
     text.phone.keypad.shortcutBank,
-    text.phone.keypad.shortcutUsedTrucks,
     text.phone.keypad.shortcutFuel,
     text.phone.keypad.shortcutRest,
     text.phone.keypad.shortcutService,

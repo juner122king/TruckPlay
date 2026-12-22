@@ -134,10 +134,9 @@ export function HosView({
 
         <div className={`fr-advice-box ${adviceMeta.tone}`}>
           <div className="fr-advice-head">
-            {adviceMeta.tone === 'good' ? <CheckCircleGlyph size={19} /> : <AlertTriangleGlyph size={19} />}
+            <span className="fr-dot" aria-hidden="true" />
             <span>{adviceMeta.heading}</span>
           </div>
-          <p className="fr-advice-text">{adviceMeta.body}</p>
         </div>
 
         {timeline && timelineStatus ? (
@@ -191,11 +190,7 @@ export function HosView({
               </div>
             </div>
           </div>
-        ) : (
-          <div className="fr-hos-note-box">
-            <p className="fr-hos-note">{text.freight.hos.simulationNote}</p>
-          </div>
-        )}
+        ) : null}
 
         <div className={`fr-break-strip tone-${breakTone}`}>
           <div className="fr-break-top">

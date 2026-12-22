@@ -48,8 +48,8 @@ function quickReplyAction(replyId: QuickReplyId): MessageAction | null {
       return { kind: 'callContact', target: 'roadside', suggestedAction: 'roadsideTowToService' }
     case 'call_bank':
       return { kind: 'callContact', target: 'bank' }
-    case 'call_used_trucks':
-      return { kind: 'callContact', target: 'usedTrucks' }
+    case 'open_used_trucks':
+      return { kind: 'openApp', app: 'freight', freightTab: 'used' }
     case 'view_logbook':
       return { kind: 'openApp', app: 'calendar' }
     default:

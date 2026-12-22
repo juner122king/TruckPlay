@@ -24,7 +24,7 @@ import {
   RightChevronGlyph,
 } from './glyphs'
 
-export type FreightTab = 'dispatch' | 'inspection' | 'hos'
+export type FreightTab = 'dispatch' | 'inspection' | 'hos' | 'used'
 
 interface WaybillViewProps {
   job: NonNullable<ReturnType<typeof useLive.getState>['job']>

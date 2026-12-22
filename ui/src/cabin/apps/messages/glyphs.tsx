@@ -315,8 +315,8 @@ export function QuickReplyGlyph({ replyId, size = 16 }: { replyId: QuickReplyId;
     case 'call_shipper':
     case 'call_roadside':
     case 'call_bank':
-    case 'call_used_trucks':
       return <PhoneCallGlyph size={size} />
+    case 'open_used_trucks':
     case 'view_logbook':
       return <CalendarLogGlyph size={size} />
     case 'ack_on_way':

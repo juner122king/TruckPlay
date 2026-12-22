@@ -17,7 +17,7 @@ export { receiveGameActionAnswer, triggerGameAction } from './gameAction'
 
 export type PhoneTab = 'hotlines' | 'contacts' | 'recents' | 'keypad'
 
-export type PhoneContactKind = 'roadside' | 'bank' | 'usedTrucks' | 'garage' | 'driver' | 'shipper' | 'receiver'
+export type PhoneContactKind = 'roadside' | 'bank' | 'garage' | 'driver' | 'shipper' | 'receiver'
 
 export type CallDirection = 'outgoing' | 'incoming' | 'missed' | 'declined'
 
@@ -480,32 +480,7 @@ export function createPreviewCompany(isZh: boolean): CompanySnapshot {
         lastProfit: 2640,
       },
     ],
-    usedTrucks: [
-      {
-        id: 'offer.1',
-        model: 'scania.s_2016',
-        price: 78_400,
-        odometerKm: 138_200,
-        wear: 0.18,
-        expirationTime: 4620,
-      },
-      {
-        id: 'offer.2',
-        model: 'daf.2021',
-        price: 94_900,
-        odometerKm: 86_500,
-        wear: 0.11,
-        expirationTime: 5100,
-      },
-      {
-        id: 'offer.3',
-        model: 'volvo.fh16_2012',
-        price: 52_300,
-        odometerKm: 312_000,
-        wear: 0.34,
-        expirationTime: 4140,
-      },
-    ],
+    usedTrucks: [],
   }
 }
 

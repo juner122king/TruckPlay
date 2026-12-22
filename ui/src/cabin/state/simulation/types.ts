@@ -21,17 +21,19 @@ export type QuickReplyId =
   | 'confirm_fine'
   | 'view_logbook'
   | 'call_bank'
-  | 'call_used_trucks'
+  | 'open_used_trucks'
   | 'check_company_ok'
   | 'drive_safe'
 
 export type RoadsideSuggestedAction = 'roadsideTowToService' | 'roadsideTowToRoad' | 'roadsideEmergencyRefuel'
 
-export type MessageCallTarget = 'roadside' | 'bank' | 'usedTrucks' | 'shipper' | 'receiver'
+export type MessageCallTarget = 'roadside' | 'bank' | 'shipper' | 'receiver'
+
+export type FreightTargetTab = 'dispatch' | 'inspection' | 'hos' | 'used'
 
 export type MessageAction =
   | { kind: 'addStop'; stopType: QuickStopCategory }
-  | { kind: 'openApp'; app: 'freight' | 'calendar' | 'maps' }
+  | { kind: 'openApp'; app: 'freight' | 'calendar' | 'maps'; freightTab?: FreightTargetTab; offerId?: string }
   | { kind: 'callContact'; target: MessageCallTarget; suggestedAction?: RoadsideSuggestedAction }
 
 export interface MessageActionState {
@@ -99,11 +101,16 @@ export type MessagePayload =
     }
   | {
       kind: 'company_used_truck'
+      offerId?: string
       model: string
+      displayName?: string
       price: number
       wearPercent: number
+      permanentWearPercent?: number
+      stars?: number
       odometerKm: number
       offerCount: number
+      alertReason?: 'curated' | 'expiring' | 'removed'
     }
   | { kind: 'convoy_joined' }
   | { kind: 'convoy_busy'; nearbyCount: number }

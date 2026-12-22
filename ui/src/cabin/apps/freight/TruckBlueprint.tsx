@@ -232,19 +232,21 @@ export function TruckBlueprint({
         </svg>
       </div>
 
-      {/* Synchronized precision readout footer */}
-      <div className="fr-cad-bar">
-        {activeInfo ? (
-          <div className="fr-cad-readout">
-            <span className={`fr-wear-dot grade-${activeInfo.grade}`} aria-hidden="true" />
-            <span className="fr-cad-readout-name">{activeInfo.name}</span>
-            <span className={`fr-cad-readout-val grade-${activeInfo.grade}`}>{activeInfo.percentText}</span>
-            <span className={`fr-status-pill compact ${activeInfo.grade}`}>{activeGradeLabel}</span>
-          </div>
-        ) : (
-          <span className="fr-cad-tip">{interactiveTip}</span>
-        )}
-      </div>
+      {/* Synchronized precision readout footer (hidden when idle without tip) */}
+      {(activeInfo || interactiveTip) && (
+        <div className="fr-cad-bar">
+          {activeInfo ? (
+            <div className="fr-cad-readout">
+              <span className={`fr-wear-dot grade-${activeInfo.grade}`} aria-hidden="true" />
+              <span className="fr-cad-readout-name">{activeInfo.name}</span>
+              <span className={`fr-cad-readout-val grade-${activeInfo.grade}`}>{activeInfo.percentText}</span>
+              <span className={`fr-status-pill compact ${activeInfo.grade}`}>{activeGradeLabel}</span>
+            </div>
+          ) : (
+            <span className="fr-cad-tip">{interactiveTip}</span>
+          )}
+        </div>
+      )}
     </div>
   )
 }

@@ -131,7 +131,7 @@ export function InspectionView({ job, telemetry, truck, mph }: InspectionViewPro
           coupled={coupled}
           selectedPart={activePart}
           onSelectPart={setSelectedPart}
-          interactiveTip={text.freight.inspection.interactiveTip}
+          interactiveTip=""
           normalLabel={text.freight.inspection.normal}
           warningLabel={text.freight.inspection.warning}
           criticalLabel={text.freight.inspection.healthCritical}
