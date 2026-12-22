@@ -3,6 +3,11 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.6.1 (2026-12-22)
+- **「二手卡车」迁入货运中心并全面升级**：将原电话应用中的二手车市场正式整合至「货运」应用第四个标签页，新增关注清单、双车参数对比高亮、蓝图部件损耗同步展示、AI 司机适配推荐、一键导航至对应经销商，以及快速存档同步刷新在售列表；同步在「信息」与通知横幅中加入精选、即将下架与已售出提醒，点击即可直达查看。
+- **货运中心界面重设**：采用更利落的精密终端风格重设「货运」应用整体布局，信息层级更清晰，操作按钮更聚焦易用。
+- Moved **Used Trucks** from Phone into a dedicated 4th tab inside the **Freight** app with a watchlist, side-by-side 2-truck comparison, blueprint wear inspection, AI driver fit hints, one-tap dealer navigation, and QuickSave refresh, paired with direct deep-link alerts in **Messages**; and redesigned the **Freight** app into a cleaner precision-terminal layout.
+
 ## 1.6.0 (2026-12-21)
 - **车机「信息」应用与通知体验全面重构**：采用全新原生 CarPlay 视觉风格重设「信息」应用（支持双栏会话列表、气泡消息卡片、快捷回复栏及多频道行车动态提醒），并同步升级顶部通知横幅，调度、货运、车况与路况消息更清晰易读。
 - **全链路流畅度与内存优化**：全面优化车机、数字仪表盘、地图渲染与后台服务的运行效率，降低静止与暂停时的资源占用，大视野地图缩放与界面动画更加顺滑省电。
