@@ -3,6 +3,11 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.6.2 (2026-12-23)
+- **Bilibili 播放体验大幅优化与纯音频模式**：全面升级轻量播放体验，新增真正省资源的「纯音频模式」，支持播放进度云端同步、线路自动重试、播放地址过期自动续期、直播间下播提示及更清晰的错误反馈；修复视频起播时偶发左上角闪帧与纯音频切回视频的画面异常。
+- **Bilibili 车载界面打磨**：优化单行顶部导航栏、影视与「我的」页面紧凑布局，新增多收藏夹切换、「我的追番」书架及更实用的搜索筛选，浏览加载更流畅。
+- Upgraded the **Bilibili** experience with a lighter, more reliable playback core, a new true **audio-only mode**, cloud progress sync, automatic mirror retry, expired link refresh, offline live-stream detection, and clearer error feedback; fixed initial-frame flashing when starting video playback and audio-to-video transitions; and polished the CarPlay interface with a single-row top bar, multi-folder favorites, a My Bangumi shelf, and search filters.
+
 ## 1.6.1 (2026-12-22)
 - **「二手卡车」迁入货运中心并全面升级**：将原电话应用中的二手车市场正式整合至「货运」应用第四个标签页，新增关注清单、双车参数对比高亮、蓝图部件损耗同步展示、AI 司机适配推荐、一键导航至对应经销商，以及快速存档同步刷新在售列表；同步在「信息」与通知横幅中加入精选、即将下架与已售出提醒，点击即可直达查看。
 - **货运中心界面重设**：采用更利落的精密终端风格重设「货运」应用整体布局，信息层级更清晰，操作按钮更聚焦易用。
