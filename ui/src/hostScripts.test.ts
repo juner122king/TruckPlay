@@ -4,7 +4,6 @@ import appleMusicSignIn from '../../crates/host/src/apple_music_sign_in.js?raw'
 import bilibiliWbi from '../../crates/host/src/bilibili/wbi.js?raw'
 import bilibiliApi from '../../crates/host/src/bilibili/api.js?raw'
 import bilibiliMse from '../../crates/host/src/bilibili/mse_player.js?raw'
-import bilibiliWebFallback from '../../crates/host/src/bilibili/web_fallback.js?raw'
 import bilibiliController from '../../crates/host/src/bilibili/controller.js?raw'
 import bilibiliSignIn from '../../crates/host/src/bilibili_sign_in.js?raw'
 import douyin from '../../crates/host/src/douyin.js?raw'
@@ -30,7 +29,7 @@ const AS_RUN: Record<string, string[]> = {
   YouTube: [cabSound, youtube],
   'Apple Music': [cabSound, appleMusic],
   "Apple Music's sign-in": [appleMusicSignIn],
-  Bilibili: [cabSound, ximalayaHls, bilibiliWbi, bilibiliApi, bilibiliMse, bilibiliWebFallback, bilibiliController],
+  Bilibili: [cabSound, ximalayaHls, bilibiliWbi, bilibiliApi, bilibiliMse, bilibiliController],
   "Bilibili's sign-in": [bilibiliSignIn],
   Ximalaya: [cabSound, ximalayaHls, ximalaya],
   "Ximalaya's sign-in": [ximalayaSignIn],

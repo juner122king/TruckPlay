@@ -1,7 +1,8 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import type { BilibiliMovieItem } from '../../../../shared/host'
-import { play } from '../bilibili'
+import { selectTab, setMineSection } from '../bilibili'
 import {
+  CheckGlyph,
   ClockGlyph,
   DocGlyph,
   FilmGlyph,
@@ -13,7 +14,7 @@ import {
   StarGlyph,
   TvGlyph,
 } from '../glyphs'
-import { BiliImage, FeedSkeletons, FeedStatusNote } from '../shared'
+import { FeedSkeletons, FeedStatusNote, MovieCard, SectionTitle } from '../shared'
 import { usePaginatedFeed } from '../usePaginatedFeed'
 
 interface MovieCategory {
@@ -43,32 +44,41 @@ const MOVIE_SORT_OPTIONS: MovieSortOption[] = [
   { order: 0, label: '最新上映', icon: <ClockGlyph /> },
 ]
 
-function badgeClass(badge?: string) {
-  if (!badge) return ''
-  if (badge.includes('会员')) return 'vip'
-  if (badge.includes('独家') || badge.includes('独播')) return 'exclusive'
-  if (badge.includes('出品')) return 'original'
-  if (badge.includes('限免') || badge.includes('限时')) return 'limited'
-  return 'free'
-}
-
-function playMovie(movie: BilibiliMovieItem) {
-  play(
-    {
-      bvid: movie.epId ? `ep${movie.epId}` : `ss${movie.seasonId}`,
-      seasonId: movie.seasonId,
-      epId: movie.epId,
-      title: movie.title,
-      author: '哔哩哔哩影视',
-      artwork: movie.cover,
-    },
-    true,
-  )
-}
-
-export function MovieTab({ refreshKey }: { refreshKey: number }) {
+export function MovieTab({ signedIn, refreshKey }: { signedIn: boolean; refreshKey: number }) {
   const [selectedType, setSelectedType] = useState(2)
   const [selectedOrder, setSelectedOrder] = useState(3)
+  const [sortOpen, setSortOpen] = useState(false)
+  const sortBoxRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!sortOpen) return
+    const onPointerDown = (e: PointerEvent) => {
+      if (sortBoxRef.current && !sortBoxRef.current.contains(e.target as Node)) {
+        setSortOpen(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setSortOpen(false)
+      }
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [sortOpen])
+
+  const { items: myBangumi } = usePaginatedFeed<BilibiliMovieItem>({
+    resetKey: `movie-my-bangumi-${signedIn ? 'in' : 'out'}`,
+    refreshKey,
+    question: () => ({ ask: 'myBangumi', followType: 0, page: 1 }),
+    extract: (answer) => (signedIn ? answer.movies : []),
+    getKey: (movie) => movie.seasonId,
+    cacheable: signedIn,
+  })
 
   const {
     items: movies,
@@ -84,9 +94,12 @@ export function MovieTab({ refreshKey }: { refreshKey: number }) {
     getKey: (movie) => movie.seasonId,
   })
 
+  const currentSort = MOVIE_SORT_OPTIONS.find((o) => o.order === selectedOrder) ?? MOVIE_SORT_OPTIONS[0]
+
   return (
     <div ref={scrollRef} className="bili-scroll bili-movie-scroll" onScroll={onScroll}>
-      <div className="bili-movie-controls">
+      {/* Single-row category + compact sort dropdown */}
+      <div className="bili-movie-toolbar">
         <div className="bili-subtabs-wrap">
           <div className="bili-subtabs-track" role="tablist" aria-label="影视频道">
             {MOVIE_CATEGORIES.map((cat) => (
@@ -105,55 +118,69 @@ export function MovieTab({ refreshKey }: { refreshKey: number }) {
           </div>
         </div>
 
-        <div className="bili-movie-sort-bar" role="group" aria-label="排序方式">
-          <span className="bili-movie-sort-label" aria-hidden="true">
+        <div ref={sortBoxRef} className="bili-sort-dropdown">
+          <button
+            type="button"
+            className={`bili-sort-trigger${sortOpen ? ' active' : ''}`}
+            aria-haspopup="menu"
+            aria-expanded={sortOpen}
+            aria-label={`排序：${currentSort.label}`}
+            onClick={() => setSortOpen((v) => !v)}
+          >
             <SortGlyph />
-            <span>排序</span>
-          </span>
-          <div className="bili-movie-sort-chips">
-            {MOVIE_SORT_OPTIONS.map((opt) => (
-              <button
-                key={opt.order}
-                type="button"
-                aria-pressed={selectedOrder === opt.order}
-                className={`bili-sort-btn${selectedOrder === opt.order ? ' active' : ''}`}
-                onClick={() => setSelectedOrder(opt.order)}
-              >
-                <span className="bili-sort-icon">{opt.icon}</span>
-                <span>{opt.label}</span>
-              </button>
-            ))}
-          </div>
+            <span>{currentSort.label}</span>
+          </button>
+
+          {sortOpen && (
+            <div className="bili-sort-popover" role="menu" aria-label="影视排序">
+              {MOVIE_SORT_OPTIONS.map((opt) => (
+                <button
+                  key={opt.order}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selectedOrder === opt.order}
+                  className={`bili-sort-popover-item${selectedOrder === opt.order ? ' active' : ''}`}
+                  onClick={() => {
+                    setSelectedOrder(opt.order)
+                    setSortOpen(false)
+                  }}
+                >
+                  <span className="bili-sort-icon">{opt.icon}</span>
+                  <span>{opt.label}</span>
+                  {selectedOrder === opt.order && (
+                    <span className="bili-sort-check">
+                      <CheckGlyph />
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
+      {/* Top quick shelf for personal "正在追" when signed in */}
+      {signedIn && myBangumi.length > 0 && (
+        <section className="bili-section">
+          <SectionTitle
+            title="正在追"
+            actionLabel="全部 ›"
+            onAction={() => {
+              setMineSection('bangumi')
+              selectTab('mine')
+            }}
+          />
+          <div className="bili-shelf bili-movie-shelf">
+            {myBangumi.slice(0, 12).map((movie) => (
+              <MovieCard key={movie.seasonId} movie={movie} className="shelf" />
+            ))}
+          </div>
+        </section>
+      )}
+
       <div className="bili-movie-grid">
         {movies.map((movie) => (
-          <button key={movie.seasonId} type="button" className="bili-movie-card" onClick={() => playMovie(movie)}>
-            <div className="bili-movie-poster-wrap">
-              <BiliImage
-                src={movie.cover}
-                loading="lazy"
-                fallback={
-                  <span className="bili-thumb-blank" aria-hidden="true">
-                    <FilmGlyph />
-                  </span>
-                }
-              />
-              {movie.badge && <span className={`bili-movie-badge ${badgeClass(movie.badge)}`}>{movie.badge}</span>}
-              {movie.score && (
-                <span className="bili-movie-score-badge">
-                  <StarGlyph />
-                  <span>{movie.score}</span>
-                </span>
-              )}
-              {movie.indexShow && <span className="bili-movie-status-pill">{movie.indexShow}</span>}
-            </div>
-            <div className="bili-movie-meta">
-              <span className="bili-movie-title">{movie.title}</span>
-              <span className="bili-movie-sub">{movie.subTitle || movie.order || '哔哩哔哩影视'}</span>
-            </div>
-          </button>
+          <MovieCard key={movie.seasonId} movie={movie} />
         ))}
         {status === 'loading' && <FeedSkeletons layout="posters" count={movies.length > 0 ? 3 : 6} />}
       </div>

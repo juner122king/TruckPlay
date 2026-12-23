@@ -8,11 +8,13 @@ import type {
 
 export type BilibiliTab = 'home' | 'movie' | 'live' | 'mine'
 export type HomeMode = 'recommend' | 'popular' | 'following'
-export type MineSection = 'history' | 'watchLater' | 'favorites'
+export type MineSection = 'history' | 'watchLater' | 'favorites' | 'bangumi'
+export type SearchFilter = 'videos' | 'users' | 'bangumi' | 'live'
 export type SearchOrder = 'totalrank' | 'click' | 'pubdate' | 'dm'
+export type ChannelOrder = 'pubdate' | 'click'
 
 export type BilibiliView =
-  | { id: string; kind: 'results'; query: string; filter: 'videos' | 'users'; order: SearchOrder }
+  | { id: string; kind: 'results'; query: string; filter: SearchFilter; order: SearchOrder }
   | { id: string; kind: 'channel'; channel: { mid: string; name: string; avatar?: string | null } }
 
 export interface BilibiliWatched {
@@ -70,7 +72,8 @@ export interface BilibiliState {
   quality: number
   liveQuality: number
   rate: number
-  danmaku: boolean
+  audioOnly: boolean
+  crop: boolean
   autoPlayNext: boolean
   searches: string[]
   hotSearches: BilibiliHotSearchItem[]

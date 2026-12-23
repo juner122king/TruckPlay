@@ -1,6 +1,6 @@
 //! Bilibili (bilibili.com) in a hidden WebView2.
-//! Uses a lightweight blank-document shell + native MSE/HLS playback by default,
-//! and automatically falls back to official Bilibili web pages for danmaku or protected streams.
+//! Permanently runs inside a lightweight blank-document shell using native MSE fMP4 DASH
+//! (supporting both video+audio and true audio-only driving mode), MP4, and hls.js Live playback.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -28,13 +28,6 @@ fn is_clean_id(s: &str, max_chars: usize) -> bool {
     !s.chars().any(|c| c.is_control() || c.is_whitespace()) && s.chars().count() <= max_chars
 }
 
-fn is_allowed_fallback_url(url: &str) -> bool {
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return false;
-    }
-    url.starts_with("https://www.bilibili.com/") || url.starts_with("https://live.bilibili.com/")
-}
-
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(tag = "action", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -49,8 +42,6 @@ pub enum Command {
         page: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start_seconds: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        force_web: Option<bool>,
     },
     Pause,
     Stop,
@@ -68,7 +59,7 @@ pub enum Command {
     Rate {
         rate: f64,
     },
-    Danmaku {
+    AudioOnly {
         on: bool,
     },
     Show {
@@ -95,7 +86,7 @@ impl Command {
             Command::Seek { seconds } => seconds.is_finite() && *seconds >= 0.0,
             Command::Volume { percent } => percent.is_finite() && (0.0..=100.0).contains(percent),
             Command::Rate { rate } => rate.is_finite() && (0.25..=3.0).contains(rate),
-            Command::Play { video, page, start_seconds, .. } => {
+            Command::Play { video, page, start_seconds } => {
                 start_seconds.is_none_or(|s| s.is_finite() && s >= 0.0)
                     && page.is_none_or(|p| p >= 1)
                     && video.as_ref().is_none_or(|v| {
@@ -159,10 +150,20 @@ pub enum Question {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         media_id: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        is_season: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<u32>,
+    },
+    MyBangumi {
+        #[serde(default, alias = "follow_type", skip_serializing_if = "Option::is_none")]
+        follow_type: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         page: Option<u32>,
     },
     Channel {
         mid: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        order: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         page: Option<u32>,
     },
@@ -207,7 +208,9 @@ impl Question {
                     && order.as_deref().is_none_or(|o| is_clean_id(o, 32))
             }
             Question::Suggest { query } => is_clean_text(query, 200),
-            Question::Channel { mid, .. } => !mid.is_empty() && is_clean_id(mid, 64),
+            Question::Channel { mid, order, .. } => {
+                !mid.is_empty() && is_clean_id(mid, 64) && order.as_deref().is_none_or(|o| is_clean_id(o, 32))
+            }
             Question::Subscribe { mid, .. } => !mid.is_empty() && is_clean_id(mid, 64),
             Question::Playlist { bvid } | Question::Related { bvid } => !bvid.is_empty() && is_clean_id(bvid, 128),
             _ => true,
@@ -263,6 +266,23 @@ pub struct HotSearchItem {
     pub is_hot: bool,
     #[serde(default)]
     pub is_new: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteFolder {
+    #[serde(default)]
+    pub id: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub media_count: u32,
+    #[serde(default)]
+    pub is_collected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_type: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -322,6 +342,14 @@ pub struct MovieItem {
     pub link: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ep_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ep_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ep_index: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_time: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -484,13 +512,15 @@ pub struct Playback {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qualities: Option<Vec<QualityOption>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub danmaku: Option<bool>,
+    pub audio_only: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -543,6 +573,8 @@ pub struct Answer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub movies: Option<Vec<MovieItem>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders: Option<Vec<FavoriteFolder>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<Vec<Channel>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<Channel>,
@@ -577,50 +609,8 @@ fn is_live_video(video: &Video) -> bool {
     video.is_live == Some(true) || video.room_id.is_some() || video.bvid.starts_with("live:")
 }
 
-fn fallback_url_for(video: &Video, page: Option<u32>) -> Option<String> {
-    if is_live_video(video) {
-        let room_id =
-            video.room_id.map(|r| r.to_string()).or_else(|| video.bvid.strip_prefix("live:").map(ToOwned::to_owned))?;
-        if room_id.is_empty() || !room_id.chars().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
-        return Some(format!("https://live.bilibili.com/{room_id}"));
-    }
-    if let Some(ep_id) = video.ep_id {
-        return Some(format!("https://www.bilibili.com/bangumi/play/ep{ep_id}"));
-    }
-    if let Some(season_id) = video.season_id {
-        return Some(format!("https://www.bilibili.com/bangumi/play/ss{season_id}"));
-    }
-    if video.bvid.starts_with("ss") || video.bvid.starts_with("ep") {
-        if !is_clean_id(&video.bvid, 64) {
-            return None;
-        }
-        return Some(format!("https://www.bilibili.com/bangumi/play/{}", video.bvid));
-    }
-    if !video.bvid.is_empty() && is_clean_id(&video.bvid, 64) {
-        let page_suffix = match page {
-            Some(p) if p > 1 => format!("?p={p}"),
-            _ => String::new(),
-        };
-        return Some(format!("https://www.bilibili.com/video/{}{page_suffix}", video.bvid));
-    }
-    None
-}
-
 enum PlayDispatch {
-    Navigate { url: String, needs_hls: bool },
     NeedsHls { json: String },
-    Send { json: Option<String> },
-}
-
-enum DanmakuDispatch {
-    Navigate { url: String },
-    Send { json: Option<String> },
-}
-
-enum StopDispatch {
-    NavigateHome,
     Send { json: Option<String> },
 }
 
@@ -632,14 +622,8 @@ struct Outbox {
     rate: f64,
     vod_quality: u32,
     live_quality: u32,
-    danmaku: bool,
+    audio_only: bool,
     crop: bool,
-    active_video: Option<Video>,
-    active_page: Option<u32>,
-    active_start_seconds: Option<f64>,
-    last_known_position: f64,
-    wanted_playing: bool,
-    on_web_fallback: bool,
 }
 
 impl Default for Outbox {
@@ -652,14 +636,8 @@ impl Default for Outbox {
             rate: 1.0,
             vod_quality: 64,
             live_quality: 150,
-            danmaku: false,
+            audio_only: false,
             crop: false,
-            active_video: None,
-            active_page: None,
-            active_start_seconds: None,
-            last_known_position: 0.0,
-            wanted_playing: false,
-            on_web_fallback: false,
         }
     }
 }
@@ -692,99 +670,23 @@ impl Outbox {
         }
     }
 
-    fn handle_play(
-        &mut self,
-        video: Option<&Video>,
-        page: Option<u32>,
-        start_seconds: Option<f64>,
-        force_web: Option<bool>,
-    ) -> PlayDispatch {
-        let Some(json) =
-            serde_json::to_string(&Command::Play { video: video.cloned(), page, start_seconds, force_web }).ok()
+    fn handle_play(&mut self, video: Option<&Video>, page: Option<u32>, start_seconds: Option<f64>) -> PlayDispatch {
+        let Some(json) = serde_json::to_string(&Command::Play { video: video.cloned(), page, start_seconds }).ok()
         else {
             return PlayDispatch::Send { json: None };
         };
 
-        self.wanted_playing = true;
-        if let Some(p) = page {
-            self.active_page = Some(p);
-        }
-
-        if let Some(v) = video {
-            let use_web = force_web.unwrap_or(false) || self.danmaku;
-            self.active_video = Some(v.clone());
-            self.active_page = page;
-            self.active_start_seconds = start_seconds;
-            self.last_known_position = start_seconds.unwrap_or(0.0);
-
-            if use_web && let Some(url) = fallback_url_for(v, page) {
-                self.on_web_fallback = true;
-                self.ready = false;
-                self.pending.clear();
-                return PlayDispatch::Navigate { url, needs_hls: false };
-            }
-
-            let live = is_live_video(v);
-            if self.on_web_fallback {
-                self.on_web_fallback = false;
-                self.ready = false;
-                self.pending.clear();
-                if !live {
-                    self.pending.push(json);
-                }
-                return PlayDispatch::Navigate { url: HOME.to_string(), needs_hls: live };
-            }
-
-            if live {
-                return PlayDispatch::NeedsHls { json };
-            }
-
-            return PlayDispatch::Send { json: self.send_or_queue(json) };
+        if let Some(v) = video
+            && is_live_video(v)
+        {
+            return PlayDispatch::NeedsHls { json };
         }
 
         PlayDispatch::Send { json: self.send_or_queue(json) }
     }
 
-    fn handle_danmaku(&mut self, on: bool) -> DanmakuDispatch {
-        self.danmaku = on;
-        if on
-            && !self.on_web_fallback
-            && let Some(ref v) = self.active_video
-            && let Some(url) = fallback_url_for(v, self.active_page)
-        {
-            self.active_start_seconds = Some(self.last_known_position);
-            self.on_web_fallback = true;
-            self.ready = false;
-            self.pending.clear();
-            return DanmakuDispatch::Navigate { url };
-        }
-        let json = serde_json::to_string(&Command::Danmaku { on }).ok().and_then(|j| self.send_or_queue(j));
-        DanmakuDispatch::Send { json }
-    }
-
-    fn handle_stop(&mut self) -> StopDispatch {
-        self.active_video = None;
-        self.active_page = None;
-        self.active_start_seconds = None;
-        self.last_known_position = 0.0;
-        self.wanted_playing = false;
-        if self.on_web_fallback {
-            self.on_web_fallback = false;
-            self.ready = false;
-            self.pending.clear();
-            return StopDispatch::NavigateHome;
-        }
-        let json = serde_json::to_string(&Command::Stop).ok().and_then(|j| self.send_or_queue(j));
-        StopDispatch::Send { json }
-    }
-
     fn handle_other(&mut self, command: &Command) -> Option<String> {
         match command {
-            Command::Pause => self.wanted_playing = false,
-            Command::Seek { seconds } => {
-                self.last_known_position = *seconds;
-                self.active_start_seconds = Some(*seconds);
-            }
             Command::Volume { percent } => self.volume = *percent,
             Command::Rate { rate } => self.rate = *rate,
             Command::Quality { quality, is_live } => {
@@ -794,6 +696,7 @@ impl Outbox {
                     self.vod_quality = *quality;
                 }
             }
+            Command::AudioOnly { on } => self.audio_only = *on,
             Command::Crop { on } => self.crop = *on,
             _ => {}
         }
@@ -804,22 +707,9 @@ impl Outbox {
         self.send_or_queue(json)
     }
 
-    fn handle_fallback_to_web(&mut self, resume_seconds: Option<f64>) {
-        self.on_web_fallback = true;
-        self.ready = false;
-        self.pending.clear();
-        self.active_start_seconds = resume_seconds.or(Some(self.last_known_position));
-    }
-
     fn reset_for_home(&mut self) {
         self.ready = false;
-        self.on_web_fallback = false;
         self.pending.clear();
-        self.active_video = None;
-        self.active_page = None;
-        self.active_start_seconds = None;
-        self.last_known_position = 0.0;
-        self.wanted_playing = false;
     }
 
     fn ready(&mut self) -> Vec<String> {
@@ -830,24 +720,12 @@ impl Outbox {
             Command::Rate { rate: self.rate },
             Command::Quality { quality: self.vod_quality, is_live: Some(false) },
             Command::Quality { quality: self.live_quality, is_live: Some(true) },
-            Command::Danmaku { on: self.danmaku },
+            Command::AudioOnly { on: self.audio_only },
             Command::Crop { on: self.crop },
         ] {
             if let Ok(json) = serde_json::to_string(&cmd) {
                 flush.push(json);
             }
-        }
-        if self.on_web_fallback
-            && let Some(ref video) = self.active_video
-        {
-            let sync = serde_json::json!({
-                "action": "syncMeta",
-                "video": video,
-                "page": self.active_page,
-                "startSeconds": self.active_start_seconds,
-                "wantedPlaying": self.wanted_playing,
-            });
-            flush.push(sync.to_string());
         }
         for (_, ask) in &self.unanswered_asks {
             flush.push(ask.clone());
@@ -898,8 +776,6 @@ impl Bilibili {
             include_str!("bilibili/api.js"),
             "\n",
             include_str!("bilibili/mse_player.js"),
-            "\n",
-            include_str!("bilibili/web_fallback.js"),
             "\n",
             include_str!("bilibili/controller.js"),
         ))?;
@@ -1008,24 +884,9 @@ impl Bilibili {
                 self.pending.borrow_mut().push(Report::Playback(None));
                 Ok(())
             }
-            Command::Play { video, page, start_seconds, force_web } => {
-                let dispatch = self.outbox.borrow_mut().handle_play(video.as_ref(), *page, *start_seconds, *force_web);
+            Command::Play { video, page, start_seconds } => {
+                let dispatch = self.outbox.borrow_mut().handle_play(video.as_ref(), *page, *start_seconds);
                 match dispatch {
-                    PlayDispatch::Navigate { url, needs_hls } => {
-                        self.reset_hls();
-                        if needs_hls
-                            && let Ok(json) = serde_json::to_string(&Command::Play {
-                                video: video.clone(),
-                                page: *page,
-                                start_seconds: *start_seconds,
-                                force_web: *force_web,
-                            })
-                        {
-                            self.hls_needed.set(true);
-                            self.hls_queue.borrow_mut().push(json);
-                        }
-                        let _ = self.view.navigate(&url);
-                    }
                     PlayDispatch::NeedsHls { json } => {
                         if !self.hls_loaded.get() {
                             self.hls_needed.set(true);
@@ -1044,33 +905,10 @@ impl Bilibili {
                 }
                 Ok(())
             }
-            Command::Danmaku { on } => {
-                let dispatch = self.outbox.borrow_mut().handle_danmaku(*on);
-                match dispatch {
-                    DanmakuDispatch::Navigate { url } => {
-                        self.reset_hls();
-                        let _ = self.view.navigate(&url);
-                    }
-                    DanmakuDispatch::Send { json: Some(msg) } => {
-                        self.view.post_raw(&msg)?;
-                    }
-                    DanmakuDispatch::Send { json: None } => {}
-                }
-                Ok(())
-            }
             Command::Stop => {
                 let _ = self.view.show(false);
-                let dispatch = self.outbox.borrow_mut().handle_stop();
-                match dispatch {
-                    StopDispatch::NavigateHome => {
-                        self.reset_hls();
-                        let _ = self.view.navigate(HOME);
-                        self.pending.borrow_mut().push(Report::Playback(None));
-                    }
-                    StopDispatch::Send { json: Some(msg) } => {
-                        self.view.post_raw(&msg)?;
-                    }
-                    StopDispatch::Send { json: None } => {}
+                if let Some(json) = self.outbox.borrow_mut().handle_other(&Command::Stop) {
+                    self.view.post_raw(&json)?;
                 }
                 Ok(())
             }
@@ -1154,20 +992,6 @@ impl Bilibili {
                             self.ensure_hls_loaded();
                         }
                     }
-                    "fallbackToWeb" => {
-                        let url = value.get("url").and_then(|u| u.as_str()).unwrap_or("");
-                        let resume_seconds =
-                            value.get("resumeSeconds").and_then(|r| r.as_f64()).filter(|r| r.is_finite() && *r >= 0.0);
-                        let reason = value.get("reason").and_then(|r| r.as_str()).unwrap_or("unknown");
-                        if is_allowed_fallback_url(url) {
-                            crate::log!("[bilibili] fallback to web: {reason} ({url})");
-                            self.reset_hls();
-                            self.outbox.borrow_mut().handle_fallback_to_web(resume_seconds);
-                            let _ = self.view.navigate(url);
-                        } else {
-                            crate::log!("[bilibili] blocked invalid fallback url: {url}");
-                        }
-                    }
                     "diag" => {
                         if let Some(text) = value.get("text").and_then(|t| t.as_str()) {
                             crate::log!("[bilibili] diag: {text}");
@@ -1187,9 +1011,6 @@ impl Bilibili {
                             } else {
                                 match serde_json::from_value::<Playback>(p.clone()) {
                                     Ok(pb) => {
-                                        if pb.position.is_finite() && pb.position >= 0.0 {
-                                            self.outbox.borrow_mut().last_known_position = pb.position;
-                                        }
                                         reports.push(Report::Playback(Some(pb)));
                                     }
                                     Err(e) => {
@@ -1300,31 +1121,28 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_new_ecosystem_questions_and_commands() {
-        let play_json = r#"{"action":"play","video":{"bvid":"BV1xx411c7mD","title":"Test","author":"UP","duration":120},"page":2,"startSeconds":42.5,"forceWeb":true}"#;
+    fn round_trips_extended_questions_and_commands() {
+        let play_json = r#"{"action":"play","video":{"bvid":"BV1xx411c7mD","title":"Test","author":"UP","duration":120},"page":2,"startSeconds":42.5}"#;
         let cmd: Command = serde_json::from_str(play_json).expect("should parse extended play command");
         assert!(cmd.is_sound());
         let encoded = serde_json::to_string(&cmd).unwrap();
         assert!(encoded.contains("\"startSeconds\":42.5"));
-        assert!(encoded.contains("\"forceWeb\":true"));
 
-        let hist_json = r#"{"ask":"history","cursorMax":12345,"cursorViewAt":1700000000,"cursorBusiness":"archive"}"#;
-        let q_hist: Question = serde_json::from_str(hist_json).expect("should parse history question");
-        assert!(q_hist.is_sound());
-        let encoded_hist = serde_json::to_string(&q_hist).unwrap();
-        assert!(encoded_hist.contains("\"cursorMax\":12345"));
-        assert!(encoded_hist.contains("\"cursorViewAt\":1700000000"));
-        assert!(encoded_hist.contains("\"cursorBusiness\":\"archive\""));
+        let audio_only_cmd: Command = serde_json::from_str(r#"{"action":"audioOnly","on":true}"#).unwrap();
+        assert_eq!(audio_only_cmd, Command::AudioOnly { on: true });
 
-        let bangumi_json = r#"{"ask":"bangumiDetail","seasonId":28243,"epId":284241}"#;
-        let q_bgm: Question = serde_json::from_str(bangumi_json).expect("should parse bangumiDetail");
-        let encoded_bgm = serde_json::to_string(&q_bgm).unwrap();
-        assert!(encoded_bgm.contains("\"seasonId\":28243"));
-        assert!(encoded_bgm.contains("\"epId\":284241"));
+        let my_bgm_json = r#"{"ask":"myBangumi","followType":1,"page":2}"#;
+        let q_my_bgm: Question = serde_json::from_str(my_bgm_json).expect("should parse myBangumi");
+        assert_eq!(q_my_bgm, Question::MyBangumi { follow_type: Some(1), page: Some(2) });
 
-        let hot_json = r#"{"ask":"hotSearch"}"#;
-        let q_hot: Question = serde_json::from_str(hot_json).expect("should parse hotSearch");
-        assert_eq!(q_hot, Question::HotSearch);
+        let fav_json = r#"{"ask":"favorites","mediaId":9001,"isSeason":true,"page":1}"#;
+        let q_fav: Question = serde_json::from_str(fav_json).expect("should parse favorites");
+        assert_eq!(q_fav, Question::Favorites { media_id: Some(9001), is_season: Some(true), page: Some(1) });
+
+        let ch_json = r#"{"ask":"channel","mid":"42","order":"click","page":1}"#;
+        let q_ch: Question = serde_json::from_str(ch_json).expect("should parse channel with order");
+        assert!(q_ch.is_sound());
+        assert_eq!(q_ch, Question::Channel { mid: "42".into(), order: Some("click".into()), page: Some(1) });
     }
 
     #[test]
@@ -1333,7 +1151,9 @@ mod tests {
         assert!(!Command::Seek { seconds: f64::NAN }.is_sound());
         assert!(!Command::Volume { percent: 150.0 }.is_sound());
         assert!(!Command::Rate { rate: 10.0 }.is_sound());
-        assert!(!Command::Ask { id: 1, question: Question::Channel { mid: "".into(), page: None } }.is_sound());
+        assert!(
+            !Command::Ask { id: 1, question: Question::Channel { mid: "".into(), order: None, page: None } }.is_sound()
+        );
         assert!(
             !Command::Ask {
                 id: 2,
@@ -1344,22 +1164,14 @@ mod tests {
     }
 
     #[test]
-    fn validates_allowed_fallback_urls() {
-        assert!(is_allowed_fallback_url("https://www.bilibili.com/video/BV1xx411c7mD"));
-        assert!(is_allowed_fallback_url("https://www.bilibili.com/bangumi/play/ep12345"));
-        assert!(is_allowed_fallback_url("https://live.bilibili.com/1001"));
-        assert!(!is_allowed_fallback_url("https://evil.example/video/BV1xx"));
-        assert!(!is_allowed_fallback_url("javascript:alert(1)"));
-        assert!(!is_allowed_fallback_url("https://www.bilibili.com/video/BV1\nxx"));
-    }
-
-    #[test]
-    fn outbox_buffers_until_ready_replays_prefs_and_switches_engines() {
+    fn outbox_buffers_until_ready_and_replays_prefs_in_pure_shell() {
         let mut outbox = Outbox::default();
         assert!(outbox.handle_other(&Command::Volume { percent: 75.0 }).is_none());
         assert!(outbox.handle_other(&Command::Rate { rate: 1.5 }).is_none());
         assert!(outbox.handle_other(&Command::Quality { quality: 80, is_live: Some(false) }).is_none());
         assert!(outbox.handle_other(&Command::Quality { quality: 400, is_live: Some(true) }).is_none());
+        assert!(outbox.handle_other(&Command::AudioOnly { on: true }).is_none());
+        assert!(outbox.handle_other(&Command::Crop { on: true }).is_none());
 
         let ask_cmd = Command::Ask { id: 7, question: Question::HotSearch };
         assert!(outbox.handle_other(&ask_cmd).is_none());
@@ -1369,6 +1181,8 @@ mod tests {
         assert!(flush.iter().any(|m| m.contains("\"rate\"") && m.contains("1.5")));
         assert!(flush.iter().any(|m| m.contains("\"quality\":80")));
         assert!(flush.iter().any(|m| m.contains("\"quality\":400")));
+        assert!(flush.iter().any(|m| m.contains("\"audioOnly\"") && m.contains("true")));
+        assert!(flush.iter().any(|m| m.contains("\"crop\"") && m.contains("true")));
         assert!(flush.iter().any(|m| m.contains("\"ask\":\"hotSearch\"")));
 
         // Live play requests HLS injection before posting
@@ -1380,69 +1194,51 @@ mod tests {
             author: "Host".into(),
             ..Default::default()
         };
-        assert!(matches!(outbox.handle_play(Some(&live_video), None, None, None), PlayDispatch::NeedsHls { .. }));
+        assert!(matches!(outbox.handle_play(Some(&live_video), None, None), PlayDispatch::NeedsHls { .. }));
 
-        // VOD play sends immediately in blank shell when danmaku is off
+        // VOD play sends immediately in blank shell
         let vod = Video { bvid: "BV1xx411c7mD".into(), title: "VOD".into(), author: "UP".into(), ..Default::default() };
-        assert!(matches!(
-            outbox.handle_play(Some(&vod), Some(2), Some(30.0), None),
-            PlayDispatch::Send { json: Some(_) }
-        ));
-        outbox.last_known_position = 48.0;
-
-        // Turning danmaku ON while playing transitions to official web page with resume time
-        match outbox.handle_danmaku(true) {
-            DanmakuDispatch::Navigate { url } => {
-                assert_eq!(url, "https://www.bilibili.com/video/BV1xx411c7mD?p=2");
-            }
-            _ => panic!("expected Navigate on danmaku enable"),
-        }
-        assert!(outbox.on_web_fallback);
-
-        // Ready on official page emits syncMeta with preserved startSeconds=48.0 and unanswered Ask
-        let web_flush = outbox.ready();
-        assert!(web_flush.iter().any(|m| m.contains("\"action\":\"syncMeta\"") && m.contains("48.0")));
-        assert!(web_flush.iter().any(|m| m.contains("\"ask\":\"hotSearch\"")));
+        assert!(matches!(outbox.handle_play(Some(&vod), Some(2), Some(30.0)), PlayDispatch::Send { json: Some(_) }));
 
         outbox.answered(7);
         let after_answer = outbox.ready();
         assert!(!after_answer.iter().any(|m| m.contains("\"ask\":\"hotSearch\"")));
-
-        // Turning danmaku OFF and playing another video returns to blank shell
-        assert!(matches!(outbox.handle_danmaku(false), DanmakuDispatch::Send { .. }));
-        match outbox.handle_play(Some(&vod), Some(1), None, None) {
-            PlayDispatch::Navigate { url, needs_hls } => {
-                assert_eq!(url, HOME);
-                assert!(!needs_hls);
-            }
-            _ => panic!("expected Navigate back to blank HOME shell"),
-        }
-        assert!(!outbox.on_web_fallback);
-
-        // Turning danmaku ON while paused on an active video also transitions to web preserving wantedPlaying=false
-        let _ = outbox.ready();
-        assert!(matches!(
-            outbox.handle_play(Some(&vod), Some(1), Some(15.0), None),
-            PlayDispatch::Send { json: Some(_) }
-        ));
-        assert!(outbox.handle_other(&Command::Pause).is_some());
-        outbox.last_known_position = 22.0;
-        match outbox.handle_danmaku(true) {
-            DanmakuDispatch::Navigate { url } => {
-                assert_eq!(url, "https://www.bilibili.com/video/BV1xx411c7mD");
-            }
-            _ => panic!("expected Navigate on paused danmaku enable"),
-        }
-        let paused_web_flush = outbox.ready();
-        assert!(paused_web_flush.iter().any(|m| {
-            m.contains("\"action\":\"syncMeta\"") && m.contains("22.0") && m.contains("\"wantedPlaying\":false")
-        }));
     }
 
     #[test]
-    fn formats_playback_null_and_state_with_mid() {
+    fn formats_playback_error_audio_only_and_state_with_mid() {
         let msg = playback_message(None);
         assert_eq!(msg, r#"{"playback":null,"type":"bilibiliPlayback"}"#);
+
+        let pb = Playback {
+            bvid: Some("BV1xx".into()),
+            title: "Test".into(),
+            artist: "UP".into(),
+            artwork: None,
+            mid: None,
+            duration: 120.0,
+            position: 10.0,
+            status: "error".into(),
+            engine: Some("mse".into()),
+            error: Some("主播当前未开播".into()),
+            error_code: Some("offline".into()),
+            quality: Some(80),
+            qualities: None,
+            rate: Some(1.0),
+            audio_only: Some(true),
+            page: Some(1),
+            pages: None,
+            episodes: None,
+            is_live: Some(true),
+            room_id: Some(1001),
+            season_id: None,
+            ep_id: None,
+            ready: Some(false),
+            buffering: Some(false),
+        };
+        let pb_msg = playback_message(Some(&pb));
+        assert!(pb_msg.contains("\"errorCode\":\"offline\""));
+        assert!(pb_msg.contains("\"audioOnly\":true"));
 
         let st = State {
             signed_in: true,

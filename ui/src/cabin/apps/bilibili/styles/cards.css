@@ -26,7 +26,11 @@
   flex: 0 0 248px;
 }
 
-.bili-card {
+.bili-shelf .bili-movie-card.shelf {
+  flex: 0 0 154px;
+}
+
+.bilibili-app .bili-card {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -35,21 +39,26 @@
   background: var(--bili-surface);
   border: 1px solid var(--bili-border);
   overflow: hidden;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 240px;
+  text-align: left;
   transition:
     transform var(--bili-duration) var(--bili-ease),
     background var(--bili-duration) var(--bili-ease),
     border-color var(--bili-duration) var(--bili-ease);
 }
 
-.bili-card:hover {
+/* Defer rendering only for below-the-fold cards to preserve immediate above-the-fold LCP */
+.bili-grid > .bili-card:nth-child(n + 7) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 240px;
+}
+
+.bilibili-app .bili-card:hover {
   background: var(--bili-surface-raised);
   border-color: var(--bili-border-strong);
   transform: translateY(-2px);
 }
 
-.bili-card:active {
+.bilibili-app .bili-card:active {
   transform: scale(0.985);
 }
 
@@ -221,6 +230,11 @@
   transition: background var(--bili-duration) var(--bili-ease);
 }
 
+.bili-results > .bili-row:nth-child(n + 7) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 116px;
+}
+
 .bili-row:hover {
   background: var(--bili-surface-raised);
 }
@@ -262,14 +276,14 @@
   font-weight: 700;
 }
 
-/* Movie Posters */
+/* Movie & Bangumi Posters */
 .bili-movie-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(164px, 1fr));
   gap: 16px;
 }
 
-.bili-movie-card {
+.bilibili-app .bili-movie-card {
   display: flex;
   flex-direction: column;
   text-align: left;
@@ -278,14 +292,17 @@
   background: var(--bili-surface);
   border: 1px solid var(--bili-border);
   overflow: hidden;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 300px;
   transition:
     transform var(--bili-duration) var(--bili-ease),
     background var(--bili-duration) var(--bili-ease);
 }
 
-.bili-movie-card:hover {
+.bili-movie-grid > .bili-movie-card:nth-child(n + 9) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 300px;
+}
+
+.bilibili-app .bili-movie-card:hover {
   background: var(--bili-surface-raised);
   transform: translateY(-2px);
 }
@@ -376,6 +393,11 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.bili-movie-sub.resume {
+  color: var(--bili-pink);
+  font-weight: 600;
 }
 
 /* Skeletons */

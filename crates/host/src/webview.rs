@@ -1243,9 +1243,15 @@ fn create_environment(user_data: &Path, autoplay: bool) -> Result<ICoreWebView2E
     let options = CoreWebView2EnvironmentOptions::default();
     // Chromium throttles or stops rendering for hidden or occluded windows; ours is never shown.
     // Configure memory constraints and process limits to prevent excessive memory consumption.
+    // Disable DirectComposition hardware video overlays: our WebViews are offscreen CompositionController
+    // visuals captured via WGC (so MPO cannot scan out directly anyway), and SwapChainPresenter overlay
+    // handoffs can transiently paint MSE video at raw native resolution (e.g. 854x480) in the top-left
+    // corner for ~1s when switching tracks or toggling audio-only back to video. Hardware video decoding
+    // (D3D11/DXVA) remains fully active while Viz composites frames at exact CSS bounds from frame 1.
     let mut arguments = "--disable-features=CalculateNativeWinOcclusion --disable-background-timer-throttling \
                          --renderer-process-limit=4 --js-flags=--max-old-space-size=256 \
                          --disable-gpu-memory-buffer-video-frames \
+                         --disable-direct-composition-video-overlays \
                          --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
         .to_string();
     if autoplay {

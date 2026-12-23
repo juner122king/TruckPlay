@@ -1,4 +1,4 @@
-// WestPlay Bilibili Engine: WBI signer, MD5, fetch helpers, and unified item mappers.
+// WestPlay Bilibili Engine: WBI signer, MD5, fetch helpers, thumbnail resizing, and unified item mappers.
 (() => {
   if (!location.hostname.includes("bilibili.com") || window.top !== window)
     return;
@@ -28,11 +28,35 @@
   }
   ns.cleanText = cleanText;
 
-  function formatPic(pic) {
+  const PIC_SUFFIX = {
+    thumb: "@480w_270h_1c.webp",
+    poster: "@300w_400h_1c.webp",
+    avatar: "@128w_128h_1c.webp",
+    banner: "@960w_240h_1c.webp",
+    hd: "@960w_540h_1c.webp",
+  };
+
+  function formatPic(pic, variant) {
     if (!pic || typeof pic !== "string") return null;
-    if (pic.startsWith("//")) return "https:" + pic;
-    if (pic.startsWith("http://")) return "https://" + pic.slice(7);
-    return pic;
+    let url = pic.trim();
+    if (!url) return null;
+    if (url.startsWith("//")) url = "https:" + url;
+    else if (url.startsWith("http://")) url = "https://" + url.slice(7);
+    const suffix = variant ? PIC_SUFFIX[variant] : null;
+    if (
+      suffix &&
+      /hdslb\.com/i.test(url) &&
+      !url.includes("@") &&
+      !/\.gif(\?|$)/i.test(url) &&
+      !/noface/i.test(url)
+    ) {
+      const qIdx = url.indexOf("?");
+      url =
+        qIdx >= 0
+          ? `${url.slice(0, qIdx)}${suffix}${url.slice(qIdx)}`
+          : `${url}${suffix}`;
+    }
+    return url;
   }
   ns.formatPic = formatPic;
 
@@ -384,14 +408,14 @@
     return json;
   };
 
-  // Unified item mappers
+  // Unified item mappers (resized WebP thumbnails for low VRAM & fast decode)
   ns.mapArchiveVideo = (v) => ({
     bvid: v.bvid || (v.aid ? `av${v.aid}` : ""),
     title: cleanText(v.title),
     author: cleanText(v.owner?.name || v.author || "UP主"),
     mid: v.owner?.mid ? String(v.owner.mid) : v.mid ? String(v.mid) : undefined,
     cid: v.cid || undefined,
-    artwork: formatPic(v.pic || v.cover),
+    artwork: formatPic(v.pic || v.cover, "thumb"),
     duration: parseDuration(v.duration),
     playCount: formatCount(v.stat?.view ?? v.play),
     pubdate: v.pubdate ? formatPubdate(v.pubdate) : undefined,
@@ -402,19 +426,22 @@
     title: cleanText(v.title),
     author: cleanText(v.author || "UP主"),
     mid: v.mid ? String(v.mid) : undefined,
-    artwork: formatPic(v.pic),
+    artwork: formatPic(v.pic, "thumb"),
     duration: parseDuration(v.duration),
     playCount: formatCount(v.play),
     pubdate: v.pubdate ? formatPubdate(v.pubdate) : undefined,
   });
 
   ns.mapLiveRoom = (r, isFollowing = false) => ({
-    roomId: r.room_id || r.roomid || 0,
-    uid: r.uid || 0,
+    roomId: Number(r.room_id || r.roomid || 0),
+    uid: Number(r.uid || 0),
     title: cleanText(r.title || r.roomname || "直播中"),
     uname: cleanText(r.uname || r.nickname || "主播"),
-    avatar: formatPic(r.face || r.uface),
-    cover: formatPic(r.cover || r.user_cover || r.system_cover || r.keyframe),
+    avatar: formatPic(r.face || r.uface, "avatar"),
+    cover: formatPic(
+      r.cover || r.user_cover || r.system_cover || r.keyframe,
+      "thumb",
+    ),
     areaName: cleanText(r.area_v2_name || r.area_name || r.cate_name || ""),
     parentAreaName: cleanText(r.area_v2_parent_name || r.parent_name || ""),
     online: formatCount(r.online),
@@ -422,25 +449,75 @@
   });
 
   ns.mapMovieItem = (item) => ({
-    seasonId: item.season_id,
+    seasonId: Number(item.season_id || 0),
     title: cleanText(item.title),
-    subTitle: cleanText(item.subTitle || item.sub_title || ""),
-    cover: formatPic(item.cover),
+    subTitle: cleanText(item.subTitle || item.sub_title || item.desc || ""),
+    cover: formatPic(item.cover, "poster"),
     badge: cleanText(item.badge || item.badge_info?.text || ""),
-    score: cleanText(item.score || ""),
-    indexShow: cleanText(item.index_show || ""),
-    order: cleanText(item.order || ""),
-    link: item.link || "",
-    epId: item.first_ep?.ep_id || undefined,
+    score: cleanText(
+      item.score ||
+        (item.media_score?.score ? String(item.media_score.score) : ""),
+    ),
+    indexShow: cleanText(item.index_show || item.new_ep?.index_show || ""),
+    order: cleanText(item.order || item.season_type_name || ""),
+    link: item.link || item.url || "",
+    epId:
+      item.first_ep?.ep_id ||
+      item.first_ep_info?.id ||
+      item.eps?.[0]?.id ||
+      undefined,
+  });
+
+  ns.mapMyBangumiItem = (item) => {
+    const rawProgress = cleanText(item.progress || "");
+    let lastTime;
+    const timeMatch = rawProgress.match(/(\d{1,2}:\d{2}(?::\d{2})?)/);
+    if (timeMatch) {
+      const secs = parseDuration(timeMatch[1]);
+      if (secs > 0) lastTime = secs;
+    }
+    const lastEpId =
+      Number(item.history?.ep_id || item.progress_ep_id || 0) || undefined;
+    const firstEpId =
+      Number(item.first_ep_info?.id || item.first_ep || item.new_ep?.id || 0) ||
+      undefined;
+    return {
+      seasonId: Number(item.season_id || 0),
+      title: cleanText(item.title),
+      subTitle: cleanText(item.evaluate || item.summary || item.subtitle || ""),
+      cover: formatPic(item.cover, "poster"),
+      badge: cleanText(item.badge || item.badge_info?.text || ""),
+      score: "",
+      indexShow: cleanText(
+        item.new_ep?.index_show || item.total_count_text || "",
+      ),
+      order: cleanText(item.season_type_name || ""),
+      link: item.url || "",
+      epId: lastEpId || firstEpId,
+      progressText: rawProgress || undefined,
+      lastEpId,
+      lastEpIndex: cleanText(item.history?.ep_index || "") || undefined,
+      lastTime,
+    };
+  };
+
+  ns.mapFavoriteFolder = (f, isCollected = false) => ({
+    id: Number(f.id || 0),
+    title: cleanText(f.title || "收藏夹"),
+    mediaCount: Number(f.media_count || 0),
+    isCollected: Boolean(isCollected),
+    folderType: Number(f.type || (isCollected ? 21 : 11)),
+    cover: formatPic(f.cover, "thumb"),
   });
 
   ns.mapBangumiEpisode = (ep) => ({
     epId: ep.id || ep.ep_id || 0,
     cid: ep.cid || 0,
+    aid: ep.aid || undefined,
     bvid: ep.bvid || undefined,
     title: cleanText(ep.title || ep.show_title || `第${ep.id || ""}集`),
     longTitle: cleanText(ep.long_title || "") || undefined,
-    cover: formatPic(ep.cover),
+    cover: formatPic(ep.cover, "thumb"),
     duration:
       typeof ep.duration === "number"
         ? ep.duration > 10000
@@ -469,6 +546,7 @@
       seasonId: isPgc && it.kid ? Number(it.kid) : undefined,
       artwork: formatPic(
         it.cover || (Array.isArray(it.covers) ? it.covers[0] : null),
+        "thumb",
       ),
       duration: typeof it.duration === "number" ? it.duration : 0,
       progress,
@@ -485,7 +563,7 @@
       author: cleanText(v.owner?.name || "UP主"),
       mid: v.owner?.mid ? String(v.owner.mid) : undefined,
       cid: v.cid || undefined,
-      artwork: formatPic(v.pic),
+      artwork: formatPic(v.pic, "thumb"),
       duration: typeof v.duration === "number" ? v.duration : 0,
       progress: rawProg < 0 ? 0 : rawProg,
       playCount: formatCount(v.stat?.view),
@@ -498,7 +576,7 @@
     title: cleanText(m.title),
     author: cleanText(m.upper?.name || "UP主"),
     mid: m.upper?.mid ? String(m.upper.mid) : undefined,
-    artwork: formatPic(m.cover),
+    artwork: formatPic(m.cover, "thumb"),
     duration: typeof m.duration === "number" ? m.duration : 0,
     playCount: formatCount(m.cnt_info?.play),
     pubdate: m.pubtime ? formatPubdate(m.pubtime) : undefined,

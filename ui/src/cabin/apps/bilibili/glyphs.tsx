@@ -65,6 +65,22 @@ export function BookmarkGlyph() {
   )
 }
 
+export function FolderGlyph() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M3.5 6.5A2 2 0 0 1 5.5 4.5h4.2l2 2.5h6.8a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11Z" />
+    </svg>
+  )
+}
+
 export function AutoPlayGlyph() {
   return (
     <svg
@@ -78,6 +94,76 @@ export function AutoPlayGlyph() {
     >
       <path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.5M20 4v4.5h-4.5" />
       <path d="M10.5 9.5v5l4-2.5-4-2.5Z" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function HeadphonesGlyph() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M4 13a8 8 0 0 1 16 0" />
+      <rect x="3" y="13" width="4" height="6.5" rx="2" />
+      <rect x="17" y="13" width="4" height="6.5" rx="2" />
+    </svg>
+  )
+}
+
+export function VideoScreenGlyph() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="3" y="5" width="18" height="14" rx="3" />
+      <path d="M10 9.5v5l4.5-2.5-4.5-2.5Z" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function CropFillGlyph() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4" />
+      <rect x="7.5" y="8.5" width="9" height="7" rx="1.2" />
+    </svg>
+  )
+}
+
+export function AlertGlyph() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 8v5" />
+      <circle cx="12" cy="16.5" r="1" fill="currentColor" stroke="none" />
     </svg>
   )
 }
@@ -407,20 +493,6 @@ export function TrashGlyph() {
       strokeLinejoin="round"
     >
       <path d="M4 6h16m-2 0v13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V6m3 0V4a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 4v2" />
-    </svg>
-  )
-}
-
-export function DanmakuGlyph({ on }: { on?: boolean }) {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor">
-      <rect x="3" y="4.5" width="18" height="14" rx="3" strokeWidth="2" fill={on ? 'currentColor' : 'none'} />
-      <path
-        d="M7 9h5M7 13h10M14.5 9h2.5"
-        stroke={on ? '#14151a' : 'currentColor'}
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
     </svg>
   )
 }

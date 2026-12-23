@@ -3,6 +3,12 @@ import { type Backdrop, type Look, useWordsOver, wordsClass } from '../apps/musi
 import { Crossfade } from '../apps/music/Crossfade'
 import { VideoWidget } from '../apps/youtube/VideoWidget'
 import { BilibiliVideoWidget } from '../apps/bilibili/VideoWidget'
+import {
+  playOrPause as playOrPauseBilibili,
+  skip as skipBilibili,
+  useBilibili,
+  useBilibiliSource,
+} from '../apps/bilibili/bilibili'
 import { DouyinVideoWidget } from '../apps/douyin/VideoWidget'
 import { HongguoVideoWidget } from '../apps/hongguo/VideoWidget'
 import { PlayerVideoWidget } from '../apps/player/VideoWidget'
@@ -60,7 +66,7 @@ export function NowPlayingWidget() {
   return (
     <div className={`widget-slot${shown ? ' open' : ''}`}>
       {shown && showing === 'video' && <VideoWidget />}
-      {shown && showing === 'bilibili' && bilibili && <BilibiliVideoWidget />}
+      {shown && showing === 'bilibili' && bilibili && <BilibiliWidget bilibili={bilibili} />}
       {shown && showing === 'ximalaya' && ximalaya && <XimalayaWidget ximalaya={ximalaya} />}
       {shown && showing === 'douyin' && douyin && <DouyinVideoWidget />}
       {shown && showing === 'hongguo' && hongguo && <HongguoVideoWidget />}
@@ -70,6 +76,28 @@ export function NowPlayingWidget() {
       {shown && showing === 'player' && player && <PlayerWidget player={player} />}
       {shown && showing === null && <MusicWidget source={null} artwork={null} onControl={() => {}} />}
     </div>
+  )
+}
+
+/** Bilibili: renders live video widget in video mode, or MusicWidget in audio-only ("听视频") mode. */
+function BilibiliWidget({ bilibili }: { bilibili: NonNullable<ReturnType<typeof useBilibiliSource>> }) {
+  if (!bilibili.audioOnly && bilibili.source.controls.playPause) {
+    return <BilibiliVideoWidget />
+  }
+  return (
+    <MusicWidget
+      source={bilibili.source}
+      artwork={bilibili.artwork}
+      onOpen={() => {
+        useBilibili.setState({ returnToPlayer: true })
+        go({ type: 'openApp', app: 'bilibili' })
+      }}
+      onControl={(action) => {
+        if (action === 'playPause') playOrPauseBilibili()
+        else if (action === 'next') skipBilibili(1)
+        else if (action === 'previous') skipBilibili(-1)
+      }}
+    />
   )
 }
 

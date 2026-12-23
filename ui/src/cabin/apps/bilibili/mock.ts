@@ -3,6 +3,7 @@ import type {
   BilibiliBangumiEpisode,
   BilibiliChannel,
   BilibiliDynamicItem,
+  BilibiliFavoriteFolder,
   BilibiliHotSearchItem,
   BilibiliLiveRoom,
   BilibiliMovieItem,
@@ -147,10 +148,58 @@ const MOCK_HOT_SEARCHES: BilibiliHotSearchItem[] = [
   { keyword: '科隆游戏展实机', showName: '科隆游戏展实机', isHot: false, isNew: true },
 ]
 
+const MOCK_FAVORITE_FOLDERS: BilibiliFavoriteFolder[] = [
+  { id: 9001, title: '默认收藏夹', mediaCount: 4, isCollected: false, folderType: 11 },
+  { id: 9002, title: '长途开车听的播客', mediaCount: 3, isCollected: false, folderType: 11 },
+  { id: 9003, title: '欧卡风景路线合集', mediaCount: 2, isCollected: true, folderType: 21 },
+]
+
 const MOCK_BANGUMI_EPISODES: BilibiliBangumiEpisode[] = [
   { epId: 284241, cid: 28424101, title: '第1集', longTitle: '无名之毒', duration: 2700 },
   { epId: 284242, cid: 28424201, title: '第2集', longTitle: '死因不明的信件', duration: 2710 },
   { epId: 284243, cid: 28424301, title: '第3集', longTitle: '未曾预料的证词', duration: 2680 },
+]
+
+const MOCK_MY_BANGUMI: BilibiliMovieItem[] = [
+  {
+    seasonId: 28243,
+    title: '非自然死亡',
+    subTitle: '石原里美主演高分法医悬疑日剧',
+    cover: 'https://i0.hdslb.com/bfs/bangumi/image/f1860d5bfa7ee23c72718e24c29ea7ea1f0cbe0a.png',
+    badge: '大会员',
+    indexShow: '全10集',
+    order: '电视剧',
+    epId: 284242,
+    lastEpId: 284242,
+    lastEpIndex: '2',
+    lastTime: 845,
+    progressText: '看到第2集 14:05',
+  },
+  {
+    seasonId: 39250,
+    title: '鬼灭之刃 游郭篇',
+    subTitle: '炭治郎与音柱潜入花街',
+    cover: 'https://i0.hdslb.com/bfs/bangumi/image/dcf4c6f393ee3a6cb4723c2140d34633d77d1ca4.png',
+    badge: '独家',
+    indexShow: '全11话',
+    order: '番剧',
+    epId: 429643,
+    lastEpId: 429643,
+    lastEpIndex: '1',
+    lastTime: 420,
+    progressText: '看到第1话 07:00',
+  },
+  {
+    seasonId: 34220,
+    title: '守护解放西',
+    subTitle: '硬核又接地气的警务纪实',
+    cover: 'https://i0.hdslb.com/bfs/bangumi/image/ef179dc1784c0c16928e46eb58f5d165682b9e67.png',
+    badge: '出品',
+    indexShow: '全10集',
+    order: '纪录片',
+    epId: 341852,
+    progressText: '尚未观看',
+  },
 ]
 
 const MOCK_FOLLOWING_LIVE: BilibiliLiveRoom[] = [
@@ -479,9 +528,31 @@ export function getMockAnswer(question: BilibiliQuestion): BilibiliAnswers {
       }
     }
     case 'favorites': {
+      const mediaId = question.mediaId ?? MOCK_FAVORITE_FOLDERS[0].id
+      const videos =
+        mediaId === 9002
+          ? MOCK_VIDEOS.slice(2, 5)
+          : mediaId === 9003
+            ? MOCK_VIDEOS.slice(0, 2)
+            : MOCK_VIDEOS.slice(1, 5)
       return {
-        videos: MOCK_VIDEOS.slice(1, 5),
-        mediaId: question.mediaId ?? 9001,
+        folders: (question.page ?? 1) === 1 ? MOCK_FAVORITE_FOLDERS : undefined,
+        videos,
+        mediaId,
+        hasMore: false,
+      }
+    }
+    case 'myBangumi': {
+      const ft = question.followType ?? 0
+      const movies =
+        ft === 1
+          ? MOCK_MY_BANGUMI.filter((m) => m.order === '番剧')
+          : ft === 2
+            ? MOCK_MY_BANGUMI.filter((m) => m.order !== '番剧')
+            : MOCK_MY_BANGUMI
+      return {
+        movies,
+        total: movies.length,
         hasMore: false,
       }
     }
@@ -528,6 +599,18 @@ export function getMockAnswer(question: BilibiliQuestion): BilibiliAnswers {
         )
         return { channels: matched.length > 0 ? matched : MOCK_CHANNELS, hasMore: false }
       }
+      if (question.filter === 'bangumi') {
+        const allMovies = Object.values(MOCK_MOVIES).flat()
+        const matched = allMovies.filter(
+          (m) => m.title.toLowerCase().includes(q) || m.subTitle?.toLowerCase().includes(q),
+        )
+        return { movies: matched.length > 0 ? matched : allMovies.slice(0, 6), hasMore: false }
+      }
+      if (question.filter === 'live') {
+        const allLive = Object.values(MOCK_CATEGORY_LIVE).flat()
+        const matched = allLive.filter((r) => r.title.toLowerCase().includes(q) || r.uname.toLowerCase().includes(q))
+        return { liveRooms: matched.length > 0 ? matched : allLive.slice(0, 6), hasMore: false }
+      }
       const matched = MOCK_VIDEOS.filter((v) => v.title.toLowerCase().includes(q) || v.author.toLowerCase().includes(q))
       return { videos: matched.length > 0 ? matched : MOCK_VIDEOS, hasMore: false }
     }
@@ -540,7 +623,9 @@ export function getMockAnswer(question: BilibiliQuestion): BilibiliAnswers {
         subscribed: false,
       }
       const vids = MOCK_VIDEOS.filter((v) => v.mid === question.mid)
-      return { channel: found, videos: vids.length > 0 ? vids : MOCK_VIDEOS.slice(0, 4), hasMore: false }
+      const list = vids.length > 0 ? vids : MOCK_VIDEOS.slice(0, 4)
+      const ordered = question.order === 'click' ? [...list].reverse() : list
+      return { channel: found, videos: ordered, hasMore: false }
     }
     case 'playlist': {
       const pages: BilibiliVideoPage[] = [

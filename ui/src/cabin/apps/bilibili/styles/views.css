@@ -9,12 +9,12 @@
 .bili-mine-scroll {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .bili-subbar {
   flex: none;
-  min-height: var(--bili-touch);
+  min-height: 44px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -37,7 +37,8 @@
 .bili-subtabs-wrap {
   overflow-x: auto;
   scrollbar-width: none;
-  flex: none;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .bili-subtabs-wrap::-webkit-scrollbar {
@@ -46,8 +47,8 @@
 
 .bilibili-app .bili-subtab-btn {
   min-width: var(--bili-touch);
-  min-height: var(--bili-touch);
-  padding: 0 16px;
+  min-height: 44px;
+  padding: 0 15px;
   border-radius: 999px;
   background: var(--bili-surface);
   border: 1px solid var(--bili-border);
@@ -66,7 +67,7 @@
   color: var(--bili-text);
 }
 
-.bilibili-app .bili-subtab-btn.active {
+.bilibili-app .bili-subtab-btn[aria-selected='true'] {
   background: var(--bili-pink-soft);
   border-color: var(--bili-pink-border);
   color: var(--bili-pink);
@@ -100,12 +101,13 @@
 
 .bilibili-app .bili-clear {
   min-width: var(--bili-touch);
-  min-height: 38px;
+  min-height: 36px;
   padding: 0 12px;
   border-radius: 999px;
   background: var(--bili-surface);
   color: var(--bili-muted);
   font-size: calc(13px * var(--bili-text-scale));
+  font-weight: 500;
 }
 
 .bilibili-app .bili-clear:hover {
@@ -155,39 +157,95 @@
   font-size: calc(14px * var(--bili-text-scale));
 }
 
-/* Movie Controls */
-.bili-movie-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.bili-movie-sort-bar {
+/* Movie Single-Row Toolbar + Anchored Sort Popover */
+.bili-movie-toolbar {
   display: flex;
   align-items: center;
   gap: 10px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.bili-movie-sort-bar::-webkit-scrollbar {
-  display: none;
-}
-
-.bili-movie-sort-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--bili-muted);
-  font-size: calc(13px * var(--bili-text-scale));
+  min-width: 0;
   flex: none;
 }
 
-.bili-movie-sort-chips,
+.bili-sort-dropdown {
+  position: relative;
+  flex: none;
+}
+
+.bilibili-app .bili-sort-trigger {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--bili-blue-soft);
+  border: 1px solid rgb(0 174 236 / 34%);
+  color: var(--bili-blue);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(13px * var(--bili-text-scale));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.bilibili-app .bili-sort-trigger:hover {
+  background: rgb(0 174 236 / 24%);
+}
+
+.bili-sort-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 25;
+  min-width: 176px;
+  padding: 6px;
+  border-radius: var(--bili-radius-md);
+  background: var(--bili-popover-bg);
+  border: 1px solid var(--bili-border-strong);
+  box-shadow: var(--bili-shadow);
+  backdrop-filter: blur(18px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bilibili-app .bili-sort-popover-item {
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--bili-radius-sm);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--bili-text);
+  font-size: calc(14px * var(--bili-text-scale));
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.bilibili-app .bili-sort-popover-item:hover {
+  background: var(--bili-surface-hover);
+}
+
+.bilibili-app .bili-sort-popover-item.active {
+  background: var(--bili-blue-soft);
+  color: var(--bili-blue);
+  font-weight: 600;
+}
+
+.bili-sort-check {
+  margin-left: auto;
+  display: inline-flex;
+}
+
 .bili-results-orders {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.bili-results-orders::-webkit-scrollbar {
+  display: none;
 }
 
 .bilibili-app .bili-sort-btn {
@@ -202,6 +260,7 @@
   gap: 6px;
   font-size: calc(13px * var(--bili-text-scale));
   white-space: nowrap;
+  flex: none;
 }
 
 .bilibili-app .bili-sort-btn.active {
@@ -257,7 +316,7 @@
   display: none;
 }
 
-.bili-following-live-card {
+.bilibili-app .bili-following-live-card {
   flex: 0 0 264px;
   display: flex;
   flex-direction: column;
@@ -344,7 +403,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 14px 18px;
+  padding: 12px 16px;
   border-radius: var(--bili-radius-md);
   background: var(--bili-surface);
   border: 1px solid var(--bili-border);
@@ -375,7 +434,7 @@
 }
 
 .bilibili-app .bili-live-login-btn {
-  min-height: var(--bili-touch);
+  min-height: 44px;
   padding: 0 16px;
   border-radius: 999px;
   background: var(--bili-pink);
@@ -387,7 +446,7 @@
   white-space: nowrap;
 }
 
-/* Mine Tab */
+/* Mine Tab (Streamlined — profile menu lives in top AccountControl) */
 .bili-mine-root {
   flex: 1 1 auto;
   min-width: 0;
@@ -396,71 +455,77 @@
   flex-direction: column;
 }
 
-.bili-mine-header {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  margin: 4px var(--bili-pad) 10px;
-  padding: 12px 16px;
-  border-radius: var(--bili-radius-lg);
-  background: var(--bili-surface);
-  border: 1px solid var(--bili-border);
+.bili-mine-subbar {
+  padding: 4px var(--bili-pad) 6px;
 }
 
-.bili-mine-profile {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
-.bili-mine-profile-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.bili-mine-name {
-  font-weight: 700;
-  font-size: calc(16px * var(--bili-text-scale));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.bili-mine-sub {
-  color: var(--bili-muted);
-  font-size: calc(13px * var(--bili-text-scale));
-}
-
-.bili-mine-actions {
+/* Multi-Favorites Folder & Bangumi Filter Strip */
+.bili-folder-strip {
   display: flex;
   align-items: center;
   gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
   flex: none;
 }
 
-.bilibili-app .bili-ghost-btn {
-  min-height: 42px;
+.bili-folder-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.bilibili-app .bili-folder-chip {
+  flex: none;
+  min-height: 40px;
   padding: 0 14px;
   border-radius: 999px;
-  background: var(--bili-surface-raised);
+  background: var(--bili-surface);
   border: 1px solid var(--bili-border);
-  color: var(--bili-text);
+  color: var(--bili-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: calc(13px * var(--bili-text-scale));
   font-weight: 500;
   white-space: nowrap;
 }
 
-.bilibili-app .bili-ghost-btn.danger {
-  color: var(--apple-red, #ff5b69);
+.bilibili-app .bili-folder-chip svg {
+  width: 16px;
+  height: 16px;
 }
 
-.bili-mine-subbar {
-  padding: 2px var(--bili-pad) 8px;
+.bilibili-app .bili-folder-chip:hover {
+  background: var(--bili-surface-hover);
+  color: var(--bili-text);
+}
+
+.bilibili-app .bili-folder-chip[aria-selected='true'] {
+  background: var(--bili-blue-soft);
+  border-color: rgb(0 174 236 / 36%);
+  color: var(--bili-blue);
+  font-weight: 600;
+}
+
+.bili-folder-title {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bili-folder-tag {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bili-pink-soft);
+  color: var(--bili-pink);
+  font-size: calc(11px * var(--bili-text-scale));
+  font-weight: 700;
+}
+
+.bili-folder-count {
+  font-size: calc(12px * var(--bili-text-scale));
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Search Overlay & Keyboard Clearance */
@@ -542,7 +607,7 @@
   gap: 10px;
 }
 
-.bili-hot-item {
+.bilibili-app .bili-hot-item {
   min-height: var(--bili-touch);
   padding: 0 14px;
   border-radius: var(--bili-radius-md);
@@ -555,7 +620,7 @@
   color: var(--bili-text);
 }
 
-.bili-hot-item:hover {
+.bilibili-app .bili-hot-item:hover {
   background: var(--bili-surface-raised);
 }
 
@@ -623,7 +688,7 @@
   border-bottom: none;
 }
 
-.bili-suggestion-main {
+.bilibili-app .bili-suggestion-main {
   flex: 1 1 auto;
   min-height: 52px;
   padding: 0 16px;
@@ -648,7 +713,7 @@
   font-size: calc(12px * var(--bili-text-scale));
 }
 
-.bili-suggestion-fill-btn {
+.bilibili-app .bili-suggestion-fill-btn {
   min-width: 52px;
   min-height: 52px;
   display: inline-flex;
@@ -676,15 +741,10 @@
   flex: none;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 4px var(--bili-pad) 10px;
-}
-
-.bili-filter-query {
-  margin-left: auto;
-  color: var(--bili-muted);
-  font-size: calc(13px * var(--bili-text-scale));
+  padding: 2px var(--bili-pad) 8px;
 }
 
 .bili-results {
@@ -693,7 +753,7 @@
   gap: 10px;
 }
 
-.bili-channel-row {
+.bilibili-app .bili-channel-row {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -719,12 +779,12 @@
   background: var(--bili-surface);
   border: 1px solid var(--bili-border);
   overflow: hidden;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 
 .bili-banner {
   width: 100%;
-  height: 112px;
+  height: 104px;
   object-fit: cover;
   display: block;
 }
@@ -733,7 +793,7 @@
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 16px 18px;
+  padding: 14px 18px;
 }
 
 .bili-channel-text {
@@ -750,6 +810,20 @@
   margin: 6px 0 0;
   color: var(--bili-muted);
   font-size: calc(13px * var(--bili-text-scale));
+}
+
+.bili-channel-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.bili-channel-bar-title {
+  font-size: calc(15px * var(--bili-text-scale));
+  font-weight: 700;
+  color: var(--bili-text);
 }
 
 .bilibili-app .bili-subscribe {

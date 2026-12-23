@@ -1,18 +1,17 @@
-import { isInHost } from '../../../shared/host'
-import { VideoHole } from '../youtube/VideoHole'
 import { isPlaybackActive, openPlayer, playOrPause, stopVideo, useBilibili } from './bilibili'
-import { CloseGlyph, PauseGlyph, PlayGlyph, TvGlyph } from './glyphs'
+import { CloseGlyph, HeadphonesGlyph, PauseGlyph, PlayGlyph, TvGlyph } from './glyphs'
 import { BiliImage } from './shared'
 
 export function NowPlayingBar() {
   const playback = useBilibili((store) => store.playback)
   const open = useBilibili((store) => store.open)
   const playing = useBilibili((store) => store.playing)
+  const audioOnly = useBilibili((store) => store.audioOnly)
 
   if (!playback || open) return null
 
   const isPlayingNow = isPlaybackActive(playing, playback)
-  const liveHole = isInHost() && isPlayingNow
+  const isError = playback.status === 'error'
 
   return (
     <div className="bili-now" role="region" aria-label="正在播放">
@@ -22,25 +21,42 @@ export function NowPlayingBar() {
         aria-label={`展开播放器：${playback.title}`}
         onClick={() => openPlayer(true)}
       >
-        {liveHole ? (
-          <VideoHole app="bilibili" className="bili-thumb bili-now-video" crop />
-        ) : (
-          <span className="bili-thumb bili-now-video">
-            <BiliImage
-              src={playback.artwork}
-              fallback={
-                <span className="bili-thumb-blank" aria-hidden="true">
-                  <TvGlyph />
-                </span>
-              }
-            />
-          </span>
-        )}
+        <span className="bili-thumb bili-now-video">
+          <BiliImage
+            src={playback.artwork}
+            fallback={
+              <span className="bili-thumb-blank" aria-hidden="true">
+                <TvGlyph />
+              </span>
+            }
+          />
+          {audioOnly ? (
+            <span className="bili-now-badge audio" aria-hidden="true">
+              <HeadphonesGlyph />
+            </span>
+          ) : playback.isLive ? (
+            <span className="bili-now-badge live" aria-hidden="true">
+              LIVE
+            </span>
+          ) : isPlayingNow ? (
+            <span className="bili-now-eq" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+          ) : null}
+        </span>
+
         <span className="bili-now-text">
           <span className="bili-title">{playback.title}</span>
           <span className="bili-sub">
-            {playback.isLive ? '直播中 · ' : ''}
-            {playback.artist}
+            {isError
+              ? playback.error || '播放异常'
+              : audioOnly
+                ? `听视频 · ${playback.artist}`
+                : playback.isLive
+                  ? `直播中 · ${playback.artist}`
+                  : playback.artist}
           </span>
         </span>
       </button>

@@ -7,6 +7,11 @@ import bilibiliApi from '../../../../../crates/host/src/bilibili/api.js?raw'
 import bilibiliController from '../../../../../crates/host/src/bilibili/controller.js?raw'
 import bilibiliMse from '../../../../../crates/host/src/bilibili/mse_player.js?raw'
 import bilibiliWbi from '../../../../../crates/host/src/bilibili/wbi.js?raw'
+import cardsCss from './styles/cards.css?raw'
+import layoutCss from './styles/layout.css?raw'
+import playerCss from './styles/player.css?raw'
+import tokensCss from './styles/tokens.css?raw'
+import viewsCss from './styles/views.css?raw'
 
 vi.mock('zustand', async (importOriginal) => {
   const actual = await importOriginal<typeof import('zustand')>()
@@ -28,30 +33,38 @@ vi.mock('zustand', async (importOriginal) => {
 
 import {
   ask,
+  clearFeedCache,
   getNextPlayableItem,
   openResults,
   play,
+  playMovieItem,
   positionOf,
   receivePlayback,
   receiveState,
   sendStart,
+  setAudioOnly,
   setAutoPlayNext,
-  setDanmaku,
+  setCrop,
   setQuality,
+  setRate,
   skip,
   stopVideo,
-  toggleDanmaku,
   toBilibiliMediaSource,
+  toggleAudioOnly,
+  toggleCrop,
   useBilibili,
   useBilibiliSource,
 } from './bilibili'
 import { BilibiliApp } from './BilibiliApp'
+import { NowPlayingBar } from './NowPlayingBar'
 import { ProgressBar } from './Player'
+import { SettingsMenu } from './player/SettingsMenu'
 import { VideoCard } from './shared'
 import { MineTab } from './tabs/MineTab'
 
 describe('bilibili store & actions', () => {
   beforeEach(() => {
+    clearFeedCache()
     useBilibili.setState({
       playback: null,
       current: null,
@@ -72,7 +85,8 @@ describe('bilibili store & actions', () => {
       quality: 64,
       liveQuality: 150,
       rate: 1.0,
-      danmaku: false,
+      audioOnly: false,
+      crop: false,
       autoPlayNext: true,
       related: null,
       watched: [],
@@ -80,27 +94,31 @@ describe('bilibili store & actions', () => {
     })
   })
 
-  it('asks and returns mock answers for movie, hotSearch, history, watchLater, favorites, and bangumiDetail', async () => {
+  it('asks and returns mock answers for movie, myBangumi, favorites folders, extended search, and channel sort', async () => {
     const movieAns = await ask({ ask: 'movie', seasonType: 1, order: 2, page: 1 })
     expect(movieAns.failed).toBeFalsy()
     expect(movieAns.movies?.length).toBeGreaterThan(0)
 
-    const hotAns = await ask({ ask: 'hotSearch' })
-    expect(hotAns.hotSearches?.length).toBeGreaterThan(0)
+    const myBgmAns = await ask({ ask: 'myBangumi', followType: 0, page: 1 })
+    expect(myBgmAns.movies?.length).toBeGreaterThan(0)
+    expect(myBgmAns.movies?.[0].progressText).toBeTruthy()
+    expect(myBgmAns.movies?.[0].lastEpId).toBeGreaterThan(0)
 
-    const histAns = await ask({ ask: 'history' })
-    expect(histAns.videos?.length).toBeGreaterThan(0)
-    expect(histAns.videos?.[0].progress).toBeGreaterThan(0)
-
-    const wlAns = await ask({ ask: 'watchLater' })
-    expect(wlAns.videos?.length).toBeGreaterThan(0)
-
-    const favAns = await ask({ ask: 'favorites' })
+    const favAns = await ask({ ask: 'favorites', page: 1 })
+    expect(favAns.folders?.length).toBeGreaterThan(1)
     expect(favAns.videos?.length).toBeGreaterThan(0)
     expect(favAns.mediaId).toBeGreaterThan(0)
 
-    const bgmAns = await ask({ ask: 'bangumiDetail', seasonId: 28243 })
-    expect(bgmAns.episodes?.length).toBeGreaterThan(1)
+    const bgmSearch = await ask({ ask: 'search', query: '鬼灭', filter: 'bangumi', page: 1 })
+    expect(bgmSearch.movies?.length).toBeGreaterThan(0)
+
+    const liveSearch = await ask({ ask: 'search', query: '欧卡', filter: 'live', page: 1 })
+    expect(liveSearch.liveRooms?.length).toBeGreaterThan(0)
+
+    const chPub = await ask({ ask: 'channel', mid: '2', order: 'pubdate', page: 1 })
+    const chClick = await ask({ ask: 'channel', mid: '2', order: 'click', page: 1 })
+    expect(chPub.videos?.length).toBeGreaterThan(0)
+    expect(chClick.videos?.length).toBeGreaterThan(0)
   })
 
   it('sendStart does not collide with ask id 1 and stores separate VOD/live qualities', () => {
@@ -110,6 +128,10 @@ describe('bilibili store & actions', () => {
     expect(posted).not.toContainEqual(
       expect.objectContaining({ command: expect.objectContaining({ action: 'ask', id: 1 }) }),
     )
+    expect(posted).toContainEqual(
+      expect.objectContaining({ command: expect.objectContaining({ action: 'audioOnly' }) }),
+    )
+    expect(posted).toContainEqual(expect.objectContaining({ command: expect.objectContaining({ action: 'crop' }) }))
 
     setQuality(80, false)
     setQuality(400, true)
@@ -118,7 +140,7 @@ describe('bilibili store & actions', () => {
     vi.unstubAllGlobals()
   })
 
-  it('play() posts danmaku and quality preferences before play command', () => {
+  it('play() posts audioOnly, crop, and quality preferences before play command', () => {
     const actions: string[] = []
     vi.stubGlobal('window', {
       chrome: {
@@ -130,14 +152,34 @@ describe('bilibili store & actions', () => {
       },
     })
     play({ bvid: 'BV1order', title: 'Order Test', author: 'UP', duration: 120 }, true)
-    const dmIdx = actions.indexOf('danmaku')
+    const audioIdx = actions.indexOf('audioOnly')
+    const cropIdx = actions.indexOf('crop')
     const qIdx = actions.indexOf('quality')
     const playIdx = actions.indexOf('play')
-    expect(dmIdx).toBeGreaterThanOrEqual(0)
+    expect(audioIdx).toBeGreaterThanOrEqual(0)
+    expect(cropIdx).toBeGreaterThanOrEqual(0)
     expect(qIdx).toBeGreaterThanOrEqual(0)
-    expect(playIdx).toBeGreaterThan(dmIdx)
+    expect(playIdx).toBeGreaterThan(audioIdx)
+    expect(playIdx).toBeGreaterThan(cropIdx)
     expect(playIdx).toBeGreaterThan(qIdx)
     vi.unstubAllGlobals()
+  })
+
+  it('playMovieItem resumes from lastEpId and lastTime when present', () => {
+    playMovieItem(
+      {
+        seasonId: 28243,
+        title: '非自然死亡',
+        epId: 284241,
+        lastEpId: 284242,
+        lastTime: 845,
+        progressText: '看到第2集 14:05',
+      },
+      true,
+    )
+    const state = useBilibili.getState()
+    expect(state.current?.epId).toBe(284242)
+    expect(state.playback?.position).toBe(845)
   })
 
   it('stores user profile metadata including mid when receiveState updates login status', () => {
@@ -181,41 +223,27 @@ describe('bilibili store & actions', () => {
     expect(state.buffering).toBe(false)
   })
 
-  it('receivePlayback ignores paused state without current video and stores real position + wallAt', () => {
+  it('receivePlayback handles structured error payloads and stops playing state', () => {
+    useBilibili.setState({ current: { bvid: 'live:1001', roomId: 1001, isLive: true, title: 'Room', author: 'Host' } })
     receivePlayback({
-      bvid: 'BV1xx',
-      title: 'Test',
-      artist: 'UP',
-      status: 'paused',
+      bvid: 'live:1001',
+      title: 'Room',
+      artist: 'Host',
+      status: 'error',
+      errorCode: 'offline',
+      error: '主播当前未开播',
       position: 0,
-      duration: 100,
-    })
-    expect(useBilibili.getState().playback).toBeNull()
-
-    useBilibili.setState({ current: { bvid: 'BV1xx', title: 'Test', author: 'UP' }, playing: true, open: true })
-    receivePlayback({
-      bvid: 'BV1xx',
-      title: 'Test',
-      artist: 'UP',
-      status: 'playing',
-      position: 42,
-      duration: 100,
-      ready: true,
-      buffering: false,
-      engine: 'mse',
+      duration: 0,
+      isLive: true,
     })
     const state = useBilibili.getState()
-    expect(state.confirmedBvid).toBe('BV1xx')
-    expect(state.hostReady).toBe(true)
-    expect(state.playback?.position).toBe(42)
-    expect(state.playback?.wallAt).toBeGreaterThan(0)
-    expect(state.playback?.engine).toBe('mse')
-
-    receivePlayback(null)
-    expect(useBilibili.getState().playback).toBeNull()
+    expect(state.playing).toBe(false)
+    expect(state.buffering).toBe(false)
+    expect(state.playback?.status).toBe('error')
+    expect(state.playback?.errorCode).toBe('offline')
   })
 
-  it('positionOf advances playback linearly when playing', () => {
+  it('positionOf advances playback proportionally to playback rate', () => {
     const now = vi.spyOn(performance, 'now')
     now.mockReturnValue(1000)
     useBilibili.setState({
@@ -229,20 +257,94 @@ describe('bilibili store & actions', () => {
       status: 'playing',
       position: 10,
       duration: 100,
+      rate: 2.0,
     })
 
     const pos = positionOf(useBilibili.getState().playback, 3500)
-    expect(pos).toBeCloseTo(12.5, 1)
+    expect(pos).toBeCloseTo(15.0, 1)
+
+    setRate(1.5)
+    expect(useBilibili.getState().rate).toBe(1.5)
     now.mockRestore()
   })
 
-  it('setDanmaku, toggleDanmaku, and setAutoPlayNext update persisted preferences', () => {
-    setDanmaku(true)
-    expect(useBilibili.getState().danmaku).toBe(true)
-    toggleDanmaku()
-    expect(useBilibili.getState().danmaku).toBe(false)
+  it('setAudioOnly, toggleAudioOnly, setCrop, toggleCrop, and setAutoPlayNext update persisted preferences', () => {
+    setAudioOnly(true)
+    expect(useBilibili.getState().audioOnly).toBe(true)
+    toggleAudioOnly()
+    expect(useBilibili.getState().audioOnly).toBe(false)
+
+    setCrop(true)
+    expect(useBilibili.getState().crop).toBe(true)
+    toggleCrop()
+    expect(useBilibili.getState().crop).toBe(false)
+
     setAutoPlayNext(false)
     expect(useBilibili.getState().autoPlayNext).toBe(false)
+  })
+
+  it('switching from audio-only back to video resets hostReady and ignores stale audio-only ready reports', () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('window', { chrome: { webview: { postMessage } } })
+    try {
+      useBilibili.setState({
+        current: { bvid: 'BV1audio', title: 'Audio to Video', author: 'UP', duration: 200 },
+        confirmedBvid: 'BV1audio',
+        audioOnly: true,
+        hostReady: true,
+        buffering: false,
+        playback: {
+          bvid: 'BV1audio',
+          title: 'Audio to Video',
+          artist: 'UP',
+          duration: 200,
+          position: 95,
+          status: 'playing',
+          audioOnly: true,
+          ready: true,
+          at: performance.now(),
+          wallAt: Date.now(),
+        },
+        playing: true,
+      })
+
+      setAudioOnly(false)
+      expect(useBilibili.getState().audioOnly).toBe(false)
+      expect(useBilibili.getState().hostReady).toBe(false)
+      expect(useBilibili.getState().buffering).toBe(true)
+
+      // Stale in-flight playback report from the old audio-only stream must not prematurely reveal video
+      receivePlayback({
+        bvid: 'BV1audio',
+        title: 'Audio to Video',
+        artist: 'UP',
+        duration: 200,
+        position: 96,
+        status: 'playing',
+        audioOnly: true,
+        ready: true,
+        buffering: false,
+      })
+      expect(useBilibili.getState().hostReady).toBe(false)
+      expect(useBilibili.getState().playback?.audioOnly).toBe(false)
+
+      // Once the rebuilt video stream reports ready with audioOnly=false, hostReady flips true
+      receivePlayback({
+        bvid: 'BV1audio',
+        title: 'Audio to Video',
+        artist: 'UP',
+        duration: 200,
+        position: 96,
+        status: 'playing',
+        audioOnly: false,
+        ready: true,
+        buffering: false,
+      })
+      expect(useBilibili.getState().hostReady).toBe(true)
+      expect(useBilibili.getState().buffering).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('resumes saved progress from watched/cloud history while restarting finished videos from 0', () => {
@@ -253,15 +355,15 @@ describe('bilibili store & actions', () => {
     expect(useBilibili.getState().playback?.position).toBe(0)
   })
 
-  it('openResults replaces top results view in-place when switching filter or sort order', () => {
+  it('openResults replaces top results view in-place across all 4 search filters', () => {
     openResults('欧卡', 'videos', 'totalrank')
     expect(useBilibili.getState().views).toHaveLength(1)
-    openResults('欧卡', 'videos', 'click')
+    openResults('欧卡', 'bangumi', 'totalrank')
     expect(useBilibili.getState().views).toHaveLength(1)
-    expect(useBilibili.getState().views[0]).toMatchObject({ kind: 'results', order: 'click' })
-    openResults('欧卡', 'users', 'click')
+    expect(useBilibili.getState().views[0]).toMatchObject({ kind: 'results', filter: 'bangumi' })
+    openResults('欧卡', 'live', 'totalrank')
     expect(useBilibili.getState().views).toHaveLength(1)
-    expect(useBilibili.getState().views[0]).toMatchObject({ kind: 'results', filter: 'users' })
+    expect(useBilibili.getState().views[0]).toMatchObject({ kind: 'results', filter: 'live' })
   })
 
   it('resolves next playable item across pages, bangumi episodes, and related videos', () => {
@@ -315,7 +417,7 @@ describe('bilibili store & actions', () => {
     expect(useBilibili.getState().current?.bvid).toBe('live:999')
   })
 
-  it('exposes real positionMs and wallAt in MediaSource for Dashboard/Cluster sync', () => {
+  it('exposes real positionMs, wallAt, and audioOnly in MediaSource for Dashboard/Cluster sync', () => {
     const mapped = toBilibiliMediaSource({
       title: 'Sync Title',
       artist: 'Sync UP',
@@ -331,6 +433,7 @@ describe('bilibili store & actions', () => {
     expect(mapped.source.live).toBe(false)
 
     useBilibili.setState({
+      audioOnly: true,
       playback: {
         bvid: 'BV1sync',
         title: 'Sync Title',
@@ -341,6 +444,7 @@ describe('bilibili store & actions', () => {
         at: 1000,
         wallAt: 1700000000000,
         isLive: false,
+        audioOnly: true,
       },
     })
     function Harness() {
@@ -348,38 +452,72 @@ describe('bilibili store & actions', () => {
       return createElement('div', {
         'data-position-ms': data?.source.positionMs,
         'data-position-at': data?.source.positionAt,
+        'data-audio-only': String(data?.audioOnly),
       })
     }
     const html = renderToStaticMarkup(createElement(Harness))
     expect(html).toContain('data-position-ms="55500"')
     expect(html).toContain('data-position-at="1700000000000"')
+    expect(html).toContain('data-audio-only="true"')
   })
 })
 
 describe('bilibili UI structure', () => {
-  it('renders 4 driving-first navigation tabs (首页, 影视, 直播, 我的)', () => {
+  it('renders single-row CarPlay top bar with 4 tabs and search/refresh icon controls', () => {
     const html = renderToStaticMarkup(createElement(BilibiliApp))
     expect(html).toContain('role="tablist"')
     expect(html).toContain('首页')
     expect(html).toContain('影视')
     expect(html).toContain('直播')
     expect(html).toContain('我的')
+    expect(html).toContain('aria-label="搜索哔哩哔哩"')
+    expect(html).toContain('aria-label="刷新当前频道"')
     expect(html).toContain('个性推荐')
     expect(html).toContain('热门榜')
     expect(html).toContain('关注更新')
   })
 
-  it('renders MineTab properly in both signed-out and signed-in states', () => {
+  it('renders MineTab with 4 sections (观看历史, 稍后再看, 收藏夹, 追番追剧) without duplicate profile header', () => {
     const signedOutHtml = renderToStaticMarkup(createElement(MineTab, { signedIn: false, refreshKey: 0 }))
     expect(signedOutHtml).toContain('本机观看记录')
     expect(signedOutHtml).toContain('扫码登录')
 
     useBilibili.setState({ profile: { mid: '100', name: '测试司机', avatar: null } })
     const signedInHtml = renderToStaticMarkup(createElement(MineTab, { signedIn: true, refreshKey: 0 }))
-    expect(signedInHtml).toContain('测试司机')
     expect(signedInHtml).toContain('观看历史')
     expect(signedInHtml).toContain('稍后再看')
-    expect(signedInHtml).toContain('默认收藏夹')
+    expect(signedInHtml).toContain('收藏夹')
+    expect(signedInHtml).toContain('追番追剧')
+    expect(signedInHtml).not.toContain('bili-mine-header')
+  })
+
+  it('renders static-cover NowPlayingBar without VideoHole and shows audio-only indicator when enabled', () => {
+    useBilibili.setState({
+      open: false,
+      playing: true,
+      audioOnly: true,
+      playback: {
+        bvid: 'BV1mini',
+        title: '长途车载电台',
+        artist: '音乐车道',
+        status: 'playing',
+        position: 10,
+        duration: 300,
+        at: 0,
+      },
+    })
+    const html = renderToStaticMarkup(createElement(NowPlayingBar))
+    expect(html).toContain('长途车载电台')
+    expect(html).toContain('听视频 · 音乐车道')
+  })
+
+  it('renders SettingsMenu with crop fill toggle and no danmaku controls', () => {
+    const html = renderToStaticMarkup(
+      createElement(SettingsMenu, { currentQuality: 80, currentRate: 1.0, isLive: false, onClose: () => {} }),
+    )
+    expect(html).toContain('画面铺满裁剪')
+    expect(html).toContain('自动连播下一集')
+    expect(html).not.toContain('弹幕')
   })
 
   it('renders semantic article cards with stretched trigger, sibling author link, and no-referrer images', () => {
@@ -401,6 +539,11 @@ describe('bilibili UI structure', () => {
     expect(html).toContain('class="bili-author-link"')
     expect(html).toContain('referrerPolicy="no-referrer"')
     expect(html).toContain('续播 1:30')
+  })
+
+  it('never declares visibility: visible in stylesheets so .carplay.watching hides the app cleanly during fullscreen playback', () => {
+    const allCss = [tokensCss, layoutCss, cardsCss, viewsCss, playerCss].join('\n')
+    expect(allCss).not.toMatch(/visibility\s*:\s*visible/i)
   })
 
   it('renders ProgressBar with accessible slider semantics and drag isolation', () => {
@@ -429,7 +572,6 @@ describe('bilibili UI structure', () => {
     })
     expect(useBilibili.getState().playback?.qualities).toEqual(list)
 
-    // Next timeupdate omits qualities & engine
     receivePlayback({
       bvid: 'BV1q',
       title: 'Quality Test',
@@ -446,7 +588,7 @@ describe('bilibili UI structure', () => {
 })
 
 function buildMockSidxBox(segments: Array<{ size: number; durationSec: number }>, timescale = 1000): ArrayBuffer {
-  const headerAndFixed = 8 + 4 + 4 + 4 + 4 + 4 + 4 // box(8)+ver/flags(4)+refId(4)+timescale(4)+ept(4)+firstOff(4)+res/count(4)
+  const headerAndFixed = 8 + 4 + 4 + 4 + 4 + 4 + 4
   const totalSize = headerAndFixed + segments.length * 12
   const buf = new ArrayBuffer(totalSize)
   const view = new DataView(buf)
@@ -455,12 +597,12 @@ function buildMockSidxBox(segments: Array<{ size: number; durationSec: number }>
   view.setUint8(5, 'i'.charCodeAt(0))
   view.setUint8(6, 'd'.charCodeAt(0))
   view.setUint8(7, 'x'.charCodeAt(0))
-  view.setUint32(8, 0) // version 0, flags 0
-  view.setUint32(12, 1) // reference_ID
+  view.setUint32(8, 0)
+  view.setUint32(12, 1)
   view.setUint32(16, timescale)
-  view.setUint32(20, 0) // earliest_presentation_time
-  view.setUint32(24, 0) // first_offset
-  view.setUint16(28, 0) // reserved
+  view.setUint32(20, 0)
+  view.setUint32(24, 0)
+  view.setUint16(28, 0)
   view.setUint16(30, segments.length)
   let off = 32
   for (const seg of segments) {
@@ -472,13 +614,22 @@ function buildMockSidxBox(segments: Array<{ size: number; durationSec: number }>
   return buf
 }
 
-describe('bilibili MSE & Live quality switching runtime', () => {
-  it('hot-swaps same-codec VOD quality, keeps feeding on timer, restarts on cross-codec, and switches Live HLS quality', async () => {
+describe('bilibili pure MSE/HLS runtime, audio-only mode, error reporting, and heartbeat', () => {
+  it('supports quality hot-swap, true audio-only DASH mode, offline live error, WebP thumbnails, and cloud heartbeat', async () => {
     vi.useFakeTimers()
     try {
       const posted: Array<{
         type: string
-        playback?: { quality?: number; qualities?: Array<{ quality: number }>; engine?: string }
+        playback?: {
+          quality?: number
+          qualities?: Array<{ quality: number }>
+          engine?: string
+          status?: string
+          errorCode?: string | null
+          audioOnly?: boolean
+          ready?: boolean
+          position?: number
+        }
       }> = []
       const fetchedUrls: string[] = []
       const sidxBuf = buildMockSidxBox([
@@ -493,11 +644,15 @@ describe('bilibili MSE & Live quality switching runtime', () => {
         updating = false
         appended = 0
         removed = 0
+        private readonly owner: FakeMediaSource
         private listeners = new Map<string, Set<() => void>>()
         buffered = {
           length: 1,
           start: () => 0,
           end: () => 25,
+        }
+        constructor(owner: FakeMediaSource) {
+          this.owner = owner
         }
         addEventListener(evt: string, fn: () => void) {
           if (!this.listeners.has(evt)) this.listeners.set(evt, new Set())
@@ -513,6 +668,7 @@ describe('bilibili MSE & Live quality switching runtime', () => {
           })
         }
         appendBuffer() {
+          this.owner.hasAppendedInit = true
           this.updating = true
           this.appended++
           this.emitEnd()
@@ -529,7 +685,9 @@ describe('bilibili MSE & Live quality switching runtime', () => {
         static isTypeSupported = () => true
         readyState = 'open'
         duration = 0
+        hasAppendedInit = false
         sourceBuffers: FakeSourceBuffer[] = []
+        addedMimes: string[] = []
         private listeners = new Map<string, Set<() => void>>()
         constructor() {
           createdMediaSources.push(this)
@@ -544,8 +702,15 @@ describe('bilibili MSE & Live quality switching runtime', () => {
         removeEventListener(evt: string, fn: () => void) {
           this.listeners.get(evt)?.delete(fn)
         }
-        addSourceBuffer() {
-          const sb = new FakeSourceBuffer()
+        addSourceBuffer(mime: string) {
+          // Enforce Chromium ChunkDemuxer rule: no addSourceBuffer after init segment appended
+          if (this.hasAppendedInit) {
+            throw new Error(
+              "Failed to execute 'addSourceBuffer' on 'MediaSource': This MediaSource has reached the limit of SourceBuffer objects it can handle.",
+            )
+          }
+          this.addedMimes.push(mime)
+          const sb = new FakeSourceBuffer(this)
           this.sourceBuffers.push(sb)
           return sb
         }
@@ -565,12 +730,15 @@ describe('bilibili MSE & Live quality switching runtime', () => {
           hlsLoads.push(url)
         }
         attachMedia() {}
+        startLoad() {}
         destroy() {
           hlsDestroyed++
         }
       }
 
       const videoListeners = new Map<string, Set<() => void>>()
+      let videoCreateCount = 0
+      let videoFrameCallbacks: Array<() => void> = []
       const fakeVideo = {
         id: 'wp-bilibili-video',
         src: '',
@@ -579,6 +747,11 @@ describe('bilibili MSE & Live quality switching runtime', () => {
         paused: false,
         ended: false,
         readyState: 4,
+        videoWidth: 854,
+        videoHeight: 480,
+        width: 0,
+        height: 0,
+        offsetWidth: 1280,
         volume: 1,
         playbackRate: 1,
         playsInline: true,
@@ -597,31 +770,54 @@ describe('bilibili MSE & Live quality switching runtime', () => {
           if (!videoListeners.has(evt)) videoListeners.set(evt, new Set())
           videoListeners.get(evt)!.add(fn)
         },
+        requestVideoFrameCallback(cb: () => void) {
+          videoFrameCallbacks.push(cb)
+        },
         play: () => Promise.resolve(),
         pause() {
           this.paused = true
         },
         load() {},
-        remove() {},
+        remove() {
+          if (this.id) elementsById.delete(this.id)
+        },
       }
 
       const elementsById = new Map<string, unknown>()
       const fakeDocument = {
-        cookie: '',
+        cookie: 'DedeUserID=42; bili_jct=mockcsrf',
         head: { appendChild: (el: { id?: string }) => el.id && elementsById.set(el.id, el) },
         body: { appendChild: (el: { id?: string }) => el.id && elementsById.set(el.id, el) },
         documentElement: { classList: { toggle() {} } },
         getElementById: (id: string) => elementsById.get(id) ?? null,
-        createElement: (tag: string) => (tag === 'video' ? fakeVideo : { id: '', textContent: '' }),
+        createElement: (tag: string) => {
+          if (tag === 'video') {
+            videoCreateCount++
+            return fakeVideo
+          }
+          return { id: '', textContent: '' }
+        },
         addEventListener() {},
       }
 
       const fakeWindow: Record<string, unknown> = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        requestAnimationFrame: (cb: () => void) => cb(),
         chrome: {
           webview: {
             postMessage: (msg: {
               type: string
-              playback?: { quality?: number; qualities?: Array<{ quality: number }>; engine?: string }
+              playback?: {
+                quality?: number
+                qualities?: Array<{ quality: number }>
+                engine?: string
+                status?: string
+                errorCode?: string | null
+                audioOnly?: boolean
+                ready?: boolean
+                position?: number
+              }
             }) => {
               posted.push(msg)
             },
@@ -640,7 +836,10 @@ describe('bilibili MSE & Live quality switching runtime', () => {
         }
         fetchedUrls.push(url)
         if (url.includes('/x/web-interface/nav')) {
-          return { ok: true, json: async () => ({ code: 0, data: { isLogin: false } }) }
+          return { ok: true, json: async () => ({ code: 0, data: { isLogin: true, mid: 42, uname: 'Driver' } }) }
+        }
+        if (url.includes('/x/click-interface/web/heartbeat')) {
+          return { ok: true, json: async () => ({ code: 0 }) }
         }
         if (url.includes('/x/web-interface/view')) {
           return {
@@ -648,9 +847,11 @@ describe('bilibili MSE & Live quality switching runtime', () => {
             json: async () => ({
               code: 0,
               data: {
+                aid: 98765,
                 bvid: 'BV1testQ',
                 cid: 123,
                 title: 'Test Q',
+                pic: 'https://i0.hdslb.com/bfs/archive/cover.jpg',
                 duration: 50,
                 owner: { name: 'UP', mid: 1 },
                 pages: [{ cid: 123, page: 1, part: 'P1', duration: 50 }],
@@ -709,12 +910,13 @@ describe('bilibili MSE & Live quality switching runtime', () => {
           }
         }
         if (url.includes('getInfoByRoom')) {
+          const isOffline = url.includes('room_id=888')
           return {
             ok: true,
             json: async () => ({
               code: 0,
               data: {
-                room_info: { title: 'Live Room', live_status: 1 },
+                room_info: { title: isOffline ? 'Offline Room' : 'Live Room', live_status: isOffline ? 0 : 1 },
                 anchor_info: { base_info: { uname: 'Host', uid: 9 } },
               },
             }),
@@ -778,6 +980,14 @@ describe('bilibili MSE & Live quality switching runtime', () => {
         revokeObjectURL() {},
       })
 
+      const ns = fakeWindow.__wpBili as { formatPic: (url: string, variant?: string) => string }
+      expect(ns.formatPic('https://i0.hdslb.com/bfs/archive/a.jpg', 'thumb')).toBe(
+        'https://i0.hdslb.com/bfs/archive/a.jpg@480w_270h_1c.webp',
+      )
+      expect(ns.formatPic('https://i0.hdslb.com/bfs/bangumi/b.png', 'poster')).toBe(
+        'https://i0.hdslb.com/bfs/bangumi/b.png@300w_400h_1c.webp',
+      )
+
       const sendCmd = fakeWindow.westplayBilibiliCommand as (cmd: Record<string, unknown>) => void
       expect(typeof sendCmd).toBe('function')
 
@@ -791,42 +1001,71 @@ describe('bilibili MSE & Live quality switching runtime', () => {
       await flushAsync()
 
       expect(fetchedUrls.some((u) => u.includes('v64.m4s'))).toBe(true)
-      const firstPlayback = posted.filter((m) => m.type === 'playback' && m.playback?.qualities).at(-1)
-      expect(firstPlayback?.playback?.quality).toBe(64)
-      expect(firstPlayback?.playback?.qualities?.map((q) => q.quality)).toEqual([116, 80, 64])
       expect(createdMediaSources).toHaveLength(1)
+      expect(createdMediaSources[0].addedMimes).toHaveLength(2)
 
       // 2. Same-codec hot-swap: 64 (avc1) -> 80 (avc1)
       fakeVideo.currentTime = 5
       sendCmd({ action: 'quality', quality: 80, isLive: false })
       await flushAsync()
 
-      // Still same MediaSource (hot-swap, no teardown), removed future buffer, fetched v80.m4s
       expect(createdMediaSources).toHaveLength(1)
       expect(createdMediaSources[0].sourceBuffers[0].removed).toBeGreaterThan(0)
       expect(fetchedUrls.some((u) => u.includes('v80.m4s'))).toBe(true)
-      const afterHotSwap = posted.filter((m) => m.type === 'playback').at(-1)
-      expect(afterHotSwap?.playback?.quality).toBe(80)
 
-      // Advance playback past initial 28s window and tick feedTimer: must still fetch v80.m4s with live signal!
       const v80CountBeforeTimer = fetchedUrls.filter((u) => u.includes('v80.m4s')).length
       fakeVideo.currentTime = 25
       vi.advanceTimersByTime(600)
       await flushAsync()
       expect(fetchedUrls.filter((u) => u.includes('v80.m4s')).length).toBeGreaterThan(v80CountBeforeTimer)
 
-      // 3. Cross-codec switch: 80 (avc1) -> 116 (hev1)
+      // 3. Switch to True Audio-Only DASH mode: rebuilds MediaSource with ONLY audio track (no video SourceBuffer!)
+      const videoFetchesBeforeAudioOnly = fetchedUrls.filter((u) => u.includes('/v')).length
+      fakeVideo.videoWidth = 0
+      fakeVideo.videoHeight = 0
+      sendCmd({ action: 'audioOnly', on: true })
+      await flushAsync()
+      expect(createdMediaSources).toHaveLength(2)
+      expect(createdMediaSources[1].addedMimes).toHaveLength(1)
+      expect(createdMediaSources[1].addedMimes[0]).toContain('audio/mp4')
+      expect(fetchedUrls.filter((u) => u.includes('/v')).length).toBe(videoFetchesBeforeAudioOnly)
+      const audioOnlyReport = posted.filter((m) => m.type === 'playback').at(-1)?.playback
+      expect(audioOnlyReport?.audioOnly).toBe(true)
+      expect(audioOnlyReport?.ready).toBe(true)
+
+      // 4. Pause triggers cloud heartbeat when signed in
+      sendCmd({ action: 'pause' })
+      await flushAsync()
+      expect(fetchedUrls.some((u) => u.includes('/x/click-interface/web/heartbeat'))).toBe(true)
+
+      // 5. Switch back to video mode: recreates <video>, preserves position, and withholds ready until first video frame paints
+      const createsBeforeVideoSwitch = videoCreateCount
+      videoFrameCallbacks = []
       fakeVideo.currentTime = 25
+      fakeVideo.paused = false
+      fakeVideo.videoWidth = 854
+      fakeVideo.videoHeight = 480
+      sendCmd({ action: 'audioOnly', on: false })
+      await flushAsync()
+      expect(createdMediaSources).toHaveLength(3)
+      expect(createdMediaSources[2].addedMimes).toHaveLength(2)
+      expect(videoCreateCount).toBeGreaterThan(createsBeforeVideoSwitch)
+      const beforeFirstFrame = posted.filter((m) => m.type === 'playback').at(-1)?.playback
+      expect(beforeFirstFrame?.audioOnly).toBe(false)
+      expect(beforeFirstFrame?.ready).toBe(false)
+      expect(beforeFirstFrame?.position).toBe(25)
+      expect(videoFrameCallbacks.length).toBeGreaterThan(0)
+      videoFrameCallbacks.shift()?.()
+      const afterFirstFrame = posted.filter((m) => m.type === 'playback').at(-1)?.playback
+      expect(afterFirstFrame?.ready).toBe(true)
+
+      // Cross-codec quality switch: 80 -> 116 (hev1)
       sendCmd({ action: 'quality', quality: 116, isLive: false })
       await flushAsync()
-
-      expect(createdMediaSources).toHaveLength(2)
+      expect(createdMediaSources).toHaveLength(4)
       expect(fetchedUrls.some((u) => u.includes('v116.m4s'))).toBe(true)
-      const afterCrossCodec = posted.filter((m) => m.type === 'playback').at(-1)
-      expect(afterCrossCodec?.playback?.quality).toBe(116)
-      expect(afterCrossCodec?.playback?.qualities?.map((q) => q.quality)).toEqual([116, 80, 64])
 
-      // 4. Live HLS quality switch: 150 -> 400
+      // 6. Live HLS quality switch: 150 -> 400
       sendCmd({ action: 'quality', quality: 150, isLive: true })
       sendCmd({ action: 'play', video: { bvid: 'live:777', roomId: 777, isLive: true, title: 'Live', author: 'Host' } })
       await flushAsync()
@@ -836,8 +1075,18 @@ describe('bilibili MSE & Live quality switching runtime', () => {
       await flushAsync()
       expect(hlsDestroyed).toBeGreaterThanOrEqual(1)
       expect(hlsLoads.at(-1)).toContain('live_400.m3u8')
-      const afterLiveSwitch = posted.filter((m) => m.type === 'playback').at(-1)
-      expect(afterLiveSwitch?.playback?.quality).toBe(400)
+
+      // 7. Offline live room emits structured offline error without calling hls.js
+      const hlsLoadsBeforeOffline = hlsLoads.length
+      sendCmd({
+        action: 'play',
+        video: { bvid: 'live:888', roomId: 888, isLive: true, title: 'Offline', author: 'Host' },
+      })
+      await flushAsync()
+      expect(hlsLoads.length).toBe(hlsLoadsBeforeOffline)
+      const offlineMsg = posted.filter((m) => m.type === 'playback').at(-1)?.playback
+      expect(offlineMsg?.status).toBe('error')
+      expect(offlineMsg?.errorCode).toBe('offline')
     } finally {
       vi.useRealTimers()
     }

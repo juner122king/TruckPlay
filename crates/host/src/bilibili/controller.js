@@ -1,4 +1,4 @@
-// WestPlay Bilibili Engine: Main router between Blank Shell MSE/HLS engine and Official Web Fallback.
+// WestPlay Bilibili Engine: Main router for the blank-document native MSE/HLS player.
 (() => {
   if (!location.hostname.includes("bilibili.com") || window.top !== window)
     return;
@@ -7,15 +7,7 @@
   if (!ns) return;
   const { post } = ns;
 
-  const isOfficialPlaybackPage =
-    location.pathname.includes("/video/") ||
-    location.pathname.includes("/bangumi/play/") ||
-    location.hostname.includes("live.bilibili.com") ||
-    location.pathname.includes("/live/");
-
-  const player = isOfficialPlaybackPage
-    ? ns.createWebFallbackController()
-    : ns.createMseController();
+  const player = ns.createMseController();
 
   const handleHost = (cmd) => {
     if (!cmd || typeof cmd !== "object") return;

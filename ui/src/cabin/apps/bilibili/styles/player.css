@@ -1,5 +1,5 @@
 /* ============================================================================
- * WestPlay Bilibili Fullscreen Player, HUD, Menus, Drawer & Ended Overlay
+ * WestPlay Bilibili Fullscreen Player, Audio-Only Stage, HUD, Menus, Error & Drawer
  * IMPORTANT: .bili-player uses z-index: 3 so CarPlay sidebar (z-index: 4)
  * peeks cleanly above the video player on hover.
  * ============================================================================ */
@@ -15,6 +15,120 @@
   user-select: none;
 }
 
+.bili-player.audio-only {
+  background: #0b0d14;
+}
+
+/* True Audio-Only ("听视频") Driving Stage */
+.bili-audio-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: radial-gradient(circle at 50% 35%, rgb(38 42 58 / 92%), #090b12 75%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 84px 28px 132px;
+  overflow: hidden;
+}
+
+.bili-audio-backdrop {
+  position: absolute;
+  inset: -12%;
+  width: 124%;
+  height: 124%;
+  object-fit: cover;
+  filter: blur(42px) saturate(1.25) brightness(0.36);
+  pointer-events: none;
+}
+
+.bili-audio-center {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  max-width: min(440px, 100%);
+}
+
+.bili-audio-cover-card {
+  position: relative;
+  width: clamp(220px, 34vw, 360px);
+  aspect-ratio: 16 / 9;
+  border-radius: 18px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 8%);
+  border: 1px solid rgb(255 255 255 / 18%);
+  box-shadow: 0 22px 54px rgb(0 0 0 / 56%);
+}
+
+.bili-audio-cover-card.playing {
+  border-color: var(--bili-pink-border);
+  box-shadow:
+    0 22px 54px rgb(0 0 0 / 56%),
+    0 0 0 3px rgb(251 114 153 / 24%);
+}
+
+.bili-audio-cover-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.bili-audio-cover-blank {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--bili-pink);
+}
+
+.bili-audio-cover-blank svg {
+  width: 56px;
+  height: 56px;
+}
+
+.bili-audio-pill-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 16px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 11%);
+  border: 1px solid rgb(255 255 255 / 16%);
+  color: rgb(255 255 255 / 88%);
+  font-size: calc(13px * var(--bili-text-scale));
+  font-weight: 500;
+}
+
+.bili-audio-pill-status svg {
+  width: 17px;
+  height: 17px;
+  color: var(--bili-pink);
+}
+
+.bili-player .bili-audio-switch-btn {
+  min-height: 46px;
+  padding: 0 20px;
+  border-radius: 999px;
+  background: var(--bili-pink);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(14px * var(--bili-text-scale));
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgb(251 114 153 / 36%);
+}
+
+.bili-player .bili-audio-switch-btn:hover {
+  background: var(--bili-pink-strong);
+}
+
+/* Dev preview stage */
 .bili-player-dev-stage {
   position: absolute;
   inset: 0;
@@ -42,6 +156,10 @@
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+.bili-player-dev-frame.crop {
+  object-fit: cover;
 }
 
 .bili-player-dev-blank {
@@ -76,7 +194,7 @@
   z-index: 1;
 }
 
-/* Double-tap skip feedback */
+/* Double-tap skip & Long-press 2x speed feedback */
 .bili-skip {
   position: absolute;
   top: 50%;
@@ -101,6 +219,26 @@
 
 .bili-skip.forward {
   right: 14%;
+}
+
+.bili-speed-toast {
+  position: absolute;
+  top: 84px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9;
+  padding: 9px 18px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 74%);
+  border: 1px solid var(--bili-pink-border);
+  backdrop-filter: blur(12px);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(14px * var(--bili-text-scale));
+  font-weight: 700;
+  pointer-events: none;
 }
 
 .bili-skip-arrows {
@@ -374,11 +512,11 @@
   right: 24px;
   bottom: 92px;
   z-index: 12;
-  min-width: 280px;
-  max-width: min(360px, calc(100% - 48px));
+  min-width: 288px;
+  max-width: min(368px, calc(100% - 48px));
   padding: 14px;
   border-radius: var(--bili-radius-lg);
-  background: rgb(22 25 34 / 92%);
+  background: rgb(22 25 34 / 94%);
   border: 1px solid rgb(255 255 255 / 16%);
   backdrop-filter: blur(22px);
   box-shadow: var(--bili-shadow);
@@ -393,10 +531,22 @@
   gap: 8px;
 }
 
+.bili-menu-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .bili-menu-title {
   font-size: calc(12px * var(--bili-text-scale));
   font-weight: 600;
   color: rgb(255 255 255 / 62%);
+}
+
+.bili-menu-hint {
+  font-size: calc(11px * var(--bili-text-scale));
+  color: var(--bili-pink);
 }
 
 .bili-menu-items {
@@ -411,7 +561,7 @@
   gap: 6px;
 }
 
-.bili-menu-item {
+.bili-player .bili-menu-item {
   min-height: 42px;
   padding: 0 12px;
   border-radius: var(--bili-radius-sm);
@@ -424,12 +574,16 @@
   font-size: calc(13px * var(--bili-text-scale));
 }
 
-.bili-menu-item.on {
+.bili-player .bili-menu-item:hover {
+  background: rgb(255 255 255 / 14%);
+}
+
+.bili-player .bili-menu-item.on {
   background: var(--bili-pink);
   font-weight: 600;
 }
 
-.bili-menu-toggle {
+.bili-player .bili-menu-toggle {
   min-height: 46px;
   padding: 0 12px;
   border-radius: var(--bili-radius-sm);
@@ -439,6 +593,10 @@
   align-items: center;
   justify-content: space-between;
   font-size: calc(14px * var(--bili-text-scale));
+}
+
+.bili-player .bili-menu-toggle:hover {
+  background: rgb(255 255 255 / 14%);
 }
 
 .bili-menu-toggle-label {
@@ -457,6 +615,70 @@
 
 .bili-menu-toggle.on .bili-toggle-pill {
   background: var(--bili-pink);
+}
+
+/* Native Structured Error Overlay */
+.bili-error-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  background: rgb(8 10 15 / 88%);
+  backdrop-filter: blur(18px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.bili-error-card {
+  width: min(500px, 100%);
+  padding: 26px 24px;
+  border-radius: var(--bili-radius-lg);
+  background: rgb(24 27 36 / 94%);
+  border: 1px solid rgb(255 255 255 / 16%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.bili-error-icon {
+  width: 54px;
+  height: 54px;
+  border-radius: 999px;
+  background: var(--bili-pink-soft);
+  color: var(--bili-pink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bili-error-icon svg {
+  width: 28px;
+  height: 28px;
+}
+
+.bili-error-heading {
+  margin: 0;
+  font-size: calc(19px * var(--bili-text-scale));
+  font-weight: 700;
+}
+
+.bili-error-msg {
+  margin: 0;
+  color: rgb(255 255 255 / 72%);
+  font-size: calc(14px * var(--bili-text-scale));
+  line-height: 1.5;
+}
+
+.bili-error-actions {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 /* Ended Overlay + 5s Auto-Play Countdown */
@@ -518,27 +740,39 @@
   flex-wrap: wrap;
 }
 
-.bili-btn-replay-primary,
-.bili-btn-next-part,
-.bili-btn-parts,
-.bili-btn-dismiss {
+.bili-player .bili-btn-replay-primary,
+.bili-player .bili-btn-next-part,
+.bili-player .bili-btn-parts,
+.bili-player .bili-btn-dismiss {
   min-height: 44px;
-  padding: 0 16px;
+  padding: 0 18px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   font-size: calc(14px * var(--bili-text-scale));
   font-weight: 600;
   color: #fff;
-  background: rgb(255 255 255 / 12%);
+  background: rgb(255 255 255 / 14%);
+  border: 1px solid rgb(255 255 255 / 16%);
 }
 
-.bili-btn-next-part {
+.bili-player .bili-btn-replay-primary:hover,
+.bili-player .bili-btn-parts:hover,
+.bili-player .bili-btn-dismiss:hover {
+  background: rgb(255 255 255 / 22%);
+}
+
+.bili-player .bili-btn-next-part {
   background: var(--bili-pink);
+  border-color: transparent;
 }
 
-.bili-btn-dismiss {
+.bili-player .bili-btn-next-part:hover {
+  background: var(--bili-pink-strong);
+}
+
+.bili-player .bili-btn-dismiss {
   width: 44px;
   padding: 0;
   justify-content: center;
@@ -600,7 +834,7 @@
   padding-bottom: 4px;
 }
 
-.bili-ended-video-card {
+.bili-player .bili-ended-video-card {
   flex: 0 0 216px;
   display: flex;
   flex-direction: column;
@@ -609,7 +843,11 @@
   color: #fff;
   padding: 8px;
   border-radius: var(--bili-radius-md);
-  background: rgb(255 255 255 / 6%);
+  background: rgb(255 255 255 / 7%);
+}
+
+.bili-player .bili-ended-video-card:hover {
+  background: rgb(255 255 255 / 13%);
 }
 
 .bili-ended-thumb {
@@ -708,7 +946,7 @@
   gap: 8px;
 }
 
-.bili-page-chip {
+.bili-player .bili-page-chip {
   min-height: 48px;
   padding: 8px 10px;
   border-radius: var(--bili-radius-sm);
@@ -720,7 +958,7 @@
   text-align: left;
 }
 
-.bili-page-chip.active {
+.bili-player .bili-page-chip.active {
   background: var(--bili-pink);
 }
 
@@ -743,7 +981,7 @@
   gap: 8px;
 }
 
-.bili-episode-row {
+.bili-player .bili-episode-row {
   min-height: 50px;
   padding: 8px 12px;
   border-radius: var(--bili-radius-sm);
@@ -756,7 +994,7 @@
   text-align: left;
 }
 
-.bili-episode-row.active {
+.bili-player .bili-episode-row.active {
   background: var(--bili-pink);
 }
 
@@ -794,13 +1032,13 @@
   gap: 10px;
 }
 
-.bili-related-card {
+.bili-player .bili-related-card {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 6px;
   border-radius: var(--bili-radius-sm);
-  background: rgb(255 255 255 / 5%);
+  background: rgb(255 255 255 / 6%);
   color: #fff;
   text-align: left;
 }
@@ -864,12 +1102,8 @@
 /* Short Cab Screen Compaction */
 @container carplay (max-height: 520px) {
   .bili-top {
-    padding: 8px var(--bili-pad) 4px;
-    min-height: 54px;
-  }
-
-  .bili-home-header {
-    padding: 2px var(--bili-pad) 6px;
+    padding: 6px var(--bili-pad) 4px;
+    min-height: 52px;
   }
 
   .bili-now {
@@ -889,6 +1123,14 @@
   .bili-player-bottom {
     padding: 20px 16px 12px;
     gap: 8px;
+  }
+
+  .bili-audio-stage {
+    padding: 64px 20px 110px;
+  }
+
+  .bili-audio-cover-card {
+    width: clamp(176px, 28vw, 260px);
   }
 }
 

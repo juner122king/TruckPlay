@@ -18,7 +18,8 @@ function sanitizePersisted(persisted: unknown) {
     quality: typeof s.quality === 'number' ? s.quality : 64,
     liveQuality: typeof s.liveQuality === 'number' ? s.liveQuality : 150,
     rate: typeof s.rate === 'number' ? s.rate : 1.0,
-    danmaku: Boolean(s.danmaku),
+    audioOnly: Boolean(s.audioOnly),
+    crop: Boolean(s.crop),
     autoPlayNext: typeof s.autoPlayNext === 'boolean' ? s.autoPlayNext : true,
   }
 }
@@ -45,7 +46,8 @@ export const useBilibili = create<BilibiliState>()(
       quality: 64,
       liveQuality: 150,
       rate: 1.0,
-      danmaku: false,
+      audioOnly: false,
+      crop: false,
       autoPlayNext: true,
       searches: [],
       hotSearches: [],
@@ -57,7 +59,7 @@ export const useBilibili = create<BilibiliState>()(
     }),
     {
       name: 'westplay.bilibili',
-      version: 2,
+      version: 3,
       storage: createJSONStorage(() => localStorage),
       partialize: (store) => ({
         searches: store.searches,
@@ -67,7 +69,8 @@ export const useBilibili = create<BilibiliState>()(
         quality: store.quality,
         liveQuality: store.liveQuality,
         rate: store.rate,
-        danmaku: store.danmaku,
+        audioOnly: store.audioOnly,
+        crop: store.crop,
         autoPlayNext: store.autoPlayNext,
       }),
       migrate: sanitizePersisted,

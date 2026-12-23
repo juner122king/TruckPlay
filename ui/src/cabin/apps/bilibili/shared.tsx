@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import type { BilibiliVideo } from '../../../shared/host'
-import { formatClock, openChannel, play, sendSignIn, sendSignOut, useBilibili } from './bilibili'
-import { PersonGlyph, TvGlyph } from './glyphs'
+import type { BilibiliMovieItem, BilibiliVideo } from '../../../shared/host'
+import { formatClock, openChannel, play, playMovieItem, sendSignIn, sendSignOut, useBilibili } from './bilibili'
+import { FilmGlyph, PersonGlyph, StarGlyph, TvGlyph } from './glyphs'
 import type { FeedStatus } from './usePaginatedFeed'
 
 export function BiliImage({
@@ -27,6 +27,7 @@ export function BiliImage({
       alt={alt}
       className={className}
       loading={loading}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailedSrc(src)}
     />
@@ -144,10 +145,65 @@ export function VideoRow({
   )
 }
 
-export function SectionTitle({ title, onClear }: { title: string; onClear?: () => void }) {
+function movieBadgeClass(badge?: string) {
+  if (!badge) return ''
+  if (badge.includes('会员')) return 'vip'
+  if (badge.includes('独家') || badge.includes('独播')) return 'exclusive'
+  if (badge.includes('出品')) return 'original'
+  if (badge.includes('限免') || badge.includes('限时')) return 'limited'
+  return 'free'
+}
+
+export function MovieCard({ movie, className = '' }: { movie: BilibiliMovieItem; className?: string }) {
+  const sub = movie.progressText || movie.subTitle || movie.order || '哔哩哔哩影视'
+  return (
+    <button type="button" className={`bili-movie-card ${className}`.trim()} onClick={() => playMovieItem(movie, true)}>
+      <div className="bili-movie-poster-wrap">
+        <BiliImage
+          src={movie.cover}
+          loading="lazy"
+          fallback={
+            <span className="bili-thumb-blank" aria-hidden="true">
+              <FilmGlyph />
+            </span>
+          }
+        />
+        {movie.badge && <span className={`bili-movie-badge ${movieBadgeClass(movie.badge)}`}>{movie.badge}</span>}
+        {movie.score && (
+          <span className="bili-movie-score-badge">
+            <StarGlyph />
+            <span>{movie.score}</span>
+          </span>
+        )}
+        {movie.indexShow && <span className="bili-movie-status-pill">{movie.indexShow}</span>}
+      </div>
+      <div className="bili-movie-meta">
+        <span className="bili-movie-title">{movie.title}</span>
+        <span className={`bili-movie-sub${movie.progressText ? ' resume' : ''}`}>{sub}</span>
+      </div>
+    </button>
+  )
+}
+
+export function SectionTitle({
+  title,
+  actionLabel,
+  onAction,
+  onClear,
+}: {
+  title: string
+  actionLabel?: string
+  onAction?: () => void
+  onClear?: () => void
+}) {
   return (
     <div className="bili-section-title">
       <h3 className="bili-section-heading">{title}</h3>
+      {onAction && actionLabel && (
+        <button type="button" className="bili-clear" onClick={onAction}>
+          {actionLabel}
+        </button>
+      )}
       {onClear && (
         <button type="button" className="bili-clear" onClick={onClear}>
           清除
@@ -262,7 +318,7 @@ export function AccountControl() {
     return (
       <button type="button" className="bili-sign-in" onClick={sendSignIn}>
         <PersonGlyph />
-        <span>扫码登录</span>
+        <span>登录</span>
       </button>
     )
   }
@@ -285,7 +341,11 @@ export function AccountControl() {
           }
         }}
       >
-        {profile?.avatar ? <img src={profile.avatar} alt="" referrerPolicy="no-referrer" /> : <PersonGlyph />}
+        {profile?.avatar ? (
+          <img src={profile.avatar} alt="" decoding="async" referrerPolicy="no-referrer" />
+        ) : (
+          <PersonGlyph />
+        )}
       </button>
 
       {menuOpen && (

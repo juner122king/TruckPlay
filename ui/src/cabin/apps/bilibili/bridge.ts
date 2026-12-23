@@ -13,6 +13,7 @@ import type { MediaSource } from '../../../shared/media'
 import { getMockAnswer } from './mock'
 import { useBilibili, WATCHED_KEPT } from './store'
 import type { BilibiliProfile, BilibiliState, BilibiliWatched } from './types'
+import { clearFeedCache } from './usePaginatedFeed'
 
 const ANSWER_MS = 15000
 
@@ -72,9 +73,10 @@ export function receiveAnswer(id: number, answer: BilibiliAnswers): void {
 }
 
 export function sendStart(): void {
-  const { danmaku, quality, liveQuality, rate, volume, muted } = useBilibili.getState()
+  const { audioOnly, crop, quality, liveQuality, rate, volume, muted } = useBilibili.getState()
   send({ action: 'start' })
-  send({ action: 'danmaku', on: danmaku })
+  send({ action: 'audioOnly', on: audioOnly })
+  send({ action: 'crop', on: crop })
   send({ action: 'quality', quality, isLive: false })
   send({ action: 'quality', quality: liveQuality, isLive: true })
   send({ action: 'volume', percent: muted ? 0 : volume })
@@ -86,6 +88,7 @@ export function sendSignIn(): void {
 }
 
 export function sendSignOut(): void {
+  clearFeedCache()
   send({ action: 'signOut' })
 }
 
@@ -97,10 +100,16 @@ export function receiveState(
   avatar?: string | null,
   mid?: string | null,
 ): void {
+  const prevSignedIn = useBilibili.getState().signedIn
+  if (prevSignedIn !== null && signedIn !== null && prevSignedIn !== signedIn) {
+    clearFeedCache()
+  }
   useBilibili.setState((state) => {
     const isLive = Boolean(state.playback?.isLive || state.playback?.bvid?.startsWith('live:'))
-    const effectivePlaying =
-      state.playback && state.playback.status
+    const hasError = state.playback?.status === 'error'
+    const effectivePlaying = hasError
+      ? false
+      : state.playback && state.playback.status
         ? isLive
           ? state.playback.status !== 'paused'
           : state.playback.status === 'playing'
@@ -123,13 +132,15 @@ export function isPlaybackActive(
   playing: boolean | null,
   playback: Pick<BilibiliPlayback, 'status' | 'isLive' | 'bvid'> | null | undefined,
 ): boolean {
+  if (playback?.status === 'error' || playback?.status === 'ended') return false
   const isLive = Boolean(playback?.isLive || playback?.bvid?.startsWith('live:'))
   return Boolean(playing || playback?.status === 'playing' || (isLive && playback?.status !== 'paused'))
 }
 
 export function positionOf(playback: BilibiliState['playback'], now: number): number {
   if (!playback) return 0
-  const run = playback.status === 'playing' ? (now - playback.at) / 1000 : 0
+  const rate = playback.rate && playback.rate > 0 ? playback.rate : 1
+  const run = playback.status === 'playing' ? ((now - playback.at) / 1000) * rate : 0
   const end = playback.duration || Number.POSITIVE_INFINITY
   return Math.min(end, Math.max(0, playback.position + run))
 }
@@ -141,7 +152,7 @@ export function positionNow(): number {
 
 function rememberWatched(): void {
   const { current, playback } = useBilibili.getState()
-  if (!current || !playback || current.isLive || playback.isLive) return
+  if (!current || !playback || current.isLive || playback.isLive || playback.status === 'error') return
   const pos = positionNow()
   if (pos < 3) return
   const duration = playback.duration || current.duration || 0
@@ -189,6 +200,8 @@ export function receivePlayback(playback: BilibiliPlayback | null): void {
       const sameVideo = Boolean(incomingBvid && state.confirmedBvid === incomingBvid)
       const preservedQualities = playback.qualities ?? (sameVideo ? state.playback?.qualities : undefined)
       const preservedEngine = playback.engine ?? (sameVideo ? state.playback?.engine : undefined)
+      const isError = playback.status === 'error'
+      const modeMismatch = playback.audioOnly !== undefined && playback.audioOnly !== state.audioOnly
       const cleanPlayback = {
         ...playback,
         title: effectiveTitle,
@@ -201,6 +214,7 @@ export function receivePlayback(playback: BilibiliPlayback | null): void {
         epId,
         qualities: preservedQualities,
         engine: preservedEngine,
+        audioOnly: modeMismatch ? state.audioOnly : (playback.audioOnly ?? state.audioOnly),
       }
 
       const updatedCurrent: BilibiliVideo = {
@@ -235,14 +249,16 @@ export function receivePlayback(playback: BilibiliPlayback | null): void {
       }
 
       const becameReady =
-        playback.ready === true ||
-        (playback.ready === undefined && (playback.position > 0 || playback.status === 'ended'))
-      const hostReady = (sameVideo && state.hostReady) || becameReady
-      const buffering = Boolean(playback.buffering)
+        !isError &&
+        !modeMismatch &&
+        (playback.ready === true ||
+          (playback.ready === undefined && (playback.position > 0 || playback.status === 'ended')))
+      const hostReady = isError ? false : modeMismatch ? state.hostReady : (sameVideo && state.hostReady) || becameReady
+      const buffering = isError ? false : modeMismatch ? state.buffering : Boolean(playback.buffering)
 
       return {
         playback: { ...cleanPlayback, at: now, wallAt },
-        playing: isLive ? playback.status !== 'paused' : playback.status === 'playing',
+        playing: isError ? false : isLive ? playback.status !== 'paused' : playback.status === 'playing',
         current: updatedCurrent,
         queue,
         confirmedBvid: incomingBvid,
@@ -293,7 +309,7 @@ export function toBilibiliMediaSource(
       live: isLive,
       durationMs: isLive ? 0 : Math.round(Math.max(0, playback.duration) * 1000),
       controls: {
-        playPause: true,
+        playPause: playback.status !== 'error',
         next: !isLive,
         previous: !isLive,
         shuffle: false,
@@ -305,7 +321,7 @@ export function toBilibiliMediaSource(
   }
 }
 
-export function useBilibiliSource(): { source: MediaSource; artwork: string | null } | null {
+export function useBilibiliSource(): { source: MediaSource; artwork: string | null; audioOnly: boolean } | null {
   const display = useBilibili(
     useShallow((s) =>
       s.playback
@@ -318,16 +334,21 @@ export function useBilibiliSource(): { source: MediaSource; artwork: string | nu
             position: s.playback.position,
             wallAt: s.playback.wallAt,
             isLive: Boolean(s.playback.isLive),
+            audioOnly: s.audioOnly,
           }
         : null,
     ),
   )
-  return useMemo(() => (display ? toBilibiliMediaSource(display) : null), [display])
+  return useMemo(
+    () => (display ? { ...toBilibiliMediaSource(display), audioOnly: display.audioOnly } : null),
+    [display],
+  )
 }
 
 /** Release session data while keeping login and the player's preferences. */
 export function releaseResource(): void {
   shows++
+  clearFeedCache()
   for (const answer of waiting.values()) answer({ failed: true })
   waiting.clear()
   const before = useBilibili.getState()
@@ -339,7 +360,8 @@ export function releaseResource(): void {
     quality: before.quality,
     liveQuality: before.liveQuality,
     rate: before.rate,
-    danmaku: before.danmaku,
+    audioOnly: before.audioOnly,
+    crop: before.crop,
     autoPlayNext: before.autoPlayNext,
     profile: before.profile,
   }

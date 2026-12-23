@@ -1,4 +1,4 @@
-// WestPlay Bilibili Engine: Zero-dependency native MSE fMP4 DASH + MP4 + hls.js Live player.
+// WestPlay Bilibili Engine: Pure native MSE fMP4 DASH (video+audio & true audio-only) + MP4 + hls.js Live player.
 (() => {
   if (!location.hostname.includes("bilibili.com") || window.top !== window)
     return;
@@ -9,6 +9,7 @@
 
   const BUFFER_AHEAD_SEC = 28;
   const BACK_KEEP_SEC = 25;
+  const HEARTBEAT_INTERVAL_MS = 15000;
   const DEFAULT_VOD_QUALITIES = [
     { quality: 116, label: "1080P 60帧" },
     { quality: 80, label: "1080P 高清" },
@@ -26,14 +27,19 @@
       overflow: hidden !important;
       margin: 0 !important;
       padding: 0 !important;
-      width: 100vw !important;
-      height: 100vh !important;
+      width: 100% !important;
+      height: 100% !important;
     }
     #wp-bilibili-video {
+      display: block !important;
       position: fixed !important;
       inset: 0 !important;
-      width: 100vw !important;
-      height: 100vh !important;
+      left: 0 !important;
+      top: 0 !important;
+      width: 100% !important;
+      height: 100% !important;
+      max-width: none !important;
+      max-height: none !important;
       background: #000 !important;
       object-fit: contain !important;
       z-index: 10 !important;
@@ -48,6 +54,28 @@
     if (parent && !document.getElementById(blankStyle.id)) {
       parent.appendChild(blankStyle);
     }
+  }
+
+  function delayAbortable(ms, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        reject(err);
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(timer);
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        reject(err);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener?.("abort", onAbort);
+        resolve();
+      }, ms);
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+    });
   }
 
   // ISO BMFF sidx parser
@@ -157,27 +185,57 @@
 
   async function fetchRange(urls, start, end, signal) {
     let lastErr = null;
-    for (const url of urls) {
-      try {
-        const res = await fetch(url, {
-          headers: { Range: `bytes=${start}-${end}` },
-          signal,
-        });
-        if (res.ok || res.status === 206) {
-          return await res.arrayBuffer();
+    for (let round = 0; round < 2; round++) {
+      if (round > 0) {
+        await delayAbortable(250, signal);
+      }
+      for (const url of urls) {
+        try {
+          const res = await fetch(url, {
+            headers: { Range: `bytes=${start}-${end}` },
+            signal,
+          });
+          if (res.ok || res.status === 206) {
+            return await res.arrayBuffer();
+          }
+          const httpErr = new Error(`HTTP ${res.status}`);
+          httpErr.status = res.status;
+          lastErr = httpErr;
+        } catch (err) {
+          if (signal?.aborted || err?.name === "AbortError") throw err;
+          lastErr = err;
         }
-        lastErr = new Error(`HTTP ${res.status}`);
-      } catch (err) {
-        if (signal?.aborted) throw err;
-        lastErr = err;
       }
     }
     throw lastErr || new Error("All CDN URLs failed");
   }
 
-  function pickDashTracks(dash, targetQuality) {
+  function pickDashTracks(dash, targetQuality, audioOnly = false) {
     const videos = Array.isArray(dash?.video) ? dash.video : [];
     const audios = Array.isArray(dash?.audio) ? dash.audio : [];
+
+    const audioCodecRank = (a) =>
+      String(a.codecs || "").startsWith("mp4a") ? 0 : 1;
+    const supportedAudios = audios
+      .filter((a) => {
+        const mime = `${a.mimeType || a.mime_type || "audio/mp4"}; codecs="${a.codecs}"`;
+        return (
+          typeof MediaSource !== "undefined" &&
+          MediaSource.isTypeSupported(mime)
+        );
+      })
+      .sort((a, b) => {
+        const rankDiff = audioCodecRank(a) - audioCodecRank(b);
+        if (rankDiff !== 0) return rankDiff;
+        return (b.id || 0) - (a.id || 0);
+      });
+
+    if (audioOnly && supportedAudios.length > 0) {
+      return {
+        video: null,
+        audio: supportedAudios[0],
+      };
+    }
 
     const supportedVideos = videos.filter((v) => {
       const mime = `${v.mimeType || v.mime_type || "video/mp4"}; codecs="${v.codecs}"`;
@@ -200,16 +258,6 @@
       return codecRank(a.codecid) - codecRank(b.codecid);
     });
     const video = byQuality[0];
-
-    const supportedAudios = audios
-      .filter((a) => {
-        const mime = `${a.mimeType || a.mime_type || "audio/mp4"}; codecs="${a.codecs}"`;
-        return (
-          typeof MediaSource !== "undefined" &&
-          MediaSource.isTypeSupported(mime)
-        );
-      })
-      .sort((a, b) => (b.id || 0) - (a.id || 0));
 
     return {
       video,
@@ -255,10 +303,10 @@
       .sort((a, b) => b.quality - a.quality);
   }
 
+  // Strictly select http_hls for hls.js so FLV http_stream URLs are never fed into hls.js
   function resolveLiveHlsUrl(playurl) {
     const streams = playurl?.stream || [];
-    const hlsStream =
-      streams.find((s) => s.protocol_name === "http_hls") || streams[0];
+    const hlsStream = streams.find((s) => s.protocol_name === "http_hls");
     if (!hlsStream) return null;
     const formats = hlsStream.format || [];
     const fmt =
@@ -280,23 +328,39 @@
     );
   }
 
-  function fallbackUrlFor(video, page) {
-    if (!video) return "https://www.bilibili.com/";
-    if (video.isLive || video.roomId || video.bvid?.startsWith("live:")) {
-      const rid = video.roomId || video.bvid.replace("live:", "");
-      return `https://live.bilibili.com/${rid}`;
+  function classifyApiError(code, msg, isBangumi = false) {
+    const text = String(msg || "");
+    if (code === -101) {
+      return { code: "login_required", message: "请先扫码登录哔哩哔哩账号" };
     }
-    if (video.epId)
-      return `https://www.bilibili.com/bangumi/play/ep${video.epId}`;
-    if (video.seasonId)
-      return `https://www.bilibili.com/bangumi/play/ss${video.seasonId}`;
-    if (video.bvid?.startsWith("ss") || video.bvid?.startsWith("ep")) {
-      return `https://www.bilibili.com/bangumi/play/${video.bvid}`;
+    if (code === -10403 || code === 62002 || code === 62004 || code === -404) {
+      if (/会员|付费|试看|vip/i.test(text)) {
+        return {
+          code: "vip_required",
+          message: "该内容需要大会员权限或仅支持试看",
+        };
+      }
+      if (isBangumi || /地区|版权|区域/.test(text)) {
+        return {
+          code: "region_blocked",
+          message: "该内容受地区或版权限制，暂不可播放",
+        };
+      }
+      return {
+        code: "unavailable",
+        message: text || "该视频暂不可播放或已被删除",
+      };
     }
-    if (video.bvid) {
-      return `https://www.bilibili.com/video/${video.bvid}${page > 1 ? `?p=${page}` : ""}`;
+    if (/会员|试看|付费/i.test(text)) {
+      return {
+        code: "vip_required",
+        message: "该内容需要大会员权限或仅支持试看",
+      };
     }
-    return "https://www.bilibili.com/";
+    return {
+      code: "network",
+      message: text || "视频流加载失败，请检查网络后重试",
+    };
   }
 
   // Player controller instance for the blank shell
@@ -304,23 +368,33 @@
     let videoEl = null;
     let currentSessionId = 0;
     let currentVideo = null;
+    let currentAid = 0;
+    let currentCid = 0;
+    let currentSeasonType = 0;
     let currentPage = 1;
     let currentPages = [];
     let currentEpisodes = [];
     let currentEngine = "mse";
     let currentQualities = null;
-    let currentVodQuality = 64;
+    // Separate user preference from actual playing quality so low-res videos never overwrite user preference
+    let preferredVodQuality = 64;
+    let actualVodQuality = 64;
     let currentLiveQuality = 150;
     let currentRate = 1.0;
     let currentVolume = 100;
+    let isAudioOnly = false;
     let wantedPlaying = false;
     let isPlaying = false;
     let isEnded = false;
     let isBuffering = false;
+    let videoFramePainted = false;
+    let lastKnownPosition = 0;
+    let currentError = null;
     let lastPlaybackSentAt = 0;
     let sentQualitiesKey = "";
     let sentPagesKey = "";
     let sentEpisodesKey = "";
+    let refreshedForSession = -1;
 
     let activeMs = null;
     let activeObjUrl = null;
@@ -330,8 +404,93 @@
     let trackStates = [];
     let playurlDataCache = null;
 
+    // Cloud heartbeat tracking
+    let lastHeartbeatAt = 0;
+    let sessionPlayedBase = 0;
+
     const sound = window.westplayCabSound?.(() => videoEl, post);
     let soundTimer = null;
+
+    function isLiveCurrent() {
+      return Boolean(
+        currentVideo &&
+        (currentVideo.isLive ||
+          currentVideo.roomId ||
+          currentVideo.bvid?.startsWith("live:")),
+      );
+    }
+
+    function sendHeartbeat(force = false, finished = false) {
+      if (!currentVideo || isLiveCurrent() || !ns.reportHeartbeat) return;
+      const now = Date.now();
+      if (!force && now - lastHeartbeatAt < HEARTBEAT_INTERVAL_MS) return;
+      const pos =
+        videoEl &&
+        videoEl.readyState > 0 &&
+        Number.isFinite(videoEl.currentTime)
+          ? videoEl.currentTime
+          : lastKnownPosition;
+      if (
+        videoEl &&
+        videoEl.readyState > 0 &&
+        Number.isFinite(videoEl.currentTime)
+      ) {
+        lastKnownPosition = videoEl.currentTime;
+      }
+      if (!finished && pos < 2 && !force) return;
+      const cid = currentCid || currentVideo.cid || 0;
+      if (!cid && !currentVideo.epId) return;
+      lastHeartbeatAt = now;
+      const isBangumi = Boolean(currentVideo.epId || currentVideo.seasonId);
+      const realtime = Math.max(0, Math.round(pos - sessionPlayedBase));
+      void ns.reportHeartbeat({
+        aid: currentAid || undefined,
+        bvid: currentVideo.bvid || undefined,
+        cid: cid || undefined,
+        epid: currentVideo.epId || undefined,
+        sid: currentVideo.seasonId || undefined,
+        playedTime: finished ? -1 : Math.round(pos),
+        realtime,
+        playType: finished ? 4 : isPlaying ? 0 : 2,
+        type: isBangumi ? 4 : 3,
+        subType: isBangumi ? currentSeasonType || 1 : 0,
+      });
+    }
+
+    function armVideoFrameReady(el, sessionId) {
+      if (!el || isAudioOnly) return;
+      if (typeof el.requestVideoFrameCallback === "function") {
+        const onFrame = () => {
+          if (sessionId !== currentSessionId || el !== videoEl || isAudioOnly)
+            return;
+          if (el.videoWidth > 0 && el.videoHeight > 0) {
+            try {
+              void el.offsetWidth;
+            } catch {}
+            const markReady = () => {
+              if (
+                sessionId !== currentSessionId ||
+                el !== videoEl ||
+                isAudioOnly
+              )
+                return;
+              if (!videoFramePainted) {
+                videoFramePainted = true;
+                sendPlayback(true);
+              }
+            };
+            if (typeof window.requestAnimationFrame === "function") {
+              window.requestAnimationFrame(markReady);
+            } else {
+              markReady();
+            }
+          } else {
+            el.requestVideoFrameCallback(onFrame);
+          }
+        };
+        el.requestVideoFrameCallback(onFrame);
+      }
+    }
 
     function ensureVideoElement(crossOrigin) {
       ensureBlankStyle();
@@ -351,6 +510,12 @@
         el = document.createElement("video");
         el.id = "wp-bilibili-video";
         el.playsInline = true;
+        // Provide explicit viewport dimensions before first metadata arrives so Chromium
+        // never transiently lays out the initial video frame at native stream dimensions.
+        try {
+          el.width = window.innerWidth || 1280;
+          el.height = window.innerHeight || 720;
+        } catch {}
         if (crossOrigin) {
           el.crossOrigin = "anonymous";
           el.setAttribute("data-co", "true");
@@ -358,13 +523,17 @@
           el.setAttribute("data-co", "false");
         }
         document.body.appendChild(el);
-        hookVideoEvents(el);
+        if (!el.__wpHooked) {
+          el.__wpHooked = true;
+          hookVideoEvents(el);
+        }
       }
       videoEl = el;
       try {
         el.volume = Math.max(0, Math.min(1, currentVolume / 100));
         el.playbackRate = currentRate;
       } catch {}
+      sound?.tick();
       if (sound && !soundTimer) {
         soundTimer = setInterval(() => {
           if (videoEl && !videoEl.paused) sound.tick();
@@ -376,36 +545,60 @@
     function sendPlayback(force = true) {
       if (!currentVideo) return;
       const now = performance.now();
-      if (!force && now - lastPlaybackSentAt < 500 && isPlaying && !isEnded)
+      if (
+        !force &&
+        now - lastPlaybackSentAt < 500 &&
+        isPlaying &&
+        !isEnded &&
+        !currentError
+      )
         return;
       lastPlaybackSentAt = now;
 
-      const isLive = Boolean(
-        currentVideo.isLive ||
-        currentVideo.roomId ||
-        currentVideo.bvid?.startsWith("live:"),
-      );
+      const isLive = isLiveCurrent();
       const dur = isLive
         ? 0
         : videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0
           ? videoEl.duration
           : currentVideo.duration || 0;
       const pos =
-        videoEl && Number.isFinite(videoEl.currentTime)
+        videoEl &&
+        videoEl.readyState > 0 &&
+        Number.isFinite(videoEl.currentTime)
           ? videoEl.currentTime
-          : 0;
-      const status = isLive
-        ? isPlaying
-          ? "playing"
-          : "paused"
-        : isEnded
-          ? "ended"
-          : isPlaying
+          : lastKnownPosition;
+      if (
+        videoEl &&
+        videoEl.readyState > 0 &&
+        Number.isFinite(videoEl.currentTime)
+      ) {
+        lastKnownPosition = videoEl.currentTime;
+      }
+      const status = currentError
+        ? "error"
+        : isLive
+          ? isPlaying
             ? "playing"
-            : "paused";
+            : "paused"
+          : isEnded
+            ? "ended"
+            : isPlaying
+              ? "playing"
+              : "paused";
+      const hasVideoDims = Boolean(
+        videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0,
+      );
+      const hasVisualFrame =
+        isAudioOnly ||
+        isEnded ||
+        (hasVideoDims &&
+          (videoFramePainted ||
+            typeof videoEl?.requestVideoFrameCallback !== "function"));
       const ready = Boolean(
+        !currentError &&
         videoEl &&
         videoEl.readyState >= 2 &&
+        hasVisualFrame &&
         (videoEl.currentTime > 0 || !videoEl.paused || isEnded),
       );
       const key = `${currentVideo.bvid || ""}:${currentPage}:${currentVideo.epId || ""}`;
@@ -437,10 +630,12 @@
           position: pos,
           status,
           engine: currentEngine,
-          quality: isLive ? currentLiveQuality : currentVodQuality,
+          error: currentError ? currentError.message : null,
+          errorCode: currentError ? currentError.code : null,
+          quality: isLive ? currentLiveQuality : actualVodQuality,
           ...(includeQualities ? { qualities: currentQualities } : {}),
           rate: currentRate,
-          danmaku: false,
+          audioOnly: isAudioOnly,
           page: currentPage,
           ...(includePages ? { pages: currentPages } : {}),
           ...(includeEpisodes ? { episodes: currentEpisodes } : {}),
@@ -454,19 +649,111 @@
       });
     }
 
+    function reportError(code, message) {
+      teardownStream();
+      isPlaying = false;
+      isBuffering = false;
+      wantedPlaying = false;
+      ns.isPlaying = false;
+      currentError = {
+        code: String(code || "network"),
+        message: String(message || "播放失败，请重试"),
+      };
+      diag(`playback error [${currentError.code}]: ${currentError.message}`);
+      sendPlayback(true);
+    }
+
     function hookVideoEvents(el) {
       el.addEventListener("play", () => {
         if (el !== videoEl) return;
+        currentError = null;
         isPlaying = true;
         isEnded = false;
+        ns.isPlaying = true;
         sound?.tick();
         sendPlayback(true);
       });
+      el.addEventListener("loadedmetadata", () => {
+        if (el !== videoEl) return;
+        try {
+          void el.offsetWidth;
+        } catch {}
+      });
+      el.addEventListener("resize", () => {
+        if (el !== videoEl) return;
+        try {
+          void el.offsetWidth;
+        } catch {}
+        if (
+          !isAudioOnly &&
+          el.videoWidth > 0 &&
+          el.videoHeight > 0 &&
+          typeof el.requestVideoFrameCallback !== "function"
+        ) {
+          videoFramePainted = true;
+          sendPlayback(true);
+        }
+      });
+      const markPausedFrameReady = () => {
+        if (
+          el !== videoEl ||
+          isAudioOnly ||
+          !el.paused ||
+          el.readyState < 2 ||
+          el.videoWidth <= 0 ||
+          el.videoHeight <= 0 ||
+          videoFramePainted
+        ) {
+          return;
+        }
+        const commit = () => {
+          if (el !== videoEl || isAudioOnly || videoFramePainted) return;
+          if (el.videoWidth > 0 && el.videoHeight > 0) {
+            videoFramePainted = true;
+            sendPlayback(true);
+          }
+        };
+        if (typeof window.requestAnimationFrame === "function") {
+          window.requestAnimationFrame(() =>
+            window.requestAnimationFrame(commit),
+          );
+        } else {
+          commit();
+        }
+      };
+      el.addEventListener("loadeddata", () => {
+        if (el !== videoEl) return;
+        if (
+          !isAudioOnly &&
+          el.videoWidth > 0 &&
+          el.videoHeight > 0 &&
+          typeof el.requestVideoFrameCallback !== "function"
+        ) {
+          videoFramePainted = true;
+        } else {
+          markPausedFrameReady();
+        }
+        sendPlayback(true);
+      });
+      el.addEventListener("seeked", () => {
+        if (el !== videoEl) return;
+        markPausedFrameReady();
+      });
       el.addEventListener("playing", () => {
         if (el !== videoEl) return;
+        currentError = null;
         isPlaying = true;
         isEnded = false;
         isBuffering = false;
+        if (
+          !isAudioOnly &&
+          el.videoWidth > 0 &&
+          el.videoHeight > 0 &&
+          typeof el.requestVideoFrameCallback !== "function"
+        ) {
+          videoFramePainted = true;
+        }
+        ns.isPlaying = true;
         sound?.tick();
         sendPlayback(true);
       });
@@ -484,13 +771,18 @@
         if (el !== videoEl) return;
         isPlaying = false;
         isBuffering = false;
+        ns.isPlaying = false;
+        if (!isEnded) sendHeartbeat(true, false);
         sendPlayback(true);
       });
       el.addEventListener("timeupdate", () => {
         if (el !== videoEl) return;
-        if (!el.paused && !el.ended && !isPlaying) isPlaying = true;
+        if (!el.paused && !el.ended && !isPlaying) {
+          isPlaying = true;
+          ns.isPlaying = true;
+        }
         if (!el.paused && el.readyState >= 2) isBuffering = false;
-        const isLive = Boolean(currentVideo?.isLive);
+        const isLive = isLiveCurrent();
         if (
           !isLive &&
           el.duration > 0 &&
@@ -500,18 +792,25 @@
             isEnded = true;
             isPlaying = false;
             wantedPlaying = false;
+            ns.isPlaying = false;
+            sendHeartbeat(true, true);
             sendPlayback(true);
           }
         } else if (isEnded && el.currentTime < el.duration - 1) {
           isEnded = false;
         }
+        if (!isLive && isPlaying && !isEnded) {
+          sendHeartbeat(false, false);
+        }
         sendPlayback(false);
       });
       el.addEventListener("ended", () => {
-        if (el !== videoEl || currentVideo?.isLive) return;
+        if (el !== videoEl || isLiveCurrent()) return;
         isPlaying = false;
         isEnded = true;
         wantedPlaying = false;
+        ns.isPlaying = false;
+        sendHeartbeat(true, true);
         sendPlayback(true);
       });
     }
@@ -547,28 +846,76 @@
         } catch {}
         activeObjUrl = null;
       }
+      videoFramePainted = false;
       if (videoEl) {
         try {
           videoEl.pause();
           videoEl.removeAttribute("src");
           videoEl.load();
+          videoEl.remove();
         } catch {}
+        videoEl = null;
       }
     }
 
-    function triggerFallback(reason, resumeSeconds) {
-      const targetUrl = fallbackUrlFor(currentVideo, currentPage);
-      const pos =
-        typeof resumeSeconds === "number"
-          ? resumeSeconds
-          : videoEl?.currentTime || 0;
-      teardownStream();
-      post({
-        type: "fallbackToWeb",
-        url: targetUrl,
-        resumeSeconds: pos,
-        reason: String(reason || "stream_error"),
-      });
+    async function refreshPlayUrlAndRecover(sessionId, resumeSeconds) {
+      if (
+        sessionId !== currentSessionId ||
+        refreshedForSession === sessionId ||
+        !currentVideo ||
+        isLiveCurrent()
+      ) {
+        reportError("network", "视频流加载失败，请检查网络后重试");
+        return;
+      }
+      refreshedForSession = sessionId;
+      diag("Refreshing expired playurl and resuming playback");
+      try {
+        const isBangumi = Boolean(
+          currentVideo.epId ||
+          currentVideo.seasonId ||
+          currentVideo.bvid?.startsWith("ss") ||
+          currentVideo.bvid?.startsWith("ep"),
+        );
+        const playRes = isBangumi
+          ? await ns.fetchBangumiPlayUrl(
+              currentVideo.epId,
+              currentCid || currentVideo.cid,
+              preferredVodQuality,
+            )
+          : await ns.fetchVodPlayUrl(
+              currentVideo.bvid,
+              currentCid || currentVideo.cid,
+              preferredVodQuality,
+            );
+        if (sessionId !== currentSessionId) return;
+        const pData = isBangumi
+          ? playRes?.result?.video_info || playRes?.result
+          : playRes?.data;
+        if (!playRes || playRes.code !== 0 || !pData) {
+          const classified = classifyApiError(
+            playRes?.code,
+            playRes?.message,
+            isBangumi,
+          );
+          reportError(classified.code, classified.message);
+          return;
+        }
+        teardownStream();
+        if (pData.dash) {
+          await startDashPlayback(pData, resumeSeconds, sessionId);
+          return;
+        }
+        if (Array.isArray(pData.durl) && pData.durl.length > 0) {
+          await startMp4Playback(pData.durl, pData, resumeSeconds, sessionId);
+          return;
+        }
+        reportError("unavailable", "暂无可用视频线路");
+      } catch (err) {
+        if (sessionId !== currentSessionId) return;
+        diag(`refreshPlayUrl failed: ${err?.message || err}`);
+        reportError("network", "视频流加载失败，请检查网络后重试");
+      }
     }
 
     function appendNextSegment(st, sessionId, signal) {
@@ -628,7 +975,8 @@
           st.busy = false;
           if (signal.aborted || sessionId !== currentSessionId) return;
           diag(`DASH segment fetch error: ${err?.message || err}`);
-          triggerFallback(`dash_segment_error: ${err?.message || err}`);
+          const pos = videoEl?.currentTime || 0;
+          void refreshPlayUrlAndRecover(sessionId, pos);
         }
       })();
     }
@@ -666,18 +1014,30 @@
     }
 
     async function startDashPlayback(data, startSeconds, sessionId) {
-      const picked = pickDashTracks(data.dash, currentVodQuality);
-      if (!picked) {
-        triggerFallback("unsupported_dash_codec", startSeconds);
+      const picked = pickDashTracks(
+        data.dash,
+        preferredVodQuality,
+        isAudioOnly,
+      );
+      if (!picked || (!picked.video && !picked.audio)) {
+        reportError("decode", "当前视频编码暂不支持播放");
         return;
       }
       currentEngine = "mse";
+      currentError = null;
       playurlDataCache = data;
       currentQualities = extractVodQualities(data);
-      currentVodQuality = picked.video.id;
+      if (picked.video) {
+        actualVodQuality = picked.video.id;
+      } else {
+        // Audio-only mode keeps reporting the user's preferred quality for display
+        actualVodQuality = preferredVodQuality;
+      }
       sentQualitiesKey = "";
 
       const el = ensureVideoElement(false);
+      videoFramePainted = false;
+      armVideoFrameReady(el, sessionId);
       const ms = new MediaSource();
       activeMs = ms;
       const objUrl = URL.createObjectURL(ms);
@@ -703,9 +1063,10 @@
         } catch {}
       }
 
-      const setupTrack = async (track, isVideo) => {
-        const mime = `${track.mimeType || track.mime_type || (isVideo ? "video/mp4" : "audio/mp4")}; codecs="${track.codecs}"`;
-        const sb = ms.addSourceBuffer(mime);
+      // CRITICAL for Chromium/WebView2 MSE: ALL addSourceBuffer() calls MUST happen
+      // synchronously BEFORE any appendBuffer(initBuf) finishes, otherwise ChunkDemuxer
+      // transitions to INITIALIZED and rejects later addSourceBuffer() with QuotaExceededError.
+      const setupTrack = async ({ track, isVideo, mime, sb }) => {
         const sbBase = track.SegmentBase || track.segment_base;
         const initRange = parseRangeStr(
           sbBase?.Initialization || sbBase?.initialization,
@@ -741,14 +1102,37 @@
       };
 
       try {
-        const vState = await setupTrack(picked.video, true);
-        if (sessionId !== currentSessionId || !vState) return;
-        trackStates = [vState];
-        if (picked.audio) {
-          const aState = await setupTrack(picked.audio, false);
-          if (sessionId !== currentSessionId) return;
-          if (aState) trackStates.push(aState);
+        const pendingTracks = [];
+        if (picked.video) {
+          const mime = `${picked.video.mimeType || picked.video.mime_type || "video/mp4"}; codecs="${picked.video.codecs}"`;
+          pendingTracks.push({
+            track: picked.video,
+            isVideo: true,
+            mime,
+            sb: ms.addSourceBuffer(mime),
+          });
         }
+        if (picked.audio) {
+          const mime = `${picked.audio.mimeType || picked.audio.mime_type || "audio/mp4"}; codecs="${picked.audio.codecs}"`;
+          pendingTracks.push({
+            track: picked.audio,
+            isVideo: false,
+            mime,
+            sb: ms.addSourceBuffer(mime),
+          });
+        }
+        if (pendingTracks.length === 0) {
+          reportError("decode", "当前视频轨道初始化失败");
+          return;
+        }
+        const settled = await Promise.all(pendingTracks.map(setupTrack));
+        if (sessionId !== currentSessionId) return;
+        const nextStates = settled.filter(Boolean);
+        if (nextStates.length === 0) {
+          reportError("decode", "当前视频轨道初始化失败");
+          return;
+        }
+        trackStates = nextStates;
         if (startSeconds > 0) {
           el.currentTime = startSeconds;
         }
@@ -769,37 +1153,54 @@
       } catch (err) {
         if (controller.signal.aborted || sessionId !== currentSessionId) return;
         diag(`DASH init error: ${err?.message || err}`);
-        triggerFallback(
-          `dash_init_error: ${err?.message || err}`,
-          startSeconds,
-        );
+        void refreshPlayUrlAndRecover(sessionId, startSeconds);
       }
     }
 
     async function startMp4Playback(durl, data, startSeconds, sessionId) {
-      const url = durl[0]?.url;
-      if (!url) {
-        triggerFallback("empty_durl", startSeconds);
+      const urls = [];
+      if (durl[0]?.url) urls.push(durl[0].url);
+      if (Array.isArray(durl[0]?.backup_url)) urls.push(...durl[0].backup_url);
+      if (urls.length === 0) {
+        reportError("unavailable", "暂无可用视频线路");
         return;
       }
       currentEngine = "mp4";
+      currentError = null;
       currentQualities = extractVodQualities(data);
       sentQualitiesKey = "";
-      const el = ensureVideoElement(true);
+      let urlIdx = 0;
       let retriedNoCors = false;
+      const el = ensureVideoElement(true);
+      videoFramePainted = false;
+      armVideoFrameReady(el, sessionId);
       el.onerror = () => {
         if (sessionId !== currentSessionId) return;
         if (!retriedNoCors) {
           retriedNoCors = true;
           const noCo = ensureVideoElement(false);
-          noCo.src = url;
+          videoFramePainted = false;
+          armVideoFrameReady(noCo, sessionId);
+          noCo.onerror = el.onerror;
+          noCo.src = urls[urlIdx];
           if (startSeconds > 0) noCo.currentTime = startSeconds;
           if (wantedPlaying) noCo.play().catch(() => {});
           return;
         }
-        triggerFallback("mp4_playback_error", startSeconds);
+        if (urlIdx + 1 < urls.length) {
+          urlIdx++;
+          const nextEl = ensureVideoElement(false);
+          videoFramePainted = false;
+          armVideoFrameReady(nextEl, sessionId);
+          nextEl.onerror = el.onerror;
+          nextEl.src = urls[urlIdx];
+          if (startSeconds > 0) nextEl.currentTime = startSeconds;
+          if (wantedPlaying) nextEl.play().catch(() => {});
+          return;
+        }
+        reportError("network", "MP4 视频流播放失败，请重试");
       };
-      el.src = url;
+      el.src = urls[0];
       if (startSeconds > 0) {
         el.addEventListener(
           "loadedmetadata",
@@ -815,7 +1216,10 @@
 
     async function playVodOrBangumi(video, page, startSeconds, sessionId) {
       try {
+        currentError = null;
         isBuffering = true;
+        sessionPlayedBase = startSeconds || 0;
+        lastHeartbeatAt = 0;
         sendPlayback(true);
         const isBangumi = Boolean(
           video.epId ||
@@ -835,58 +1239,76 @@
           const detail = await ns.fetchBangumiSeason(seasonId, epId);
           if (sessionId !== currentSessionId) return;
           const result = detail?.result;
-          if (result) {
-            const eps = (result.episodes || []).map(ns.mapBangumiEpisode);
-            currentEpisodes = eps;
-            const targetEp =
-              eps.find((e) => e.epId === epId) ||
-              eps.find((e) => !e.isPreview) ||
-              eps[0];
-            if (!targetEp || targetEp.isPreview) {
-              triggerFallback("bangumi_preview_or_vip", startSeconds);
-              return;
-            }
-            epId = targetEp.epId;
-            currentVideo = {
-              ...video,
-              epId,
-              seasonId: result.season_id || seasonId,
-              cid: targetEp.cid,
-              title: targetEp.longTitle
-                ? `${result.title || video.title} · ${targetEp.title} ${targetEp.longTitle}`
-                : `${result.title || video.title} · ${targetEp.title}`,
-              artwork:
-                targetEp.cover || ns.formatPic(result.cover) || video.artwork,
-              duration: targetEp.duration || video.duration,
-            };
-            const playRes = await ns.fetchBangumiPlayUrl(
-              epId,
-              targetEp.cid,
-              currentVodQuality,
+          if (!result) {
+            const classified = classifyApiError(
+              detail?.code,
+              detail?.message,
+              true,
             );
-            if (sessionId !== currentSessionId) return;
-            const pData = playRes?.result?.video_info || playRes?.result;
-            if (!playRes || playRes.code !== 0 || pData?.is_preview === 1) {
-              triggerFallback(`bangumi_code_${playRes?.code}`, startSeconds);
-              return;
-            }
-            if (pData?.dash) {
-              await startDashPlayback(pData, startSeconds, sessionId);
-              return;
-            }
-            if (Array.isArray(pData?.durl) && pData.durl.length > 0) {
-              await startMp4Playback(
-                pData.durl,
-                pData,
-                startSeconds,
-                sessionId,
-              );
-              return;
-            }
-            triggerFallback("bangumi_no_stream", startSeconds);
+            reportError(classified.code, classified.message);
             return;
           }
-          triggerFallback("bangumi_no_detail", startSeconds);
+          currentSeasonType = Number(result.type || 1);
+          const eps = (result.episodes || []).map(ns.mapBangumiEpisode);
+          currentEpisodes = eps;
+          const targetEp =
+            eps.find((e) => e.epId === epId) ||
+            eps.find((e) => !e.isPreview) ||
+            eps[0];
+          if (!targetEp) {
+            reportError("unavailable", "暂无可播放剧集");
+            return;
+          }
+          if (targetEp.isPreview) {
+            reportError("vip_required", "该剧集需要大会员权限或仅支持试看");
+            return;
+          }
+          epId = targetEp.epId;
+          currentAid = Number(targetEp.aid || 0);
+          currentCid = Number(targetEp.cid || 0);
+          currentVideo = {
+            ...video,
+            epId,
+            seasonId: result.season_id || seasonId,
+            cid: targetEp.cid,
+            title: targetEp.longTitle
+              ? `${result.title || video.title} · ${targetEp.title} ${targetEp.longTitle}`
+              : `${result.title || video.title} · ${targetEp.title}`,
+            artwork:
+              ns.formatPic(result.cover, "hd") ||
+              targetEp.cover ||
+              video.artwork,
+            duration: targetEp.duration || video.duration,
+          };
+          const playRes = await ns.fetchBangumiPlayUrl(
+            epId,
+            targetEp.cid,
+            preferredVodQuality,
+          );
+          if (sessionId !== currentSessionId) return;
+          const pData = playRes?.result?.video_info || playRes?.result;
+          if (!playRes || playRes.code !== 0) {
+            const classified = classifyApiError(
+              playRes?.code,
+              playRes?.message,
+              true,
+            );
+            reportError(classified.code, classified.message);
+            return;
+          }
+          if (pData?.is_preview === 1) {
+            reportError("vip_required", "该剧集需要大会员权限或仅支持试看");
+            return;
+          }
+          if (pData?.dash) {
+            await startDashPlayback(pData, startSeconds, sessionId);
+            return;
+          }
+          if (Array.isArray(pData?.durl) && pData.durl.length > 0) {
+            await startMp4Playback(pData.durl, pData, startSeconds, sessionId);
+            return;
+          }
+          reportError("unavailable", "暂无可用播放线路");
           return;
         }
 
@@ -895,7 +1317,12 @@
         if (sessionId !== currentSessionId) return;
         const vData = viewRes?.data;
         if (!vData) {
-          triggerFallback("vod_view_empty", startSeconds);
+          const classified = classifyApiError(
+            viewRes?.code,
+            viewRes?.message,
+            false,
+          );
+          reportError(classified.code, classified.message);
           return;
         }
         const pages = (vData.pages || []).map((p) => ({
@@ -908,10 +1335,12 @@
         const pageEntry = pages.find((p) => p.page === page) || pages[0];
         const cid = pageEntry?.cid || vData.cid || video.cid;
         if (!cid) {
-          triggerFallback("vod_missing_cid", startSeconds);
+          reportError("unavailable", "未找到视频流信息");
           return;
         }
         const realBvid = vData.bvid || video.bvid;
+        currentAid = Number(vData.aid || 0);
+        currentCid = Number(cid);
         currentVideo = {
           ...video,
           bvid: realBvid,
@@ -919,19 +1348,24 @@
           title: ns.cleanText(vData.title) || video.title,
           author: ns.cleanText(vData.owner?.name) || video.author,
           mid: vData.owner?.mid ? String(vData.owner.mid) : video.mid,
-          artwork: ns.formatPic(vData.pic) || video.artwork,
+          artwork: ns.formatPic(vData.pic, "hd") || video.artwork,
           duration: pageEntry?.duration || vData.duration || video.duration,
         };
 
         const playRes = await ns.fetchVodPlayUrl(
           realBvid,
           cid,
-          currentVodQuality,
+          preferredVodQuality,
         );
         if (sessionId !== currentSessionId) return;
         const pData = playRes?.data;
         if (!playRes || playRes.code !== 0 || !pData) {
-          triggerFallback(`vod_playurl_${playRes?.code}`, startSeconds);
+          const classified = classifyApiError(
+            playRes?.code,
+            playRes?.message,
+            false,
+          );
+          reportError(classified.code, classified.message);
           return;
         }
         if (pData.dash) {
@@ -942,22 +1376,23 @@
           await startMp4Playback(pData.durl, pData, startSeconds, sessionId);
           return;
         }
-        triggerFallback("vod_no_stream", startSeconds);
+        reportError("unavailable", "暂无可用视频线路");
       } catch (err) {
         if (sessionId !== currentSessionId) return;
         diag(`playVodOrBangumi error: ${err?.message || err}`);
-        triggerFallback(`vod_exception: ${err?.message || err}`, startSeconds);
+        reportError("network", "视频流加载失败，请检查网络后重试");
       }
     }
 
     async function playLiveRoom(video, sessionId) {
       try {
+        currentError = null;
         isBuffering = true;
         const roomId = Number(
           video.roomId || String(video.bvid || "").replace("live:", ""),
         );
         if (!roomId) {
-          triggerFallback("invalid_live_room");
+          reportError("unavailable", "无效的直播间地址");
           return;
         }
         currentVideo = {
@@ -977,9 +1412,6 @@
         if (infoRes?.code === 0 && infoRes?.data) {
           const rInfo = infoRes.data.room_info;
           const aInfo = infoRes.data.anchor_info;
-          if (rInfo?.live_status !== 1) {
-            // Room not live or special event; let web page show status or fallback
-          }
           currentVideo = {
             ...currentVideo,
             title: ns.cleanText(rInfo?.title) || currentVideo.title,
@@ -988,8 +1420,25 @@
             mid: aInfo?.base_info?.uid
               ? String(aInfo.base_info.uid)
               : currentVideo.mid,
-            artwork: ns.formatPic(rInfo?.cover) || currentVideo.artwork,
+            artwork: ns.formatPic(rInfo?.cover, "hd") || currentVideo.artwork,
           };
+          if (
+            typeof rInfo?.live_status === "number" &&
+            rInfo.live_status !== 1
+          ) {
+            reportError("offline", "主播当前未开播");
+            return;
+          }
+        }
+
+        if (playRes?.code && playRes.code !== 0) {
+          const classified = classifyApiError(
+            playRes.code,
+            playRes.message,
+            false,
+          );
+          reportError(classified.code, classified.message);
+          return;
         }
 
         const playurl = playRes?.data?.playurl_info?.playurl;
@@ -1000,7 +1449,7 @@
           !window.Hls ||
           !window.Hls.isSupported()
         ) {
-          triggerFallback("live_hls_unavailable");
+          reportError("unavailable", "该直播间暂无可用的 HLS 播放线路");
           return;
         }
 
@@ -1009,6 +1458,8 @@
         sentQualitiesKey = "";
 
         const el = ensureVideoElement(false);
+        videoFramePainted = false;
+        armVideoFrameReady(el, sessionId);
         const hls = new window.Hls({
           lowLatencyMode: true,
           enableWorker: false,
@@ -1017,26 +1468,32 @@
         });
         hlsInstance = hls;
         let urlIndex = 0;
-        let mediaRecovered = false;
+        let mediaRecoveries = 0;
+        let networkRestarted = false;
         hls.on(window.Hls.Events.ERROR, (_evt, data) => {
           if (sessionId !== currentSessionId || !data?.fatal) return;
-          if (
-            data.type === window.Hls.ErrorTypes.NETWORK_ERROR &&
-            urlIndex + 1 < hlsUrls.length
-          ) {
-            urlIndex++;
-            hls.loadSource(hlsUrls[urlIndex]);
-            return;
+          if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+            if (!networkRestarted) {
+              networkRestarted = true;
+              hls.startLoad();
+              return;
+            }
+            if (urlIndex + 1 < hlsUrls.length) {
+              urlIndex++;
+              networkRestarted = false;
+              hls.loadSource(hlsUrls[urlIndex]);
+              return;
+            }
           }
           if (
             data.type === window.Hls.ErrorTypes.MEDIA_ERROR &&
-            !mediaRecovered
+            mediaRecoveries < 2
           ) {
-            mediaRecovered = true;
+            mediaRecoveries++;
             hls.recoverMediaError();
             return;
           }
-          triggerFallback(`hls_fatal_${data.details || data.type}`);
+          reportError("network", "直播线路连接中断，请点击刷新线路重试");
         });
         hls.loadSource(hlsUrls[0]);
         hls.attachMedia(el);
@@ -1047,13 +1504,18 @@
       } catch (err) {
         if (sessionId !== currentSessionId) return;
         diag(`playLiveRoom error: ${err?.message || err}`);
-        triggerFallback(`live_exception: ${err?.message || err}`);
+        reportError("network", "直播加载失败，请检查网络后重试");
       }
     }
 
     async function switchVodQuality(newQ) {
-      currentVodQuality = newQ;
-      if (!videoEl || !currentVideo || currentVideo.isLive) return;
+      preferredVodQuality = newQ;
+      if (!videoEl || !currentVideo || isLiveCurrent()) return;
+      if (isAudioOnly) {
+        actualVodQuality = newQ;
+        sendPlayback(true);
+        return;
+      }
       if (!playurlDataCache?.dash) {
         if (currentEngine === "mp4") {
           const pos = videoEl.currentTime || 0;
@@ -1063,9 +1525,9 @@
         }
         return;
       }
-      const picked = pickDashTracks(playurlDataCache.dash, newQ);
-      if (!picked) return;
-      currentVodQuality = picked.video.id;
+      const picked = pickDashTracks(playurlDataCache.dash, newQ, false);
+      if (!picked || !picked.video) return;
+      actualVodQuality = picked.video.id;
       const vState = trackStates.find((t) => t.isVideo);
       if (!vState) return;
 
@@ -1145,6 +1607,35 @@
       }
     }
 
+    async function applyAudioOnly(on) {
+      const next = Boolean(on);
+      if (isAudioOnly === next) {
+        sendPlayback(true);
+        return;
+      }
+      isAudioOnly = next;
+      if (
+        !currentVideo ||
+        isLiveCurrent() ||
+        currentError ||
+        !playurlDataCache?.dash
+      ) {
+        sendPlayback(true);
+        return;
+      }
+      const cachedData = playurlDataCache;
+      const pos =
+        videoEl && Number.isFinite(videoEl.currentTime)
+          ? videoEl.currentTime
+          : lastKnownPosition;
+      lastKnownPosition = pos;
+      const sid = ++currentSessionId;
+      isBuffering = true;
+      teardownStream();
+      sendPlayback(true);
+      await startDashPlayback(cachedData, pos, sid);
+    }
+
     return {
       handleCommand(cmd) {
         const { action } = cmd;
@@ -1157,6 +1648,10 @@
             "westplay-crop",
             Boolean(cmd.on),
           );
+          return;
+        }
+        if (action === "audioOnly") {
+          void applyAudioOnly(cmd.on);
           return;
         }
         if (action === "volume") {
@@ -1180,7 +1675,7 @@
           if (typeof cmd.quality === "number") {
             if (cmd.isLive) {
               currentLiveQuality = cmd.quality;
-              if (currentVideo?.isLive) {
+              if (isLiveCurrent()) {
                 const sid = ++currentSessionId;
                 teardownStream();
                 void playLiveRoom(currentVideo, sid);
@@ -1194,11 +1689,16 @@
         if (action === "play") {
           wantedPlaying = true;
           isEnded = false;
+          currentError = null;
           ns.isPlaying = true;
           if (cmd.page) currentPage = cmd.page;
           if (cmd.video) {
+            sendHeartbeat(true, false);
             const sid = ++currentSessionId;
             teardownStream();
+            currentAid = 0;
+            currentCid = cmd.video.cid || 0;
+            currentSeasonType = 0;
             currentPages = [];
             currentEpisodes = [];
             currentQualities = null;
@@ -1210,6 +1710,7 @@
               typeof cmd.startSeconds === "number" && cmd.startSeconds > 0
                 ? cmd.startSeconds
                 : 0;
+            lastKnownPosition = startSeconds;
             if (
               cmd.video.isLive ||
               cmd.video.roomId ||
@@ -1236,6 +1737,7 @@
               videoEl.pause();
             } catch {}
           }
+          sendHeartbeat(true, false);
           sendPlayback(true);
           return;
         }
@@ -1243,6 +1745,7 @@
           isEnded = false;
           if (videoEl && typeof cmd.seconds === "number") {
             const target = Math.max(0, cmd.seconds);
+            lastKnownPosition = target;
             videoEl.currentTime = target;
             if (trackStates.length > 0) {
               if (activeAbort) {
@@ -1255,7 +1758,6 @@
               const sid = currentSessionId;
               for (const st of trackStates) {
                 st.busy = false;
-                // Check if target is already buffered; if so, keep feeding from buffered end
                 let bufferedEnd = null;
                 for (let i = 0; i < st.sb.buffered.length; i++) {
                   if (
@@ -1270,24 +1772,32 @@
                   st.segments,
                   bufferedEnd !== null ? bufferedEnd : target,
                 );
-                appendNextSegment(st, sid, controller.signal);
+                void waitIdle(st.sb).then(() => {
+                  appendNextSegment(st, sid, controller.signal);
+                });
               }
             }
             if (wantedPlaying) videoEl.play().catch(() => {});
+            sendHeartbeat(true, false);
             sendPlayback(true);
           }
           return;
         }
         if (action === "stop") {
+          sendHeartbeat(true, false);
           ++currentSessionId;
           wantedPlaying = false;
           isPlaying = false;
           isEnded = false;
+          currentError = null;
           ns.isPlaying = false;
           currentVideo = null;
+          currentAid = 0;
+          currentCid = 0;
           currentPages = [];
           currentEpisodes = [];
           currentQualities = null;
+          lastKnownPosition = 0;
           teardownStream();
           post({ type: "playback", playback: null });
         }

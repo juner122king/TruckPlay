@@ -5,30 +5,37 @@ import {
   ask,
   closePlayer,
   followArea,
+  getNextPlayableItem,
   isPlaybackActive,
   leavePlayer,
   openChannel,
   play,
   playOrPause,
   replay,
+  retryCurrentPlayback,
   seekBy,
   send,
+  sendSignIn,
+  setTransientRate,
   skip,
-  toggleDanmaku,
+  toggleAudioOnly,
   useBilibili,
 } from './bilibili'
 import {
+  AlertGlyph,
   BackGlyph,
-  DanmakuGlyph,
+  HeadphonesGlyph,
   MicGlyph,
   NextGlyph,
   PauseGlyph,
+  PersonGlyph,
   PlayGlyph,
   PreviousGlyph,
   QueueGlyph,
   ReplayGlyph,
   SettingsGlyph,
   TvGlyph,
+  VideoScreenGlyph,
 } from './glyphs'
 import { EndedOverlay } from './player/EndedOverlay'
 import { EpisodeDrawer } from './player/EpisodeDrawer'
@@ -43,10 +50,29 @@ export { ProgressBar } from './player/ProgressBar'
 
 const CONTROLS_MS = 3000
 const DOUBLE_TAP_MS = 300
+const LONG_PRESS_MS = 450
+const LONG_PRESS_MOVE_PX = 14
 const SKIP_MS = 800
 const SKIP_SECONDS = 10
 
 type Side = 'back' | 'forward'
+
+function errorHeading(code?: string | null): string {
+  switch (code) {
+    case 'offline':
+      return '主播当前未开播'
+    case 'vip_required':
+      return '需要大会员权限'
+    case 'login_required':
+      return '需要登录账号'
+    case 'region_blocked':
+      return '受地区或版权限制'
+    case 'decode':
+      return '视频编码暂不支持'
+    default:
+      return '播放加载失败'
+  }
+}
 
 export function BilibiliPlayer() {
   const open = useBilibili((store) => store.open)
@@ -70,7 +96,8 @@ function OpenPlayer() {
   const buffering = useBilibili((store) => store.buffering)
   const queue = useBilibili((store) => store.queue)
   const related = useBilibili((store) => store.related)
-  const danmaku = useBilibili((store) => store.danmaku)
+  const audioOnly = useBilibili((store) => store.audioOnly)
+  const crop = useBilibili((store) => store.crop)
   const vodQuality = useBilibili((store) => store.quality)
   const liveQuality = useBilibili((store) => store.liveQuality)
   const currentRate = useBilibili((store) => store.rate)
@@ -78,6 +105,7 @@ function OpenPlayer() {
   const [controls, setControls] = useState(true)
   const [showDrawer, setShowDrawer] = useState(false)
   const [menu, setMenu] = useState<'settings' | null>(null)
+  const [fastForward2x, setFastForward2x] = useState(false)
   const endedKey = `${current?.bvid ?? ''}:${queue?.kind === 'pages' ? queue.page : queue?.kind === 'episodes' ? queue.epId : 1}`
   const [dismissedForKey, setDismissedForKey] = useState<string | null>(null)
   const dismissEndedOverlay = dismissedForKey === endedKey
@@ -85,16 +113,35 @@ function OpenPlayer() {
   const settingsBtnRef = useRef<HTMLButtonElement>(null)
   const drawerBtnRef = useRef<HTMLButtonElement>(null)
 
+  const longPressRef = useRef<{
+    timer?: ReturnType<typeof setTimeout>
+    active: boolean
+    startX: number
+    startY: number
+    baseRate: number
+  }>({ active: false, startX: 0, startY: 0, baseRate: 1.0 })
+
   const isLive = Boolean(current?.isLive || playback?.isLive || playback?.bvid?.startsWith('live:'))
   const activeQuality = playback?.quality ?? (isLive ? liveQuality : vodQuality)
+  const hasError = playback?.status === 'error'
   const isPlaybackPlaying = isPlaybackActive(playing, playback)
-  const ended = !isLive && playback?.status === 'ended'
+  const ended = !isLive && !hasError && playback?.status === 'ended'
+
+  const endLongPress = () => {
+    clearTimeout(longPressRef.current.timer)
+    longPressRef.current.timer = undefined
+    if (longPressRef.current.active) {
+      longPressRef.current.active = false
+      setFastForward2x(false)
+      setTransientRate(useBilibili.getState().rate)
+    }
+  }
+
+  useEffect(() => () => endLongPress(), [])
 
   // In non-host browser preview mode, simulate natural video end with a single one-shot timer
-  // (in real WebView2 host mode, mse_player.js / web_fallback.js report `status: 'ended'` directly,
-  // avoiding any periodic React re-renders while the HUD is hidden).
   useEffect(() => {
-    if (isInHost() || isLive || ended || !isPlaybackPlaying || !playback || playback.duration <= 3) return
+    if (isInHost() || isLive || ended || hasError || !isPlaybackPlaying || !playback || playback.duration <= 3) return
     const rate = playback.rate && playback.rate > 0 ? playback.rate : 1
     const elapsed = Math.max(0, (performance.now() - playback.at) / 1000) * rate
     const remainingSec = playback.duration - (playback.position + elapsed) - 0.35
@@ -115,7 +162,7 @@ function OpenPlayer() {
       }
     }, delayMs)
     return () => clearTimeout(timer)
-  }, [isLive, ended, isPlaybackPlaying, playback])
+  }, [isLive, ended, hasError, isPlaybackPlaying, playback])
 
   useEffect(() => {
     if (ended && (!related || related.length === 0) && (current?.bvid || playback?.bvid)) {
@@ -165,27 +212,40 @@ function OpenPlayer() {
   }
 
   useEffect(() => {
-    if (!controls || !isPlaybackPlaying || showDrawer || menu || ended) return
+    if (!controls || !isPlaybackPlaying || showDrawer || menu || ended || hasError || audioOnly || fastForward2x) return
     const timer = setTimeout(() => setControls(false), CONTROLS_MS)
     return () => clearTimeout(timer)
-  }, [controls, isPlaybackPlaying, showDrawer, menu, ended])
+  }, [controls, isPlaybackPlaying, showDrawer, menu, ended, hasError, audioOnly, fastForward2x])
 
+  // Place underlying WebView2 video only when video mode is active and healthy
   useEffect(() => {
+    if (audioOnly || hasError) {
+      send({ action: 'hide' })
+      return
+    }
+    let lastPlacedKey = ''
     const place = () => {
       const area = document.querySelector('.carplay')?.getBoundingClientRect()
       if (!area) return
       const scale = window.devicePixelRatio
+      const x = Math.round(area.left * scale)
+      const y = Math.round(area.top * scale)
+      const width = Math.round(area.width * scale)
+      const height = Math.round(area.height * scale)
+      const key = `${x},${y},${width},${height},${crop}`
+      if (key === lastPlacedKey) return
+      lastPlacedKey = key
       send({
         action: 'show',
-        x: Math.round(area.left * scale),
-        y: Math.round(area.top * scale),
-        width: Math.round(area.width * scale),
-        height: Math.round(area.height * scale),
-        crop: false,
+        x,
+        y,
+        width,
+        height,
+        crop,
       })
     }
     return followArea(place)
-  }, [])
+  }, [audioOnly, crop, hasError])
 
   if (!current && !playback) return null
 
@@ -210,7 +270,9 @@ function OpenPlayer() {
   const roomId = current?.roomId || playback?.roomId
   const artwork = current?.artwork || playback?.artwork
   const inHost = isInHost()
-  const showCover = inHost && !hostReady && !ended
+  const showCover = inHost && !audioOnly && !hostReady && !ended && !hasError
+  const hudVisible = controls || audioOnly || hasError
+  const nextPlayable = hasError ? getNextPlayableItem() : null
 
   const queueBadge =
     queue?.kind === 'pages' && queue.pages.length > 1
@@ -221,11 +283,13 @@ function OpenPlayer() {
 
   return (
     <div
-      className={`bili-player${controls ? ' controls' : ''}`}
+      className={`bili-player${hudVisible ? ' controls' : ''}${audioOnly ? ' audio-only' : ''}`}
       onPointerDown={(event) => {
         const hit = event.target as HTMLElement | null
         if (
-          hit?.closest('.bili-player-top, .bili-player-bottom, .bili-menu, .bili-ended-overlay, .bili-drawer-backdrop')
+          hit?.closest(
+            '.bili-player-top, .bili-player-bottom, .bili-menu, .bili-ended-overlay, .bili-error-overlay, .bili-drawer-backdrop, .bili-audio-switch-btn',
+          )
         ) {
           return
         }
@@ -239,8 +303,25 @@ function OpenPlayer() {
           touch()
           return
         }
+        if (audioOnly || hasError) return
+
+        // Start long-press 2x gesture for VOD while playing
+        if (!isLive && !ended && isPlaybackPlaying) {
+          clearTimeout(longPressRef.current.timer)
+          longPressRef.current.startX = event.clientX
+          longPressRef.current.startY = event.clientY
+          longPressRef.current.baseRate = currentRate
+          longPressRef.current.timer = setTimeout(() => {
+            clearTimeout(lastTap.current.single)
+            lastTap.current = { at: -Infinity, side: null }
+            longPressRef.current.active = true
+            setFastForward2x(true)
+            setTransientRate(2.0)
+          }, LONG_PRESS_MS)
+        }
 
         const toggle = () => {
+          if (longPressRef.current.active) return
           if (controls && isPlaybackPlaying && performance.now() - touched.current > 300) setControls(false)
           else touch()
         }
@@ -253,6 +334,7 @@ function OpenPlayer() {
         const skipping = side !== null && skipInd?.side === side && now - skipInd.at < SKIP_MS
 
         if (!isLive && side && (skipping || (last.side === side && now - last.at < DOUBLE_TAP_MS))) {
+          clearTimeout(longPressRef.current.timer)
           clearTimeout(last.single)
           lastTap.current = { at: -Infinity, side: null }
           seekBy(side === 'back' ? -SKIP_SECONDS : SKIP_SECONDS)
@@ -264,13 +346,66 @@ function OpenPlayer() {
         lastTap.current = { at: now, side, single: side ? setTimeout(toggle, DOUBLE_TAP_MS) : undefined }
         if (!side) toggle()
       }}
-      onPointerMove={() => controls && touch()}
+      onPointerMove={(event) => {
+        if (longPressRef.current.timer && !longPressRef.current.active) {
+          const dx = event.clientX - longPressRef.current.startX
+          const dy = event.clientY - longPressRef.current.startY
+          if (Math.hypot(dx, dy) > LONG_PRESS_MOVE_PX) {
+            clearTimeout(longPressRef.current.timer)
+            longPressRef.current.timer = undefined
+          }
+        }
+        if (controls && !longPressRef.current.active) touch()
+      }}
+      onPointerUp={endLongPress}
+      onPointerCancel={endLongPress}
+      onPointerLeave={endLongPress}
     >
-      {!inHost && (
+      {/* True Audio-Only ("听视频") driving stage */}
+      {audioOnly && !hasError && (
+        <div className="bili-audio-stage">
+          <BiliImage className="bili-audio-backdrop" src={artwork} fallback={null} />
+          <div className="bili-audio-center">
+            <div className={`bili-audio-cover-card${isPlaybackPlaying ? ' playing' : ''}`}>
+              <BiliImage
+                src={artwork}
+                fallback={
+                  <div className="bili-audio-cover-blank">
+                    <HeadphonesGlyph />
+                  </div>
+                }
+              />
+              {buffering && (
+                <div className="bili-spinner large floating" role="progressbar" aria-label="正在缓冲音频" />
+              )}
+            </div>
+
+            <div className="bili-audio-pill-status">
+              <HeadphonesGlyph />
+              <span>{isLive ? '直播纯音频听声中' : '纯音频听视频 · 已关闭视频解码'}</span>
+            </div>
+
+            <button
+              type="button"
+              className="bili-audio-switch-btn"
+              onClick={() => {
+                touch()
+                toggleAudioOnly()
+              }}
+            >
+              <VideoScreenGlyph />
+              <span>切回视频画面</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Non-host dev preview stage */}
+      {!inHost && !audioOnly && !hasError && (
         <div className="bili-player-dev-stage" aria-hidden="true">
           <BiliImage className="bili-player-dev-blur" src={artwork} fallback={null} />
           <BiliImage
-            className="bili-player-dev-frame"
+            className={`bili-player-dev-frame${crop ? ' crop' : ''}`}
             src={artwork}
             fallback={
               <div className="bili-player-dev-blank">
@@ -288,8 +423,17 @@ function OpenPlayer() {
         </div>
       )}
 
-      {inHost && hostReady && buffering && !ended && (
+      {inHost && !audioOnly && hostReady && buffering && !ended && !hasError && (
         <div className="bili-spinner large floating" role="progressbar" aria-label="正在缓冲" />
+      )}
+
+      {fastForward2x && (
+        <div className="bili-speed-toast" aria-live="polite">
+          <span className="bili-skip-arrows" aria-hidden="true">
+            ▶▶
+          </span>
+          <span>2.0x 倍速播放中</span>
+        </div>
       )}
 
       {skipInd && (
@@ -385,6 +529,61 @@ function OpenPlayer() {
         )}
       </div>
 
+      {/* Native structured error overlay */}
+      {hasError && !showDrawer && (
+        <div className="bili-error-overlay" role="alert">
+          <div className="bili-error-card">
+            <div className="bili-error-icon" aria-hidden="true">
+              <AlertGlyph />
+            </div>
+            <h3 className="bili-error-heading">{errorHeading(playback?.errorCode)}</h3>
+            <p className="bili-error-msg">{playback?.error || '播放线路异常，请重试或切换其他内容'}</p>
+            <div className="bili-error-actions">
+              {playback?.errorCode === 'login_required' && (
+                <button type="button" className="bili-btn-next-part" onClick={sendSignIn}>
+                  <PersonGlyph />
+                  <span>扫码登录</span>
+                </button>
+              )}
+
+              {playback?.errorCode !== 'vip_required' && playback?.errorCode !== 'region_blocked' && (
+                <button type="button" className="bili-btn-next-part" onClick={retryCurrentPlayback}>
+                  <ReplayGlyph />
+                  <span>重试播放</span>
+                </button>
+              )}
+
+              {nextPlayable && (
+                <button
+                  type="button"
+                  className="bili-btn-replay-primary"
+                  onClick={() => {
+                    if (nextPlayable.kind === 'page') play(undefined, true, nextPlayable.page)
+                    else if (nextPlayable.kind === 'episode')
+                      play(undefined, true, undefined, { epId: nextPlayable.epId, startSeconds: 0 })
+                    else play(nextPlayable.video, true)
+                  }}
+                >
+                  <NextGlyph />
+                  <span>播放下一集</span>
+                </button>
+              )}
+
+              {queueBadge && (
+                <button type="button" className="bili-btn-parts" onClick={() => setShowDrawer(true)}>
+                  <QueueGlyph />
+                  <span>选集</span>
+                </button>
+              )}
+
+              <button type="button" className="bili-btn-parts" onClick={closePlayer}>
+                <span>返回列表</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {ended && !dismissEndedOverlay && !showDrawer && (
         <EndedOverlay
           key={endedKey}
@@ -397,7 +596,7 @@ function OpenPlayer() {
         <EpisodeDrawer drawerBtnRef={drawerBtnRef} onClose={() => setShowDrawer(false)} />
       ) : (
         <div className="bili-player-bottom">
-          {!isLive && <ProgressBar active={controls} onTouch={touch} />}
+          {!isLive && <ProgressBar active={hudVisible} onTouch={touch} />}
           <div className="bili-controls">
             {!isLive && (
               <button
@@ -416,14 +615,15 @@ function OpenPlayer() {
             <button
               type="button"
               className="bili-glass bili-round big play"
-              aria-label={ended ? '重播' : isPlaybackPlaying ? '暂停' : '播放'}
+              aria-label={ended ? '重播' : hasError ? '重试' : isPlaybackPlaying ? '暂停' : '播放'}
               onClick={() => {
                 touch()
                 if (ended) replay()
+                else if (hasError) retryCurrentPlayback()
                 else playOrPause()
               }}
             >
-              {ended ? <ReplayGlyph /> : isPlaybackPlaying ? <PauseGlyph /> : <PlayGlyph />}
+              {ended || hasError ? <ReplayGlyph /> : isPlaybackPlaying ? <PauseGlyph /> : <PlayGlyph />}
             </button>
 
             {isLive && (
@@ -434,7 +634,7 @@ function OpenPlayer() {
                 onClick={() => {
                   touch()
                   if (current) play(current, true)
-                  else send({ action: 'seek', seconds: 0 })
+                  else retryCurrentPlayback()
                 }}
               >
                 <ReplayGlyph />
@@ -460,31 +660,32 @@ function OpenPlayer() {
 
             {!isLive && (
               <div className="bili-glass bili-pill bili-time">
-                <TimeDisplay active={controls} />
+                <TimeDisplay active={hudVisible} />
               </div>
             )}
 
             <span className="bili-spacer" />
 
+            {/* One-tap Audio-Only ("听视频 / 看画面") toggle in the freed HUD slot */}
             <button
               type="button"
-              className={`bili-glass bili-pill bili-danmaku-btn${danmaku ? ' on' : ''}`}
-              aria-label={danmaku ? '关闭弹幕' : '开启弹幕'}
-              aria-pressed={danmaku}
+              className={`bili-glass bili-pill bili-audio-toggle-btn${audioOnly ? ' on' : ''}`}
+              aria-label={audioOnly ? '切回视频画面' : '切换纯音频听视频'}
+              aria-pressed={audioOnly}
               onClick={() => {
                 touch()
-                toggleDanmaku()
+                toggleAudioOnly()
               }}
             >
-              <DanmakuGlyph on={danmaku} />
-              <span className="bili-pill-text">{danmaku ? '弹幕开' : '弹幕关'}</span>
+              {audioOnly ? <VideoScreenGlyph /> : <HeadphonesGlyph />}
+              <span className="bili-pill-text">{audioOnly ? '看画面' : '听视频'}</span>
             </button>
 
             <button
               ref={settingsBtnRef}
               type="button"
               className={`bili-glass bili-pill${menu === 'settings' ? ' on' : ''}`}
-              aria-label={isLive ? '直播画质' : '画质与播放设置'}
+              aria-label={isLive ? '直播画质与画面设置' : '画质与播放设置'}
               aria-haspopup="menu"
               aria-expanded={menu === 'settings'}
               onClick={() => {
@@ -493,7 +694,7 @@ function OpenPlayer() {
               }}
             >
               <SettingsGlyph />
-              <span className="bili-quality-tag">{qualityLabel(activeQuality, isLive)}</span>
+              <span className="bili-quality-tag">{audioOnly ? '纯音频' : qualityLabel(activeQuality, isLive)}</span>
             </button>
 
             {!isLive && (
@@ -516,7 +717,7 @@ function OpenPlayer() {
         </div>
       )}
 
-      {controls && !showDrawer && menu === 'settings' && (
+      {hudVisible && !showDrawer && menu === 'settings' && (
         <SettingsMenu
           currentQuality={activeQuality}
           currentRate={currentRate}

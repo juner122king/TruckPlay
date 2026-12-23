@@ -31,7 +31,7 @@
   --bili-surface-hover: var(--apple-fill-tertiary, rgb(255 255 255 / 12%));
   --bili-surface-active: var(--apple-fill-secondary, rgb(255 255 255 / 18%));
   --bili-surface-glass: var(--glass, rgb(24 27 36 / 84%));
-  --bili-popover-bg: var(--apple-card-raised, rgb(34 36 44 / 95%));
+  --bili-popover-bg: var(--apple-card-raised, rgb(34 36 44 / 96%));
   --bili-text: var(--apple-label, var(--ink, #f5f6fa));
   --bili-muted: var(--apple-label-secondary, var(--ink-muted, rgb(245 246 250 / 70%)));
   --bili-dim: var(--apple-label-tertiary, var(--ink-dim, rgb(245 246 250 / 48%)));
@@ -59,7 +59,7 @@
   --bili-surface-hover: var(--apple-fill-tertiary, rgb(0 0 0 / 8%));
   --bili-surface-active: var(--apple-fill-secondary, rgb(0 0 0 / 12%));
   --bili-surface-glass: var(--glass, rgb(250 251 253 / 88%));
-  --bili-popover-bg: var(--apple-card, rgb(255 255 255 / 96%));
+  --bili-popover-bg: var(--apple-card, rgb(255 255 255 / 97%));
   --bili-text: var(--apple-label, #161820);
   --bili-muted: var(--apple-label-secondary, rgb(22 24 32 / 70%));
   --bili-dim: var(--apple-label-tertiary, rgb(22 24 32 / 48%));
@@ -75,20 +75,28 @@
   --bili-blue-soft: rgb(0 174 236 / 12%);
 }
 
-/* Lite mode: disable costly backdrop-filter blurs cleanly */
+/* Lite mode: disable costly backdrop-filter & backdrop blur cleanly */
 .shell[data-lite] .bili-account-popover,
+.shell[data-lite] .bili-sort-popover,
 .shell[data-lite] .bili-now,
 .shell[data-lite] .bili-skip,
+.shell[data-lite] .bili-speed-toast,
 .shell[data-lite] .bili-player .bili-glass,
 .shell[data-lite] .bili-menu,
 .shell[data-lite] .bili-ended-overlay,
+.shell[data-lite] .bili-error-overlay,
 .shell[data-lite] .bili-drawer-backdrop,
 .shell[data-lite] .bili-drawer {
   backdrop-filter: none;
 }
 
+.shell[data-lite] .bili-audio-backdrop {
+  display: none;
+}
+
 .shell[data-lite] .bili-now,
 .shell[data-lite] .bili-account-popover,
+.shell[data-lite] .bili-sort-popover,
 .shell[data-lite] .bili-menu {
   background: var(--bili-surface-raised);
 }

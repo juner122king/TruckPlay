@@ -1,13 +1,12 @@
-import { type BilibiliVideo, isInHost } from '../../../shared/host'
+import { type BilibiliMovieItem, type BilibiliVideo, isInHost } from '../../../shared/host'
 import { whenTransitionEnds } from '../../state/launch'
 import { ask, getShowsCount, isPlaybackActive, positionNow, positionOf, send } from './bridge'
 import { SEARCHES_KEPT, useBilibili, WATCHED_KEPT } from './store'
-import type { BilibiliTab, HomeMode, MineSection, SearchOrder } from './types'
+import type { BilibiliTab, HomeMode, MineSection, SearchFilter, SearchOrder } from './types'
 
 export interface PlayOptions {
   epId?: number
   startSeconds?: number
-  forceWeb?: boolean
 }
 
 function resolveResumeSeconds(video: BilibiliVideo, explicitStart?: number): number {
@@ -21,6 +20,28 @@ function resolveResumeSeconds(video: BilibiliVideo, explicitStart?: number): num
   if (raw < 5) return 0
   if (dur > 0 && raw >= dur - 10) return 0
   return Math.round(raw)
+}
+
+export function playMovieItem(movie: BilibiliMovieItem, openPlayer = true): void {
+  const targetEpId = movie.lastEpId ?? movie.epId
+  const bvid = targetEpId ? `ep${targetEpId}` : `ss${movie.seasonId}`
+  play(
+    {
+      bvid,
+      seasonId: movie.seasonId,
+      epId: targetEpId,
+      title: movie.title,
+      author: '哔哩哔哩影视',
+      artwork: movie.cover,
+      progress: movie.lastTime,
+    },
+    openPlayer,
+    undefined,
+    {
+      epId: targetEpId,
+      startSeconds: typeof movie.lastTime === 'number' && movie.lastTime > 0 ? movie.lastTime : undefined,
+    },
+  )
 }
 
 export function play(video?: BilibiliVideo, openPlayer = true, page?: number, options?: PlayOptions): void {
@@ -39,17 +60,18 @@ export function play(video?: BilibiliVideo, openPlayer = true, page?: number, op
     )
     const resumeSec = isLive ? 0 : resolveResumeSeconds(targetVideo, options?.startSeconds)
     const inHost = isInHost()
-    const { danmaku, quality, liveQuality, rate } = useBilibili.getState()
+    const { audioOnly, crop, quality, liveQuality, rate } = useBilibili.getState()
 
-    send({ action: 'danmaku', on: danmaku })
+    send({ action: 'audioOnly', on: audioOnly })
+    send({ action: 'crop', on: crop })
     send({ action: 'quality', quality: isLive ? liveQuality : quality, isLive })
     if (!isLive && rate !== 1.0) send({ action: 'rate', rate })
+    if (audioOnly) send({ action: 'hide' })
     send({
       action: 'play',
       video: targetVideo,
       page,
       startSeconds: resumeSec > 0 ? resumeSec : undefined,
-      forceWeb: options?.forceWeb,
     })
 
     useBilibili.setState((state) => {
@@ -88,6 +110,7 @@ export function play(video?: BilibiliVideo, openPlayer = true, page?: number, op
         buffering: inHost,
         queue: nextQueue,
         watched: nextWatched,
+        hole: audioOnly ? null : state.hole,
         playback: {
           bvid: targetVideo.bvid,
           title: targetVideo.title,
@@ -97,6 +120,10 @@ export function play(video?: BilibiliVideo, openPlayer = true, page?: number, op
           duration: isLive ? 0 : targetVideo.duration || 300,
           position: resumeSec,
           status: 'playing',
+          rate: isLive ? 1.0 : rate,
+          audioOnly,
+          error: null,
+          errorCode: null,
           at: now,
           wallAt,
           page: page || 1,
@@ -203,6 +230,19 @@ export function replay(): void {
   }
 }
 
+export function retryCurrentPlayback(): void {
+  const { current, playback, queue } = useBilibili.getState()
+  if (!current) return
+  const pos = playback && playback.position > 3 ? Math.round(playback.position) : 0
+  if (queue?.kind === 'pages') {
+    play(queue.video, true, queue.page, { startSeconds: pos })
+  } else if (queue?.kind === 'episodes') {
+    play(current, true, undefined, { epId: queue.epId, startSeconds: pos })
+  } else {
+    play(current, true, undefined, { startSeconds: current.isLive ? 0 : pos })
+  }
+}
+
 export function pausePlayback(): void {
   const { playing, buffering, playback } = useBilibili.getState()
   if (!isPlaybackActive(playing, playback) && !buffering) return
@@ -221,7 +261,7 @@ export function pausePlayback(): void {
 
 export function resumePlayback(): void {
   const { playing, playback } = useBilibili.getState()
-  if (playing || playback?.status === 'ended') return
+  if (playing || playback?.status === 'ended' || playback?.status === 'error') return
   send({ action: 'play' })
   if (playback) {
     useBilibili.setState({
@@ -237,6 +277,10 @@ export function playOrPause(): void {
   const { playing, playback } = useBilibili.getState()
   if (playback?.status === 'ended') {
     replay()
+    return
+  }
+  if (playback?.status === 'error') {
+    retryCurrentPlayback()
     return
   }
   if (isPlaybackActive(playing, playback)) pausePlayback()
@@ -357,18 +401,56 @@ export function setQuality(quality: number, isLive = false): void {
 }
 
 export function setRate(rate: number): void {
-  useBilibili.setState({ rate })
+  const now = performance.now()
+  useBilibili.setState((state) => ({
+    rate,
+    playback: state.playback
+      ? { ...state.playback, position: positionOf(state.playback, now), rate, at: now, wallAt: Date.now() }
+      : state.playback,
+  }))
   send({ action: 'rate', rate })
 }
 
-export function setDanmaku(on: boolean): void {
-  useBilibili.setState({ danmaku: on })
-  send({ action: 'danmaku', on })
+/** Transient rate override for long-press 2x gesture; does not overwrite saved user rate preference. */
+export function setTransientRate(rate: number): void {
+  const now = performance.now()
+  useBilibili.setState((state) => ({
+    playback: state.playback
+      ? { ...state.playback, position: positionOf(state.playback, now), rate, at: now, wallAt: Date.now() }
+      : state.playback,
+  }))
+  send({ action: 'rate', rate })
 }
 
-export function toggleDanmaku(): void {
-  const { danmaku } = useBilibili.getState()
-  setDanmaku(!danmaku)
+export function setAudioOnly(on: boolean): void {
+  const inHost = isInHost()
+  useBilibili.setState((state) => {
+    const switchingToVideo = state.audioOnly && !on && Boolean(state.current || state.playback)
+    return {
+      audioOnly: on,
+      hole: on ? null : state.hole,
+      hostReady: switchingToVideo && inHost ? false : state.hostReady,
+      buffering: switchingToVideo && inHost ? true : state.buffering,
+      playback: state.playback ? { ...state.playback, audioOnly: on } : state.playback,
+    }
+  })
+  if (on) send({ action: 'hide' })
+  send({ action: 'audioOnly', on })
+}
+
+export function toggleAudioOnly(): void {
+  const { audioOnly } = useBilibili.getState()
+  setAudioOnly(!audioOnly)
+}
+
+export function setCrop(on: boolean): void {
+  useBilibili.setState({ crop: on })
+  send({ action: 'crop', on })
+}
+
+export function toggleCrop(): void {
+  const { crop } = useBilibili.getState()
+  setCrop(!crop)
 }
 
 export function setAutoPlayNext(on: boolean): void {
@@ -457,11 +539,7 @@ export function setMineSection(mineSection: MineSection): void {
   useBilibili.setState({ mineSection })
 }
 
-export function openResults(
-  query: string,
-  filter: 'videos' | 'users' = 'videos',
-  order: SearchOrder = 'totalrank',
-): void {
+export function openResults(query: string, filter: SearchFilter = 'videos', order: SearchOrder = 'totalrank'): void {
   useBilibili.setState((state) => {
     const top = state.views.at(-1)
     const nextView = { id: `results-${Date.now()}`, kind: 'results' as const, query, filter, order }

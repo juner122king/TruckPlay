@@ -9,6 +9,7 @@ const CONTROLS_MS = 3000
 export function BilibiliVideoWidget() {
   const playback = useBilibili((store) => store.playback)
   const playing = useBilibili((store) => store.playing)
+  const audioOnly = useBilibili((store) => store.audioOnly)
   const isLive = Boolean(playback?.isLive || playback?.bvid?.startsWith('live:'))
   const isPlayingNow = isPlaybackActive(playing, playback)
   const ended = !isLive && playback?.status === 'ended'
@@ -26,7 +27,7 @@ export function BilibiliVideoWidget() {
     return () => clearTimeout(timer)
   }, [controls, isPlayingNow, touched])
 
-  if (!playback) return null
+  if (!playback || audioOnly || playback.status === 'error') return null
 
   return (
     <article className="widget now-playing yt-widget bili-widget" aria-label={playback.title}>

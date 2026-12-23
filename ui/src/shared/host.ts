@@ -1113,14 +1113,14 @@ export type BilibiliCommand =
   | { action: 'start' }
   | { action: 'signIn' }
   | { action: 'signOut' }
-  | { action: 'play'; video?: BilibiliVideo; page?: number; startSeconds?: number; forceWeb?: boolean }
+  | { action: 'play'; video?: BilibiliVideo; page?: number; startSeconds?: number }
   | { action: 'pause' }
   | { action: 'stop' }
   | { action: 'seek'; seconds: number }
   | { action: 'volume'; percent: number }
   | { action: 'quality'; quality: number; isLive?: boolean }
   | { action: 'rate'; rate: number }
-  | { action: 'danmaku'; on: boolean }
+  | { action: 'audioOnly'; on: boolean }
   | { action: 'show'; x: number; y: number; width: number; height: number; crop?: boolean }
   | { action: 'crop'; on: boolean }
   | { action: 'hide' }
@@ -1131,7 +1131,7 @@ export type BilibiliQuestion =
       ask: 'search'
       query: string
       page?: number
-      filter?: 'videos' | 'users'
+      filter?: 'videos' | 'users' | 'bangumi' | 'live'
       order?: 'totalrank' | 'click' | 'pubdate' | 'dm'
     }
   | { ask: 'suggest'; query: string }
@@ -1141,8 +1141,9 @@ export type BilibiliQuestion =
   | { ask: 'feed'; which?: 'recommend' | 'popular' | 'dynamic'; page?: number; freshIdx?: number }
   | { ask: 'history'; cursorMax?: number; cursorViewAt?: number; cursorBusiness?: string }
   | { ask: 'watchLater' }
-  | { ask: 'favorites'; mediaId?: number; page?: number }
-  | { ask: 'channel'; mid: string; page?: number }
+  | { ask: 'favorites'; mediaId?: number; isSeason?: boolean; page?: number }
+  | { ask: 'myBangumi'; followType?: 0 | 1 | 2; page?: number }
+  | { ask: 'channel'; mid: string; order?: 'pubdate' | 'click'; page?: number }
   | { ask: 'playlist'; bvid: string }
   | { ask: 'bangumiDetail'; seasonId?: number; epId?: number }
   | { ask: 'related'; bvid: string }
@@ -1176,6 +1177,15 @@ export interface BilibiliHotSearchItem {
   isNew: boolean
 }
 
+export interface BilibiliFavoriteFolder {
+  id: number
+  title: string
+  mediaCount: number
+  isCollected?: boolean
+  folderType?: number
+  cover?: string | null
+}
+
 export interface BilibiliBangumiEpisode {
   epId: number
   cid: number
@@ -1205,6 +1215,10 @@ export interface BilibiliMovieItem {
   order?: string
   link?: string
   epId?: number
+  progressText?: string
+  lastEpId?: number
+  lastEpIndex?: string
+  lastTime?: number
 }
 
 export interface BilibiliLiveRoom {
@@ -1260,6 +1274,9 @@ export interface BilibiliQualityOption {
   label: string
 }
 
+export type BilibiliErrorCode =
+  'offline' | 'vip_required' | 'login_required' | 'region_blocked' | 'network' | 'decode' | 'unavailable'
+
 export interface BilibiliPlayback {
   bvid?: string | null
   title: string
@@ -1269,12 +1286,13 @@ export interface BilibiliPlayback {
   duration: number
   position: number
   status: string
-  engine?: 'mse' | 'hls' | 'mp4' | 'web'
+  engine?: 'mse' | 'hls' | 'mp4'
   error?: string | null
+  errorCode?: BilibiliErrorCode | string | null
   quality?: number
   qualities?: BilibiliQualityOption[]
   rate?: number
-  danmaku?: boolean
+  audioOnly?: boolean
   page?: number
   pages?: BilibiliVideoPage[]
   episodes?: BilibiliBangumiEpisode[]
@@ -1292,6 +1310,7 @@ export interface BilibiliAnswers {
   liveRooms?: BilibiliLiveRoom[]
   followingLiveRooms?: BilibiliLiveRoom[]
   movies?: BilibiliMovieItem[]
+  folders?: BilibiliFavoriteFolder[]
   channels?: BilibiliChannel[]
   channel?: BilibiliChannel | null
   suggestions?: string[]
