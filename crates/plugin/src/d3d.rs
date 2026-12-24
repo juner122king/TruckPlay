@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_MODE_DESC, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
     DXGI_PRESENT_PARAMETERS, DXGI_SWAP_CHAIN_DESC, DXGI_SWAP_EFFECT_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
-    IDXGIDevice, IDXGISwapChain,
+    IDXGIDevice, IDXGISwapChain, IDXGISwapChain1,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::WaitForSingleObject;
@@ -343,12 +343,21 @@ pub fn keep_present_hooked() {
     });
 }
 
-/// Diagnostics on unload (the hooks themselves are removed by `hooks::remove_all`).
+/// Diagnostics and full COM/state teardown on unload (called after hooks are removed and in-flight detours drain).
 pub fn on_unload() {
-    if !TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+    let had_textures = !TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+    if had_textures {
         dump_textures();
     }
     screens::log_stats();
+    screens::on_unload();
+    crate::cluster::on_unload();
+    PRESENT_CODE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    *WINDOW_COVERS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    FIRST_PRESENT_LOGGED.store(false, Ordering::Release);
+    WINDOW_MODE.store(0, Ordering::Release);
+    GAME_WINDOW.store(0, Ordering::Release);
 }
 
 /// The functions to hook, as a throwaway device and swap chain have them.
@@ -431,9 +440,18 @@ fn probe_at(path: &std::path::Path) -> Result<(DummyFunctions, String), String> 
         .spawn()
         .map_err(|e| format!("it couldn't start: {e}"))?;
     let mut stdout = child.stdout.take().ok_or("no output")?;
-    let reading = std::thread::spawn(move || {
+    let mut stderr = child.stderr.take();
+    let reading_out = std::thread::spawn(move || {
         let mut text = String::new();
         let _ = stdout.read_to_string(&mut text);
+        text
+    });
+    // Drain stderr concurrently so >4 KiB of driver/overlay warnings can never fill the pipe and deadlock the child.
+    let reading_err = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(ref mut err) = stderr {
+            let _ = err.read_to_string(&mut text);
+        }
         text
     });
     let started = std::time::Instant::now();
@@ -446,14 +464,13 @@ fn probe_at(path: &std::path::Path) -> Result<(DummyFunctions, String), String> 
     } else {
         let _ = child.kill();
         let _ = child.wait();
+        let _ = reading_out.join();
+        let _ = reading_err.join();
         return Err(format!("it took over {} s", PROBE_WAIT.as_secs()));
     };
-    let output = reading.join().unwrap_or_default();
+    let output = reading_out.join().unwrap_or_default();
+    let why = reading_err.join().unwrap_or_default();
     if !status.success() {
-        let mut why = String::new();
-        if let Some(mut stderr) = child.stderr.take() {
-            let _ = stderr.read_to_string(&mut why);
-        }
         return Err(format!("it ended with {status}: {}", why.trim()));
     }
     let found = probe::parse(&output)?;
@@ -541,6 +558,7 @@ unsafe fn create_dummy_device(hwnd: HWND) -> Result<DummyFunctions, String> {
         let device = device.ok_or("no dummy device")?;
         let context = context.ok_or("no dummy context")?;
         let swapchain = swapchain.ok_or("no dummy swap chain")?;
+        let swapchain1 = swapchain.cast::<IDXGISwapChain1>().map_err(|e| format!("IDXGISwapChain1: {e}"))?;
         // Read while the objects live: the functions stay, in d3d11.dll and dxgi.dll, but a context's vtable is its
         // own memory, freed with it (a start of the plugin in a small process fell reading it after, 25 times in 40).
         Ok(DummyFunctions {
@@ -550,8 +568,7 @@ unsafe fn create_dummy_device(hwnd: HWND) -> Result<DummyFunctions, String> {
             om_set_render_targets: vtable_entry(context.as_raw(), VTBL_CONTEXT_OM_SET_RENDER_TARGETS),
             om_set_render_targets_and_uavs: vtable_entry(context.as_raw(), VTBL_CONTEXT_OM_SET_RENDER_TARGETS_AND_UAVS),
             present: vtable_entry(swapchain.as_raw(), VTBL_SWAPCHAIN_PRESENT),
-            // IDXGISwapChain1 shares the object's vtable; slot 22 exists on DXGI 1.2+ swap chains.
-            present1: vtable_entry(swapchain.as_raw(), VTBL_SWAPCHAIN1_PRESENT1),
+            present1: vtable_entry(swapchain1.as_raw(), VTBL_SWAPCHAIN1_PRESENT1),
             swapchain_vtable: *(swapchain.as_raw() as *const usize),
         })
     }

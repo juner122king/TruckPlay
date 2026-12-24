@@ -10,8 +10,6 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-
 use crate::log;
 use crate::navigation::Image;
 
@@ -83,11 +81,9 @@ const READER: &[Option<u8>] = &[
 /// In the game's process (the plugin is loaded in it).
 pub unsafe fn locate() {
     let found = (|| {
-        // SAFETY: no name: the game's own executable, mapped for the process's life.
-        let base = unsafe { GetModuleHandleW(None) }.ok()?.0 as usize;
-        // SAFETY: `base` is the game's executable, as mapped.
-        let image = unsafe { Image::of(base) }?;
-        let position = find(&image)?;
+        let image = Image::current_exe()?;
+        let base = image.base();
+        let position = find(image)?;
         log!("camera: found at +{:#x}", position - base);
         Some(position)
     })();

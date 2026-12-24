@@ -7,11 +7,10 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-use westplay_shared::{SEMAPHORE_KIND_LEFT_TURN, SEMAPHORE_KIND_STANDARD, SEMAPHORES_MAX, Semaphore, SemaphoresBlock};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-
+use crate::mem::{ReadableRegionCache, heading_from_quat, insert_nearest};
 use crate::navigation::Image;
 use crate::{bridge, hooks, log};
+use westplay_shared::{SEMAPHORE_KIND_LEFT_TURN, SEMAPHORE_KIND_STANDARD, SEMAPHORES_MAX, Semaphore, SemaphoresBlock};
 
 /// The start of `traffic_semaphore_actor_t` update state:
 /// `push rbx; sub rsp, 20h; mov rax, [rcx+100h]; mov rbx, rcx; test rax, rax; je short; movsxd rdx, dword ptr [rax+70h]; mov [rsp+30h], rdi; movzx edi, byte ptr [rcx+108h]; cmp edx, 20h`
@@ -68,12 +67,29 @@ static PREV_PUBLISHED_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 struct TrackedSemaphore {
     model_ptr: usize,
+    ctrl_ptr: usize,
     class: ModelClass,
     semaphore: Semaphore,
     last_frame: u64,
 }
 
-static TRACKED: LazyLock<Mutex<HashMap<usize, TrackedSemaphore>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+struct TrackedState {
+    actors: HashMap<usize, TrackedSemaphore>,
+    mem_frame: u64,
+    mem: ReadableRegionCache,
+}
+
+impl Default for TrackedState {
+    fn default() -> Self {
+        Self { actors: HashMap::new(), mem_frame: u64::MAX, mem: ReadableRegionCache::new() }
+    }
+}
+
+static TRACKED: LazyLock<Mutex<TrackedState>> = LazyLock::new(|| Mutex::new(TrackedState::default()));
+
+const ACTOR_READ_LEN: usize = 0x109;
+const CTRL_READ_LEN: usize = 0xbc;
+const MODEL_DESC_READ_LEN: usize = 0x40;
 
 static HOST_ALIVE_CACHE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -95,16 +111,6 @@ unsafe extern "system" fn detour_update(actor: *mut u8) {
         // SAFETY: actor pointer was passed directly by the game engine
         unsafe { record_actor(actor, frame) };
     });
-}
-
-#[inline]
-fn is_valid_ptr(ptr: usize) -> bool {
-    (0x10000..0x0000_7FFF_FFFF_0000).contains(&ptr) && ptr.is_multiple_of(8)
-}
-
-#[inline]
-fn is_valid_byte_ptr(ptr: usize) -> bool {
-    (0x10000..0x0000_7FFF_FFFF_0000).contains(&ptr)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,20 +159,23 @@ fn classify_model_desc(desc_lower: &str) -> ModelClass {
 ///
 /// # Safety
 /// `model_ptr` must be `0` or a pointer read from `actor + 0xc0`.
-unsafe fn classify_model_ptr(model_ptr: usize) -> ModelClass {
-    if !is_valid_ptr(model_ptr) {
+unsafe fn classify_model_ptr(model_ptr: usize, mem: &mut ReadableRegionCache) -> ModelClass {
+    if !mem.is_readable(model_ptr, 8, MODEL_DESC_READ_LEN) {
         return ModelClass::Standard;
     }
-    // SAFETY: `model_ptr` was validated as a readable aligned user-space pointer above.
+    // SAFETY: `model_ptr` readable span verified via `ReadableRegionCache` above.
     let str_ptr = unsafe { ((model_ptr as *const u8).add(0x38) as *const usize).read_unaligned() };
-    if !is_valid_byte_ptr(str_ptr) {
+    if !mem.is_readable(str_ptr, 1, 1) {
         return ModelClass::Standard;
     }
     let bytes = str_ptr as *const u8;
     let mut buf = [0u8; 160];
     let mut len = 0usize;
     while len < buf.len() {
-        // SAFETY: `str_ptr` points to a nul-terminated ASCII path in game memory.
+        if !mem.is_readable(str_ptr + len, 1, 1) {
+            return ModelClass::Standard;
+        }
+        // SAFETY: byte at `str_ptr + len` verified readable via `ReadableRegionCache`.
         let b = unsafe { *bytes.add(len) };
         if b == 0 {
             break;
@@ -183,19 +192,6 @@ unsafe fn classify_model_ptr(model_ptr: usize) -> ModelClass {
     match std::str::from_utf8(&buf[..len]) {
         Ok(desc) => classify_model_desc(desc),
         Err(_) => ModelClass::Standard,
-    }
-}
-
-/// Converts a Prism3D orientation quaternion `(w, x, y, z)` to the game's heading in turns `0..1`
-/// (`0` = north `-z`, turning west `-x`, matching `telemetry.heading` and `truckersmp::heading_of`).
-fn heading_from_quat(rw: f32, rx: f32, ry: f32, rz: f32) -> f32 {
-    if rw.is_finite() && rx.is_finite() && ry.is_finite() && rz.is_finite() {
-        let siny_cosp = 2.0 * (rw * ry + rx * rz);
-        let cosy_cosp = 1.0 - 2.0 * (rx * rx + ry * ry);
-        let yaw = siny_cosp.atan2(cosy_cosp);
-        (yaw / std::f32::consts::TAU).rem_euclid(1.0)
-    } else {
-        0.0
     }
 }
 
@@ -250,6 +246,11 @@ unsafe fn read_actor_pos(actor: *mut u8) -> Option<(f64, f64, f64)> {
     }
 }
 
+#[inline]
+fn same_actor_identity(tracked: &TrackedSemaphore, model_ptr: usize, ctrl_ptr: usize) -> bool {
+    tracked.model_ptr == model_ptr && tracked.ctrl_ptr == ctrl_ptr
+}
+
 /// Reads the actor fields directly from game memory, reusing cached `(model_ptr, ModelClass)` and static pose
 /// for already-tracked actors.
 ///
@@ -259,36 +260,46 @@ unsafe fn record_actor(actor: *mut u8, frame: u64) {
     if actor.is_null() {
         return;
     }
-
-    // SAFETY: `actor` is a live `traffic_semaphore_actor_t` passed by the game engine.
-    let state = unsafe { *actor.add(0x108) };
-    // State byte at +0x108: 0 = Yellow, 1 = Red, 2 = Red+Amber, 3 = Green, 4 = Off
-    if state > 4 {
-        return;
-    }
-
-    // Only intersection traffic lights have a live controller at +0x100; standalone actors without a controller
-    // are animated gates / barriers (`gate_bar`, toll barriers, etc.).
-    // SAFETY: `actor` is live; reads controller pointer at `+0x100`.
-    let ctrl_ptr = unsafe { (actor.add(0x100) as *const usize).read_unaligned() };
-    if !is_valid_ptr(ctrl_ptr) {
-        return;
-    }
-
-    // SAFETY: `actor` is live; reads model descriptor pointer at `+0xc0`.
-    let model_ptr = unsafe { (actor.add(0xc0) as *const usize).read_unaligned() };
     let key = actor as usize;
 
     let log_new: Option<Semaphore> = {
-        let mut tracked = TRACKED.lock().unwrap_or_else(|e| e.into_inner());
-        match tracked.entry(key) {
-            Entry::Occupied(mut occupied) if occupied.get().model_ptr == model_ptr => {
+        let mut guard = TRACKED.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.mem_frame != frame {
+            guard.mem.clear();
+            guard.mem_frame = frame;
+        }
+        if !guard.mem.is_readable(key, 8, ACTOR_READ_LEN) {
+            return;
+        }
+        // SAFETY: `actor` readable span `0..0x109` verified via `ReadableRegionCache`.
+        let state = unsafe { *actor.add(0x108) };
+        // State byte at +0x108: 0 = Yellow, 1 = Red, 2 = Red+Amber, 3 = Green, 4 = Off
+        if state > 4 {
+            return;
+        }
+
+        // Only intersection traffic lights have a live controller at +0x100; standalone actors without a controller
+        // are animated gates / barriers (`gate_bar`, toll barriers, etc.).
+        // SAFETY: `actor` readable span verified above; reads controller pointer at `+0x100`.
+        let ctrl_ptr = unsafe { (actor.add(0x100) as *const usize).read_unaligned() };
+        if !guard.mem.is_readable(ctrl_ptr, 8, CTRL_READ_LEN) {
+            return;
+        }
+
+        // SAFETY: `actor` readable span verified above; reads model descriptor pointer at `+0xc0`.
+        let model_ptr = unsafe { (actor.add(0xc0) as *const usize).read_unaligned() };
+
+        let TrackedState { actors, mem, .. } = &mut *guard;
+        // Key validity checks BOTH `model_ptr` AND `ctrl_ptr` so sector-unload address reuse of an actor slot
+        // with the same shared model template never retains the old intersection's world pose.
+        match actors.entry(key) {
+            Entry::Occupied(mut occupied) if same_actor_identity(occupied.get(), model_ptr, ctrl_ptr) => {
                 let item = occupied.get_mut();
                 item.last_frame = frame;
                 if item.class == ModelClass::Ignore {
                     return;
                 }
-                // SAFETY: `ctrl_ptr` was validated above.
+                // SAFETY: `ctrl_ptr` readable span verified above.
                 let (duration, countdown) = unsafe { read_controller_timing(ctrl_ptr) };
                 item.semaphore.state = state;
                 item.semaphore.countdown = countdown;
@@ -296,11 +307,16 @@ unsafe fn record_actor(actor: *mut u8, frame: u64) {
                 None
             }
             entry => {
-                // SAFETY: `model_ptr` was read from `actor + 0xc0`.
-                let class = unsafe { classify_model_ptr(model_ptr) };
+                // SAFETY: `model_ptr` was read from `actor + 0xc0` and checked via `mem`.
+                let class = unsafe { classify_model_ptr(model_ptr, mem) };
                 if class == ModelClass::Ignore {
-                    let ignored =
-                        TrackedSemaphore { model_ptr, class, semaphore: Semaphore::default(), last_frame: frame };
+                    let ignored = TrackedSemaphore {
+                        model_ptr,
+                        ctrl_ptr,
+                        class,
+                        semaphore: Semaphore::default(),
+                        last_frame: frame,
+                    };
                     match entry {
                         Entry::Occupied(mut occ) => {
                             *occ.get_mut() = ignored;
@@ -311,12 +327,12 @@ unsafe fn record_actor(actor: *mut u8, frame: u64) {
                     }
                     return;
                 }
-                // SAFETY: `actor` is live.
+                // SAFETY: `actor` readable span verified above.
                 let Some((world_x, world_y, world_z)) = (unsafe { read_actor_pos(actor) }) else {
                     return;
                 };
                 // Orientation quaternion (w, x, y, z) at +0x38..+0x48
-                // SAFETY: reads quaternion fields within `actor` (`+0x38..+0x48`).
+                // SAFETY: reads quaternion fields within verified `actor` span (`+0x38..+0x48`).
                 let (rw, rx, ry, rz) = unsafe {
                     (
                         (actor.add(0x38) as *const f32).read_unaligned(),
@@ -326,14 +342,14 @@ unsafe fn record_actor(actor: *mut u8, frame: u64) {
                     )
                 };
                 let heading = heading_from_quat(rw, rx, ry, rz);
-                // SAFETY: `ctrl_ptr` was validated above.
+                // SAFETY: `ctrl_ptr` readable span verified above.
                 let (duration, countdown) = unsafe { read_controller_timing(ctrl_ptr) };
                 let kind = match class {
                     ModelClass::LeftTurn => SEMAPHORE_KIND_LEFT_TURN,
                     ModelClass::Standard | ModelClass::Ignore => SEMAPHORE_KIND_STANDARD,
                 };
                 let sem = Semaphore { x: world_x, y: world_y, z: world_z, heading, state, kind, countdown, duration };
-                let tracked_item = TrackedSemaphore { model_ptr, class, semaphore: sem, last_frame: frame };
+                let tracked_item = TrackedSemaphore { model_ptr, ctrl_ptr, class, semaphore: sem, last_frame: frame };
                 let is_new = match entry {
                     Entry::Occupied(mut occ) => {
                         *occ.get_mut() = tracked_item;
@@ -403,10 +419,10 @@ pub fn publish(truck_x: f64, truck_z: f64) {
 
         // Prune stale actors every 60 frames (~1 second; 60 is a multiple of 4).
         if prev_frame.is_multiple_of(60) {
-            tracked.retain(|_, item| frame.saturating_sub(item.last_frame) <= 180);
+            tracked.actors.retain(|_, item| frame.saturating_sub(item.last_frame) <= 180);
         }
 
-        for item in tracked.values() {
+        for item in tracked.actors.values() {
             // Only publish valid operational intersection signals (0..3: yellow, red, red+amber, green)
             if item.class == ModelClass::Ignore || item.semaphore.state > 3 {
                 continue;
@@ -417,24 +433,7 @@ pub fn publish(truck_x: f64, truck_z: f64) {
             if dist_sq > MAX_DISTANCE_SQ {
                 continue;
             }
-            // Insert into the sorted top-K stack array.
-            let limit = count.min(SEMAPHORES_MAX);
-            if limit == SEMAPHORES_MAX && dist_sq >= nearest[SEMAPHORES_MAX - 1].0 {
-                continue;
-            }
-            let mut pos = limit;
-            while pos > 0 && dist_sq < nearest[pos - 1].0 {
-                if pos < SEMAPHORES_MAX {
-                    nearest[pos] = nearest[pos - 1];
-                }
-                pos -= 1;
-            }
-            if pos < SEMAPHORES_MAX {
-                nearest[pos] = (dist_sq, item.semaphore);
-                if count < SEMAPHORES_MAX {
-                    count += 1;
-                }
-            }
+            insert_nearest(dist_sq, item.semaphore, &mut nearest, &mut count);
         }
     }
 
@@ -464,10 +463,7 @@ pub fn publish(truck_x: f64, truck_z: f64) {
 /// # Safety
 /// Called in the game's process during plugin initialization.
 pub unsafe fn install() -> Result<(), String> {
-    // SAFETY: executable module handle
-    let base = unsafe { GetModuleHandleW(None) }.ok().ok_or_else(|| "GetModuleHandleW failed".to_string())?.0 as usize;
-    // SAFETY: base is the game executable image
-    let image = unsafe { Image::of(base) }.ok_or_else(|| "Image::of failed".to_string())?;
+    let image = Image::current_exe().ok_or_else(|| "Image::current_exe failed".to_string())?;
 
     let target = image
         .unique_masked(&SEMAPHORE_UPDATE)
@@ -483,7 +479,23 @@ pub unsafe fn install() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModelClass, classify_model_desc, heading_from_quat};
+    use super::{ModelClass, Semaphore, TrackedSemaphore, classify_model_desc, heading_from_quat, same_actor_identity};
+
+    #[test]
+    fn actor_address_reuse_invalidates_cached_pose_on_model_or_controller_change() {
+        let tracked = TrackedSemaphore {
+            model_ptr: 0x1000,
+            ctrl_ptr: 0x2000,
+            class: ModelClass::Standard,
+            semaphore: Semaphore::default(),
+            last_frame: 100,
+        };
+        assert!(same_actor_identity(&tracked, 0x1000, 0x2000));
+        // Same shared model template reused at a different intersection controller -> must re-read world pose.
+        assert!(!same_actor_identity(&tracked, 0x1000, 0x3000));
+        // Same address reused with a different model descriptor -> must reclassify & re-read pose.
+        assert!(!same_actor_identity(&tracked, 0x1800, 0x2000));
+    }
 
     #[test]
     fn classifies_ats_left_turn_and_standard_and_barrier_models() {

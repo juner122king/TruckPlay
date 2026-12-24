@@ -13,9 +13,8 @@
 
 use std::sync::OnceLock;
 
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-
 use crate::log;
+use crate::mem::is_valid_ptr;
 use crate::navigation::Image;
 
 /// Route Advisor HUD engine-brake block (`mov rcx, [rdi+?]; cmp [rcx+manual], r13b; jne; cmp [rcx+toggle], r13b;
@@ -219,11 +218,6 @@ struct Layout {
 static LAYOUT: OnceLock<Option<Layout>> = OnceLock::new();
 
 #[inline]
-fn is_valid_ptr(ptr: usize) -> bool {
-    (0x10000..0x0000_7FFF_FFFF_0000).contains(&ptr) && ptr.is_multiple_of(8)
-}
-
-#[inline]
 fn u32_le(bytes: &[u8], at: usize) -> usize {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
 }
@@ -300,11 +294,9 @@ fn find(image: &Image) -> Option<Layout> {
 /// In the game's process (the plugin is loaded in it).
 pub unsafe fn locate() {
     let found = LAYOUT.get_or_init(|| {
-        // SAFETY: no name: the game's own executable, mapped for the process's life.
-        let base = unsafe { GetModuleHandleW(None) }.ok()?.0 as usize;
-        // SAFETY: `base` is the game's executable, as mapped.
-        let image = unsafe { Image::of(base) }?;
-        let layout = find(&image)?;
+        let image = Image::current_exe()?;
+        let base = image.base();
+        let layout = find(image)?;
         log!(
             "motor_brake: located core +{:#x}, truck +{:#x}, level +{:#x}, auto +{:#x}, positions +{:#x}",
             layout.core_global.saturating_sub(base),

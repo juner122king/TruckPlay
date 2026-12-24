@@ -15,8 +15,9 @@ pub mod navigator;
 pub mod probe;
 
 use std::cell::UnsafeCell;
+use std::mem::MaybeUninit;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::System::Memory::{
@@ -31,7 +32,7 @@ pub fn bridge_name() -> String {
     format!("Local\\WestPlay.Bridge.v{BRIDGE_VERSION}")
 }
 pub const BRIDGE_MAGIC: u32 = u32::from_le_bytes(*b"WPB7");
-pub const BRIDGE_VERSION: u32 = 39;
+pub const BRIDGE_VERSION: u32 = 40;
 
 /// Zero-sized marker that aligns the following field in a `#[repr(C)]` struct to a 64-byte cache line boundary,
 /// eliminating false sharing between threads and processes.
@@ -925,6 +926,63 @@ impl GameActionAnswer {
 /// Left Alt (`VK_LMENU`): the interaction key until the app says otherwise. The game binds no Alt by default.
 pub const DEFAULT_INTERACTION_KEY: u32 = 0xa4;
 
+/// A 1-byte boolean stored as `u8` (`0` = false, non-zero = true) so any bit pattern is valid in shared memory
+/// (eliminating Rust `bool` validity UB on torn or untrusted cross-process reads) while serializing as a JSON
+/// boolean for the cabin and cluster UIs.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq)]
+pub struct PlainBool(pub u8);
+
+impl PlainBool {
+    pub const FALSE: Self = Self(0);
+    pub const TRUE: Self = Self(1);
+
+    #[inline]
+    pub const fn new(value: bool) -> Self {
+        Self(value as u8)
+    }
+
+    #[inline]
+    pub const fn get(self) -> bool {
+        self.0 != 0
+    }
+}
+
+impl PartialEq for PlainBool {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
+}
+
+impl PartialEq<bool> for PlainBool {
+    #[inline]
+    fn eq(&self, other: &bool) -> bool {
+        self.get() == *other
+    }
+}
+
+impl From<bool> for PlainBool {
+    #[inline]
+    fn from(value: bool) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<PlainBool> for bool {
+    #[inline]
+    fn from(value: PlainBool) -> Self {
+        value.get()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for PlainBool {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bool(self.get())
+    }
+}
+
 /// Snapshot of the game state the UI needs. Plain data, published once per game frame.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -958,14 +1016,14 @@ pub struct Telemetry {
     pub local_scale: f32,
     /// 0..1, follows the dashboard backlight setting.
     pub dashboard_backlight: f32,
-    pub electric_enabled: bool,
-    pub engine_enabled: bool,
-    pub parking_brake: bool,
-    pub low_beam: bool,
-    pub high_beam: bool,
-    pub left_blinker: bool,
-    pub right_blinker: bool,
-    pub paused: bool,
+    pub electric_enabled: PlainBool,
+    pub engine_enabled: PlainBool,
+    pub parking_brake: PlainBool,
+    pub low_beam: PlainBool,
+    pub high_beam: PlainBool,
+    pub left_blinker: PlainBool,
+    pub right_blinker: PlainBool,
+    pub paused: PlainBool,
     /// The driver's head in the cab, in the game's cab space (metres: x right, y up, z back; the interior
     /// model's own space): where it is by default plus where the player moved it, and which way it faces
     /// (turns, as `heading` and `pitch` above: heading to the left, pitch up).
@@ -976,7 +1034,7 @@ pub struct Telemetry {
     pub head_pitch: f32,
     /// Where the game's camera is in the world (metres, as `x`, `y`, `z`), when the plugin knows (it reads
     /// it from the game: plugin/src/camera.rs).
-    pub camera_known: bool,
+    pub camera_known: PlainBool,
     pub camera_x: f32,
     pub camera_y: f32,
     pub camera_z: f32,
@@ -1009,26 +1067,26 @@ pub struct Telemetry {
     pub wear_trailer_body: f32,
     /// Brake air pressure (psi) and low-pressure warning flag.
     pub brake_air_pressure: f32,
-    pub brake_air_pressure_warning: bool,
-    pub brake_air_pressure_emergency: bool,
+    pub brake_air_pressure_warning: PlainBool,
+    pub brake_air_pressure_emergency: PlainBool,
     pub brake_temperature: f32,
     /// Fuel tank capacity (L), low-fuel warning, and average consumption (L/km).
     pub fuel_capacity: f32,
-    pub fuel_warning: bool,
+    pub fuel_warning: PlainBool,
     pub fuel_avg_consumption: f32,
     /// AdBlue amount (L), tank capacity (L), and low-AdBlue warning.
     pub adblue: f32,
     pub adblue_capacity: f32,
-    pub adblue_warning: bool,
+    pub adblue_warning: PlainBool,
     /// Engine oil pressure (psi), oil warning, oil temperature (°C), coolant temperature (°C) and warning.
     pub oil_pressure: f32,
-    pub oil_pressure_warning: bool,
+    pub oil_pressure_warning: PlainBool,
     pub oil_temperature: f32,
     pub water_temperature: f32,
-    pub water_temperature_warning: bool,
+    pub water_temperature_warning: PlainBool,
     /// Battery voltage (V) and warning.
     pub battery_voltage: f32,
-    pub battery_voltage_warning: bool,
+    pub battery_voltage_warning: PlainBool,
     /// Total truck odometer (km).
     pub odometer: f32,
     /// Engine RPM redline/limit and forward gear count (from truck configuration).
@@ -1039,23 +1097,23 @@ pub struct Telemetry {
     /// Retarder active step and total step count, plus engine brake state, active step, and total step count.
     pub retarder_level: u32,
     pub retarder_steps: u32,
-    pub motor_brake: bool,
+    pub motor_brake: PlainBool,
     pub motor_brake_level: u32,
     pub motor_brake_steps: u32,
     /// Effective simulated throttle and brake pedal values (`0..=1`).
     pub effective_throttle: f32,
     pub effective_brake: f32,
     /// Additional indicator & chassis lamp states.
-    pub hazard_warning: bool,
-    pub light_parking: bool,
-    pub light_beacon: bool,
-    pub light_brake: bool,
-    pub wipers: bool,
-    pub differential_lock: bool,
-    pub lift_axle_indicator: bool,
-    pub trailer_lift_axle_indicator: bool,
+    pub hazard_warning: PlainBool,
+    pub light_parking: PlainBool,
+    pub light_beacon: PlainBool,
+    pub light_brake: PlainBool,
+    pub wipers: PlainBool,
+    pub differential_lock: PlainBool,
+    pub lift_axle_indicator: PlainBool,
+    pub trailer_lift_axle_indicator: PlainBool,
     /// Primary coupled trailer state for articulating 3D Driver Assist rendering.
-    pub trailer_connected: bool,
+    pub trailer_connected: PlainBool,
     pub trailer_x: f64,
     pub trailer_z: f64,
     pub trailer_heading: f32,
@@ -1099,11 +1157,11 @@ pub struct TruckInfo {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct JobInfo {
     /// There is a job (the game sends no attributes when there isn't).
-    pub active: bool,
+    pub active: PlainBool,
     /// The cargo is on: on the way to the destination (otherwise to the source, to pick it up).
-    pub cargo_loaded: bool,
+    pub cargo_loaded: PlainBool,
     /// A special transport (no companies, only cities).
-    pub special: bool,
+    pub special: PlainBool,
     /// The cargo, for display, e.g. "Tomatoes".
     pub cargo: FixedStr<64>,
     /// kg.
@@ -1251,25 +1309,29 @@ impl<const N: usize> serde::Serialize for FixedStr<N> {
 /// Single-writer sequence lock for plain data shared across processes. The writer's process may die in the
 /// middle of a write (the game crashing), leaving the sequence odd: readers then give up rather than wait
 /// for ever ([`SeqLock::read`]), and the next writer starts from an even sequence again.
-#[repr(C)]
+///
+/// Payload bytes are transferred strictly via aligned `AtomicU64`/`AtomicU8` relaxed loads and stores using
+/// Boehm's C++11/Rust seqlock protocol (release fence after odd store, release even store, acquire even load,
+/// acquire fence before validating sequence), avoiding both non-atomic data-race UB and torn-value UB.
+#[repr(C, align(8))]
 pub struct SeqLock<T: Plain> {
     sequence: AtomicU32,
+    _pad: u32,
     value: UnsafeCell<T>,
 }
 
-/// Plain data a [`SeqLock`] may hold: a read that overlapped a write (thrown away after) still makes a valid
-/// value, each of its bytes taken whole from one of two valid values. Integers, floats, `bool`s (a byte each)
-/// and byte strings, in `#[repr(C)]` structs, qualify; enums, references and pointers don't.
+/// Plain data a [`SeqLock`] may hold: every byte pattern is a valid value (integers, floats, [`PlainBool`] and
+/// [`FixedStr`] in `#[repr(C)]` structs; never Rust `bool`, enums, references, or pointers).
 ///
 /// # Safety
-/// Any mix of the bytes of two valid values, byte by byte, must be a valid value.
+/// Any arbitrary byte sequence of length `size_of::<Self>()` must be a valid bit pattern of `Self`.
 pub unsafe trait Plain: Copy {}
 
-// SAFETY: integers, floats and `bool`s only (see `Plain`).
+// SAFETY: integers, floats and `PlainBool`s only (see `Plain`).
 unsafe impl Plain for Telemetry {}
-// SAFETY: byte strings only (see `Plain`).
+// SAFETY: byte strings and numeric primitives only (see `Plain`).
 unsafe impl Plain for TruckInfo {}
-// SAFETY: byte strings, integers, floats and `bool`s only (see `Plain`).
+// SAFETY: byte strings, integers, floats and `PlainBool`s only (see `Plain`).
 unsafe impl Plain for JobInfo {}
 // SAFETY: integers and floats only (see `Plain`); a count read torn is bounded by `Nearby::players`.
 unsafe impl Plain for Nearby {}
@@ -1278,23 +1340,80 @@ unsafe impl Plain for SemaphoresBlock {}
 // SAFETY: integers, floats, and `FixedStr` byte strings only (see `Plain`).
 unsafe impl Plain for GameplayEvent {}
 
-// SAFETY: the value is only ever written by one writer at a time (`write`'s contract) and read whole, a
-// read that overlapped a write being thrown away (`read`).
+// SAFETY: the value is only ever written by one writer at a time (`write`'s contract) and read atomically
+// word-by-word, with any snapshot that overlapped a write discarded before exposure (`read`).
 unsafe impl<T: Plain> Sync for SeqLock<T> {}
 
-/// How many times [`SeqLock::read`] tries before deciding a write will never finish.
+/// How many total retry iterations [`SeqLock::read`] attempts under active writer contention.
 pub const SEQLOCK_READ_TRIES: u32 = 100_000;
+/// How many consecutive odd-sequence retries before deciding the writer process died mid-write.
+pub const SEQLOCK_ODD_TRIES: u32 = 4_096;
 
 impl<T: Plain> SeqLock<T> {
+    /// Creates a new `SeqLock` initialized to `value`.
+    pub const fn new(value: T) -> Self {
+        Self { sequence: AtomicU32::new(0), _pad: 0, value: UnsafeCell::new(value) }
+    }
+
+    /// Writes `len` bytes (`0..len`) from `src` into 8-byte-aligned `dst` using aligned `AtomicU64` + trailing
+    /// `AtomicU8` relaxed stores.
+    ///
+    /// # Safety
+    /// `src` must be valid for `len` bytes, `dst` must be 8-byte aligned and valid for `len` bytes,
+    /// `len <= size_of::<T>()`, and only one writer may execute at a time.
+    #[inline]
+    unsafe fn atomic_write_prefix(src: *const u8, dst: *mut u8, len: usize) {
+        debug_assert_eq!((dst as usize) % align_of::<AtomicU64>(), 0);
+        let words = len / size_of::<u64>();
+        for i in 0..words {
+            let offset = i * size_of::<u64>();
+            // SAFETY: `offset + 8 <= len <= size_of::<T>()`; `dst.add(offset)` is 8-byte aligned.
+            unsafe {
+                let w = std::ptr::read_unaligned(src.add(offset).cast::<u64>());
+                (&*dst.add(offset).cast::<AtomicU64>()).store(w, Ordering::Relaxed);
+            }
+        }
+        for offset in (words * size_of::<u64>())..len {
+            // SAFETY: `offset < len <= size_of::<T>()`.
+            unsafe {
+                (&*dst.add(offset).cast::<AtomicU8>()).store(*src.add(offset), Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Reads bytes `[start, end)` from 8-byte-aligned `src` into `dst` using aligned `AtomicU64` + trailing
+    /// `AtomicU8` relaxed loads. `start` must be a multiple of 8.
+    ///
+    /// # Safety
+    /// `start <= end <= size_of::<T>()`, `start % 8 == 0`, `src` is 8-byte aligned and valid for `size_of::<T>()`
+    /// bytes, and `dst` is valid for writes up to `end` bytes.
+    #[inline]
+    unsafe fn atomic_read_range(src: *const u8, dst: *mut u8, start: usize, end: usize) {
+        debug_assert_eq!((src as usize) % align_of::<AtomicU64>(), 0);
+        debug_assert_eq!(start % size_of::<u64>(), 0);
+        let len = end.saturating_sub(start);
+        let words = len / size_of::<u64>();
+        for i in 0..words {
+            let offset = start + i * size_of::<u64>();
+            // SAFETY: `offset` is 8-byte aligned and `offset + 8 <= end <= size_of::<T>()`.
+            unsafe {
+                let w = (&*src.add(offset).cast::<AtomicU64>()).load(Ordering::Relaxed);
+                std::ptr::write_unaligned(dst.add(offset).cast::<u64>(), w);
+            }
+        }
+        for offset in (start + words * size_of::<u64>())..end {
+            // SAFETY: `offset < end <= size_of::<T>()`.
+            unsafe {
+                let b = (&*src.add(offset).cast::<AtomicU8>()).load(Ordering::Relaxed);
+                dst.add(offset).write(b);
+            }
+        }
+    }
+
     /// Must only be called from one writer at a time.
     pub fn write(&self, value: &T) {
-        // Even, whatever a writer that died mid-write left (odd), so odd means "being written" again.
-        let sequence = self.sequence.load(Ordering::Relaxed) & !1;
-        self.sequence.store(sequence.wrapping_add(1), Ordering::Relaxed);
-        fence(Ordering::Release);
-        // SAFETY: the cell is ours to write: one writer at a time, readers only copying it out.
-        unsafe { std::ptr::write_volatile(self.value.get(), *value) };
-        self.sequence.store(sequence.wrapping_add(2), Ordering::Release);
+        // SAFETY: writes the full `size_of::<T>()` bytes of `value`.
+        unsafe { self.write_prefix_bytes(value, size_of::<T>()) };
     }
 
     /// Writes only the first `bytes` bytes of `value` into the shared slot (used for variable-length snapshots so
@@ -1305,41 +1424,103 @@ impl<T: Plain> SeqLock<T> {
     /// (e.g. guarded by an active `count` field inside the written prefix).
     unsafe fn write_prefix_bytes(&self, value: &T, bytes: usize) {
         let len = bytes.min(size_of::<T>());
+        // Even, whatever a writer that died mid-write left (odd), so odd means "being written" again.
         let sequence = self.sequence.load(Ordering::Relaxed) & !1;
         self.sequence.store(sequence.wrapping_add(1), Ordering::Relaxed);
+        // Pairs with reader's `fence(Acquire)` after atomic payload loads: any reader observing a payload store
+        // below is guaranteed to observe at least `sequence + 1` in its trailing `sequence.load(Relaxed)`.
         fence(Ordering::Release);
-        // SAFETY: single writer; `src` and `dst` are valid for `len <= size_of::<T>()` bytes and non-overlapping.
+        // SAFETY: single writer; `self.value` is 8-byte aligned (`#[repr(C, align(8))]` after 8 bytes of header).
         unsafe {
-            let src = (value as *const T).cast::<u8>();
-            let dst = self.value.get().cast::<u8>();
-            let words = len / size_of::<u64>();
-            for i in 0..words {
-                let offset = i * size_of::<u64>();
-                let w = std::ptr::read_unaligned(src.add(offset).cast::<u64>());
-                std::ptr::write_volatile(dst.add(offset).cast::<u64>(), w);
-            }
-            for offset in (words * size_of::<u64>())..len {
-                std::ptr::write_volatile(dst.add(offset), *src.add(offset));
-            }
+            Self::atomic_write_prefix((value as *const T).cast::<u8>(), self.value.get().cast::<u8>(), len);
         }
         self.sequence.store(sequence.wrapping_add(2), Ordering::Release);
     }
 
     /// A consistent snapshot, retrying while a write is in progress; `None` if one never finishes (its
-    /// writer died in the middle of it), after [`SEQLOCK_READ_TRIES`] tries (a write takes well under a
-    /// microsecond).
+    /// writer died in the middle of it).
     pub fn read(&self) -> Option<T> {
+        let mut odd_streak = 0u32;
         for _ in 0..SEQLOCK_READ_TRIES {
             let before = self.sequence.load(Ordering::Acquire);
             if before % 2 == 1 {
-                std::hint::spin_loop();
+                odd_streak += 1;
+                if odd_streak >= SEQLOCK_ODD_TRIES {
+                    return None;
+                }
+                if odd_streak.is_multiple_of(64) {
+                    std::thread::yield_now();
+                } else {
+                    std::hint::spin_loop();
+                }
                 continue;
             }
-            // SAFETY: a copy of plain data (`Plain`): valid even if a write overlapped it, and then thrown away.
-            let value = unsafe { std::ptr::read_volatile(self.value.get()) };
+            odd_streak = 0;
+            let mut out = MaybeUninit::<T>::uninit();
+            // SAFETY: `self.value` is 8-byte aligned and valid for `size_of::<T>()` bytes; all concurrent accesses
+            // use the same atomic granularity.
+            unsafe {
+                Self::atomic_read_range(
+                    self.value.get().cast::<u8>(),
+                    out.as_mut_ptr().cast::<u8>(),
+                    0,
+                    size_of::<T>(),
+                );
+            }
             fence(Ordering::Acquire);
             if self.sequence.load(Ordering::Relaxed) == before {
-                return Some(value);
+                // SAFETY: all `size_of::<T>()` bytes were initialized from one consistent write of `T: Plain`.
+                return Some(unsafe { out.assume_init() });
+            }
+        }
+        None
+    }
+
+    /// Reads only the fixed header (`0..header_bytes`) and active trailing array elements (`count * elem_bytes`),
+    /// leaving unused slots zeroed.
+    ///
+    /// # Safety
+    /// `header_bytes` and `elem_bytes` must be multiples of 8, and `header_bytes + max_elems * elem_bytes <= size_of::<T>()`.
+    unsafe fn read_active_with(
+        &self,
+        header_bytes: usize,
+        elem_bytes: usize,
+        max_elems: usize,
+        count_of: impl Fn(&T) -> usize,
+    ) -> Option<T> {
+        debug_assert_eq!(header_bytes % size_of::<u64>(), 0);
+        debug_assert_eq!(elem_bytes % size_of::<u64>(), 0);
+        let mut odd_streak = 0u32;
+        for _ in 0..SEQLOCK_READ_TRIES {
+            let before = self.sequence.load(Ordering::Acquire);
+            if before % 2 == 1 {
+                odd_streak += 1;
+                if odd_streak >= SEQLOCK_ODD_TRIES {
+                    return None;
+                }
+                if odd_streak.is_multiple_of(64) {
+                    std::thread::yield_now();
+                } else {
+                    std::hint::spin_loop();
+                }
+                continue;
+            }
+            odd_streak = 0;
+            let mut out = MaybeUninit::<T>::zeroed();
+            // SAFETY: `self.value` is 8-byte aligned; `header_bytes` and `total` are within `size_of::<T>()` and
+            // `out` is zeroed so any `T: Plain` view of it is valid even if `count` is torn (discarded below).
+            unsafe {
+                let src = self.value.get().cast::<u8>();
+                let dst = out.as_mut_ptr().cast::<u8>();
+                Self::atomic_read_range(src, dst, 0, header_bytes);
+                let count = count_of(&*out.as_ptr()).min(max_elems);
+                let total = (header_bytes + count * elem_bytes).min(size_of::<T>());
+                Self::atomic_read_range(src, dst, header_bytes, total);
+            }
+            fence(Ordering::Acquire);
+            if self.sequence.load(Ordering::Relaxed) == before {
+                // SAFETY: header and active elements came from one consistent write; trailing slots are zeroed.
+                return Some(unsafe { out.assume_init() });
             }
         }
         None
@@ -1354,6 +1535,15 @@ impl SeqLock<Nearby> {
         // SAFETY: `count <= NEARBY_MAX` so `bytes <= size_of::<Nearby>()`, and readers bound slice access by `count`.
         unsafe { self.write_prefix_bytes(value, bytes) };
     }
+
+    /// Reads the header and only the active `players[..count]` entries from shared memory.
+    pub fn read_active(&self) -> Option<Nearby> {
+        const HEADER: usize = std::mem::offset_of!(Nearby, players);
+        const ELEM: usize = size_of::<NearbyPlayer>();
+        const { assert!(HEADER.is_multiple_of(8) && ELEM.is_multiple_of(8)) };
+        // SAFETY: `HEADER` and `ELEM` are 8-byte multiples and `HEADER + NEARBY_MAX * ELEM <= size_of::<Nearby>()`.
+        unsafe { self.read_active_with(HEADER, ELEM, NEARBY_MAX, |n| n.count as usize) }
+    }
 }
 
 impl SeqLock<SemaphoresBlock> {
@@ -1363,6 +1553,15 @@ impl SeqLock<SemaphoresBlock> {
         let bytes = std::mem::offset_of!(SemaphoresBlock, semaphores) + count * size_of::<Semaphore>();
         // SAFETY: `count <= SEMAPHORES_MAX` so `bytes <= size_of::<SemaphoresBlock>()`, and readers bound by `count`.
         unsafe { self.write_prefix_bytes(value, bytes) };
+    }
+
+    /// Reads the header and only the active `semaphores[..count]` entries from shared memory.
+    pub fn read_active(&self) -> Option<SemaphoresBlock> {
+        const HEADER: usize = std::mem::offset_of!(SemaphoresBlock, semaphores);
+        const ELEM: usize = size_of::<Semaphore>();
+        const { assert!(HEADER.is_multiple_of(8) && ELEM.is_multiple_of(8)) };
+        // SAFETY: `HEADER` and `ELEM` are 8-byte multiples and bounded by `size_of::<SemaphoresBlock>()`.
+        unsafe { self.read_active_with(HEADER, ELEM, SEMAPHORES_MAX, |s| s.count as usize) }
     }
 }
 
@@ -1374,6 +1573,15 @@ impl SeqLock<cluster::TrafficBlock> {
             std::mem::offset_of!(cluster::TrafficBlock, vehicles) + count * size_of::<cluster::TrafficVehicle>();
         // SAFETY: `count <= TRAFFIC_MAX` so `bytes <= size_of::<TrafficBlock>()`, and readers bound by `count`.
         unsafe { self.write_prefix_bytes(value, bytes) };
+    }
+
+    /// Reads the header and only the active `vehicles[..count]` entries from shared memory.
+    pub fn read_active(&self) -> Option<cluster::TrafficBlock> {
+        const HEADER: usize = std::mem::offset_of!(cluster::TrafficBlock, vehicles);
+        const ELEM: usize = size_of::<cluster::TrafficVehicle>();
+        const { assert!(HEADER.is_multiple_of(8) && ELEM.is_multiple_of(8)) };
+        // SAFETY: `HEADER` and `ELEM` are 8-byte multiples and bounded by `size_of::<TrafficBlock>()`.
+        unsafe { self.read_active_with(HEADER, ELEM, cluster::TRAFFIC_MAX, |t| t.count as usize) }
     }
 }
 
@@ -1555,22 +1763,24 @@ mod tests {
         nearby.players[0] = NearbyPlayer { id: 11, heading: 0.25, x: 1.5, z: -2.5 };
         nearby.players[1] = NearbyPlayer { id: 22, heading: 0.75, x: -3.5, z: 4.5 };
         bridge.plugin.nearby.write_active(&nearby);
-        let got_n = bridge.plugin.nearby.read().unwrap();
+        let got_n = bridge.plugin.nearby.read_active().unwrap();
         assert_eq!((got_n.frame, got_n.server, got_n.local, got_n.count), (10, 42, 7, 2));
         assert_eq!(got_n.players(), &nearby.players[..2]);
+        assert_eq!(got_n.players[2], NearbyPlayer::default());
 
         let mut empty_nearby = Nearby { frame: 11, server: 42, local: 7, count: 0, ..Nearby::default() };
         empty_nearby.players[0].id = 999; // trailing unused slot should not be read
         bridge.plugin.nearby.write_active(&empty_nearby);
-        let got_empty = bridge.plugin.nearby.read().unwrap();
+        let got_empty = bridge.plugin.nearby.read_active().unwrap();
         assert_eq!(got_empty.count, 0);
         assert!(got_empty.players().is_empty());
+        assert_eq!(got_empty.players[0], NearbyPlayer::default());
 
         let mut sems = SemaphoresBlock { frame: 12, count: 1, ..SemaphoresBlock::default() };
         sems.semaphores[0] =
             Semaphore { x: 10.0, y: 2.0, z: -5.0, heading: 0.5, state: 3, kind: 1, countdown: 4.5, duration: 15.0 };
         bridge.plugin.semaphores.write_active(&sems);
-        let got_s = bridge.plugin.semaphores.read().unwrap();
+        let got_s = bridge.plugin.semaphores.read_active().unwrap();
         assert_eq!((got_s.frame, got_s.count), (12, 1));
         assert_eq!(got_s.semaphores(), &sems.semaphores[..1]);
 
@@ -1591,7 +1801,7 @@ mod tests {
             _pad: [0; 2],
         };
         bridge.plugin.traffic.write_active(&traffic);
-        let got_t = bridge.plugin.traffic.read().unwrap();
+        let got_t = bridge.plugin.traffic.read_active().unwrap();
         assert_eq!((got_t.frame, got_t.count), (13, 1));
         assert_eq!(got_t.vehicles(), &traffic.vehicles[..1]);
     }
@@ -1603,16 +1813,26 @@ mod tests {
 
     #[test]
     fn seqlock_round_trip() {
-        let lock = SeqLock { sequence: AtomicU32::new(0), value: UnsafeCell::new(Telemetry::default()) };
-        let value = Telemetry { speed: 22.5, game_time: 600, electric_enabled: true, ..Default::default() };
+        let lock = SeqLock::new(Telemetry::default());
+        let value = Telemetry { speed: 22.5, game_time: 600, electric_enabled: PlainBool::TRUE, ..Default::default() };
         lock.write(&value);
         assert_eq!(lock.read(), Some(value));
     }
 
     #[test]
+    fn plain_bool_treats_any_nonzero_byte_as_true() {
+        assert!(!PlainBool(0).get());
+        assert!(PlainBool(1).get());
+        assert!(PlainBool(0xAB).get());
+        assert_eq!(PlainBool(1), PlainBool(0xFF));
+        assert_eq!(PlainBool(0xFF), true);
+        assert_eq!(PlainBool(0), false);
+    }
+
+    #[test]
     fn readers_never_see_a_write_half_done() {
         // A value whose halves always match when written whole.
-        let lock = std::sync::Arc::new(SeqLock { sequence: AtomicU32::new(0), value: UnsafeCell::new([0u64; 8]) });
+        let lock = std::sync::Arc::new(SeqLock::new([0u64; 8]));
         let writer = {
             let lock = lock.clone();
             std::thread::spawn(move || {
@@ -1635,7 +1855,7 @@ mod tests {
 
     #[test]
     fn a_writer_dying_mid_write_neither_hangs_readers_nor_breaks_the_next_writer() {
-        let lock = SeqLock { sequence: AtomicU32::new(0), value: UnsafeCell::new(7u32) };
+        let lock = SeqLock::new(7u32);
         lock.write(&1);
         // The game crashed between the two sequence stores: odd, and never finished.
         lock.sequence.fetch_add(1, Ordering::Relaxed);
@@ -1672,8 +1892,44 @@ mod tests {
     }
 
     #[test]
+    fn seqlock_active_concurrent_reads_never_see_torn_entries() {
+        let lock = std::sync::Arc::new(SeqLock::new(Nearby::default()));
+        let writer = {
+            let lock = lock.clone();
+            std::thread::spawn(move || {
+                for i in 1..=50_000u64 {
+                    let count = (i % 8) as u32;
+                    let mut n = Nearby { frame: i, server: i * 10, local: i as i32, count, ..Nearby::default() };
+                    for j in 0..count as usize {
+                        n.players[j] =
+                            NearbyPlayer { id: (i as i32) * 100 + j as i32, heading: 0.5, x: i as f64, z: j as f64 };
+                    }
+                    lock.write_active(&n);
+                }
+            })
+        };
+        let mut reads = 0u64;
+        while !writer.is_finished() {
+            if let Some(n) = lock.read_active()
+                && n.frame > 0
+            {
+                assert_eq!(n.server, n.frame * 10);
+                assert_eq!(n.local, n.frame as i32);
+                assert_eq!(n.count, (n.frame % 8) as u32);
+                for (j, p) in n.players().iter().enumerate() {
+                    assert_eq!(p.id, (n.frame as i32) * 100 + j as i32);
+                    assert_eq!(p.x, n.frame as f64);
+                }
+                reads += 1;
+            }
+        }
+        writer.join().unwrap();
+        assert!(reads > 0);
+    }
+
+    #[test]
     fn truck_info_through_seqlock() {
-        let lock = SeqLock { sequence: AtomicU32::new(0), value: UnsafeCell::new(TruckInfo::default()) };
+        let lock = SeqLock::new(TruckInfo::default());
         let truck = TruckInfo {
             brand_id: FixedStr::new("daf"),
             brand: FixedStr::new("DAF"),
@@ -1950,5 +2206,32 @@ mod tests {
         }
         assert_eq!(RouteAction::from_code(0), None);
         assert_eq!(RouteAction::from_code(99), None);
+    }
+
+    #[test]
+    fn seqlock_active_clamps_corrupt_count_and_recovers_after_dead_writer() {
+        let lock = SeqLock::new(Nearby::default());
+        let mut corrupt = Nearby { frame: 9, server: 1, local: 2, count: u32::MAX, ..Nearby::default() };
+        corrupt.players[0] = NearbyPlayer { id: 42, heading: 0.25, x: 10.0, z: 20.0 };
+        lock.write_active(&corrupt);
+        let read = lock.read_active().expect("valid write");
+        assert_eq!(read.players().len(), NEARBY_MAX);
+        assert_eq!(read.players()[0].id, 42);
+
+        // Simulate a writer that died mid-write (odd sequence): `read_active` must return None promptly.
+        lock.sequence.fetch_add(1, Ordering::Relaxed);
+        let started = std::time::Instant::now();
+        assert!(lock.read_active().is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+
+        // Next writer heals the sequence back to even and publishes clean active entries.
+        let mut next = Nearby { frame: 10, server: 1, local: 3, count: 1, ..Nearby::default() };
+        next.players[0] = NearbyPlayer { id: 77, heading: 0.5, x: 30.0, z: 40.0 };
+        lock.write_active(&next);
+        let healed = lock.read_active().expect("healed write");
+        assert_eq!(healed.frame, 10);
+        assert_eq!(healed.players().len(), 1);
+        assert_eq!(healed.players()[0].id, 77);
+        assert_eq!(lock.sequence.load(Ordering::Relaxed) % 2, 0);
     }
 }

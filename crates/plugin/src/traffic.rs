@@ -9,15 +9,14 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
+use crate::mem::{ReadableRegionCache, heading_from_quat, insert_nearest};
+use crate::navigation::Image;
+use crate::{bridge, hooks, log};
 use westplay_shared::cluster::{
     TRAFFIC_FLAG_BRAKING, TRAFFIC_FLAG_PARKED, TRAFFIC_FLAG_TRAILER, TRAFFIC_KIND_BUS, TRAFFIC_KIND_CAR,
     TRAFFIC_KIND_PARKED_CAR, TRAFFIC_KIND_PARKED_TRAILER, TRAFFIC_KIND_PARKED_TRUCK, TRAFFIC_KIND_TRAILER,
     TRAFFIC_KIND_TRUCK, TRAFFIC_KIND_VAN, TRAFFIC_MAX, TrafficBlock, TrafficVehicle,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-
-use crate::navigation::Image;
-use crate::{bridge, hooks, log};
 
 /// Pattern for `game_traffic_u` singleton pointer load (`mov rbx, rcx; mov rcx, [rip+X]; test rcx, rcx; je short;
 /// mov rax, [rbx+...]; test rax, rax`), RIP-relative displacement at +6.
@@ -85,6 +84,7 @@ struct ActorCacheEntry {
     uid: u32,
     kind: Option<u8>,
     type_cstr_ptr: usize,
+    last_seen_frame: u64,
 }
 
 static GAME_TRAFFIC_PTR_ADDR: AtomicUsize = AtomicUsize::new(0);
@@ -93,15 +93,16 @@ static PREV_COUNT: AtomicUsize = AtomicUsize::new(0);
 static NEXT_UID: AtomicUsize = AtomicUsize::new(1);
 static ACTOR_CACHE: LazyLock<Mutex<HashMap<usize, ActorCacheEntry>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-#[inline]
-fn is_valid_ptr(ptr: usize) -> bool {
-    (0x10000..0x0000_7FFF_FFFF_0000).contains(&ptr) && ptr.is_multiple_of(8)
-}
-
-#[inline]
-fn is_valid_byte_ptr(ptr: usize) -> bool {
-    (0x10000..0x0000_7FFF_FFFF_0000).contains(&ptr)
-}
+/// Minimum readable span of `game_traffic_u` needed to read all 3 array headers.
+const MANAGER_READ_LEN: usize = OFF_TRAFFIC_OBJECTS_1 + 0x18;
+/// Minimum readable span of `traffic_actor_t` (placement + AABB).
+const ACTOR_BASE_READ_LEN: usize = OFF_ACTOR_AABOX + 0x18;
+/// Minimum readable span of `traffic_ai_vehicle_t` (up through `vehicle_type_name` len).
+const AI_VEHICLE_READ_LEN: usize = OFF_AI_TYPE_NAME + 0x14;
+/// Minimum readable span of `traffic_ai_trailer_t` (up through slave trailer pointer).
+const AI_TRAILER_READ_LEN: usize = OFF_TRAILER_SLAVE + size_of::<usize>();
+/// Minimum readable span of `traffic_chassis_physics_t` (speed + accel).
+const PHYSICS_READ_LEN: usize = OFF_PHYS_ACCEL + 0x04;
 
 /// Locates Prism3D's `game_traffic_u` singleton pointer in the game executable.
 ///
@@ -109,10 +110,8 @@ fn is_valid_byte_ptr(ptr: usize) -> bool {
 /// Called in the game's process during plugin initialization.
 pub unsafe fn locate() {
     let found = (|| {
-        // SAFETY: current process executable module handle, valid for the life of the process.
-        let base = unsafe { GetModuleHandleW(None) }.ok()?.0 as usize;
-        // SAFETY: `base` is the mapped PE image of the game executable.
-        let image = unsafe { Image::of(base) }?;
+        let image = Image::current_exe()?;
+        let base = image.base();
         let hit = image.unique_masked(GAME_TRAFFIC_PATTERN)?;
         let disp_at = hit + 6;
         // SAFETY: `disp_at` lies within the matched instruction inside the mapped `.text` section.
@@ -160,28 +159,52 @@ pub fn publish(truck_x: f64, truck_z: f64) {
     let mut count = 0usize;
 
     hooks::guarded(|| {
-        // SAFETY: `ptr_addr` is the static global pointer located in the game executable by `locate()`; all nested
-        // pointers are validated before dereferencing.
+        // SAFETY: `ptr_addr` is the static global pointer located in the game executable by `locate()`; every nested
+        // pointer dereference is verified against OS VAD memory protections via `ReadableRegionCache` for this frame.
         unsafe {
-            let manager = *(ptr_addr as *const usize);
-            if !is_valid_ptr(manager) {
+            let mut mem = ReadableRegionCache::new();
+            if !mem.is_readable(ptr_addr, 8, size_of::<usize>()) {
                 return;
             }
-            let manager = manager as *const u8;
+            let manager_addr = *(ptr_addr as *const usize);
+            if !mem.is_readable(manager_addr, 8, MANAGER_READ_LEN) {
+                return;
+            }
+            let manager = manager_addr as *const u8;
             let mut cache = ACTOR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            read_spawned_list(manager.add(OFF_SPAWNED_1), truck_x, truck_z, &mut nearest, &mut count, &mut cache);
-            read_spawned_list(manager.add(OFF_SPAWNED_2), truck_x, truck_z, &mut nearest, &mut count, &mut cache);
-            read_parked_objects(
-                manager.add(OFF_TRAFFIC_OBJECTS_1),
+            read_spawned_list(
+                manager.add(OFF_SPAWNED_1),
                 truck_x,
                 truck_z,
+                frame,
+                &mut mem,
                 &mut nearest,
                 &mut count,
                 &mut cache,
             );
-            // Periodically bound the UID/kind cache so long driving sessions never accumulate unbounded keys.
+            read_spawned_list(
+                manager.add(OFF_SPAWNED_2),
+                truck_x,
+                truck_z,
+                frame,
+                &mut mem,
+                &mut nearest,
+                &mut count,
+                &mut cache,
+            );
+            read_parked_objects(
+                manager.add(OFF_TRAFFIC_OBJECTS_1),
+                truck_x,
+                truck_z,
+                frame,
+                &mut mem,
+                &mut nearest,
+                &mut count,
+                &mut cache,
+            );
+            // Evict only stale entries so active AI vehicles keep stable UIDs without flickering.
             if frame.is_multiple_of(1800) && cache.len() > 2048 {
-                cache.clear();
+                cache.retain(|_, entry| frame.saturating_sub(entry.last_seen_frame) <= 300);
             }
         }
     });
@@ -204,8 +227,15 @@ fn next_uid() -> u32 {
 }
 
 #[inline]
-fn uid_for(cache: &mut HashMap<usize, ActorCacheEntry>, actor_addr: usize) -> u32 {
-    cache.entry(actor_addr).or_insert_with(|| ActorCacheEntry { uid: next_uid(), kind: None, type_cstr_ptr: 0 }).uid
+fn uid_for(cache: &mut HashMap<usize, ActorCacheEntry>, actor_addr: usize, frame: u64) -> u32 {
+    let entry = cache.entry(actor_addr).or_insert_with(|| ActorCacheEntry {
+        uid: next_uid(),
+        kind: None,
+        type_cstr_ptr: 0,
+        last_seen_frame: frame,
+    });
+    entry.last_seen_frame = frame;
+    entry.uid
 }
 
 #[inline]
@@ -213,42 +243,24 @@ fn will_fit(dist_sq: f64, nearest: &[(f64, TrafficVehicle); TRAFFIC_MAX], count:
     count < TRAFFIC_MAX || dist_sq < nearest[TRAFFIC_MAX - 1].0
 }
 
-/// Inserts a candidate vehicle into the distance-sorted fixed stack buffer.
-fn insert_nearest(
-    dist_sq: f64,
-    vehicle: TrafficVehicle,
-    nearest: &mut [(f64, TrafficVehicle); TRAFFIC_MAX],
-    count: &mut usize,
-) {
-    let limit = (*count).min(TRAFFIC_MAX);
-    if limit == TRAFFIC_MAX && dist_sq >= nearest[TRAFFIC_MAX - 1].0 {
-        return;
-    }
-    let mut pos = limit;
-    while pos > 0 && dist_sq < nearest[pos - 1].0 {
-        if pos < TRAFFIC_MAX {
-            nearest[pos] = nearest[pos - 1];
-        }
-        pos -= 1;
-    }
-    if pos < TRAFFIC_MAX {
-        nearest[pos] = (dist_sq, vehicle);
-        if *count < TRAFFIC_MAX {
-            *count += 1;
-        }
-    }
-}
-
 /// Reads an `array_dyn_t<T>` header (`vtable` at +0, `data` at +8, `size` at +16) on Win64.
 ///
 /// # Safety
 /// `array_ptr` must point to a readable `prism::array_dyn_t` instance.
-unsafe fn read_array_header(array_ptr: *const u8) -> Option<(usize, usize)> {
-    // SAFETY: caller guarantees `array_ptr` is within a valid `game_traffic_u` object.
+unsafe fn read_array_header(
+    array_ptr: *const u8,
+    stride: usize,
+    mem: &mut ReadableRegionCache,
+) -> Option<(usize, usize)> {
+    // SAFETY: caller verified `game_traffic_u` readable span covering `array_ptr..array_ptr+0x18`.
     unsafe {
         let data = (array_ptr.add(0x08) as *const usize).read_unaligned();
         let size = (array_ptr.add(0x10) as *const u64).read_unaligned() as usize;
-        if !is_valid_ptr(data) || size == 0 || size > MAX_SCAN_ARRAY {
+        if size == 0 || size > MAX_SCAN_ARRAY {
+            return None;
+        }
+        let bytes = size.checked_mul(stride)?;
+        if !mem.is_readable(data, 8, bytes) {
             return None;
         }
         Some((data, size))
@@ -359,21 +371,24 @@ unsafe fn read_quat_and_center(
 ///
 /// # Safety
 /// `array_ptr` must point to a `prism::array_dyn_t<spawned_vehicle_t>`.
+#[allow(clippy::too_many_arguments)]
 unsafe fn read_spawned_list(
     array_ptr: *const u8,
     truck_x: f64,
     truck_z: f64,
+    frame: u64,
+    mem: &mut ReadableRegionCache,
     nearest: &mut [(f64, TrafficVehicle); TRAFFIC_MAX],
     count: &mut usize,
     cache: &mut HashMap<usize, ActorCacheEntry>,
 ) {
-    // SAFETY: array pointer and entries validated before dereferencing.
+    // SAFETY: array pointer and entries verified against `ReadableRegionCache` before dereferencing.
     unsafe {
-        let Some((data, len)) = read_array_header(array_ptr) else { return };
+        let Some((data, len)) = read_array_header(array_ptr, 0x10, mem) else { return };
         for i in 0..len {
             let entry = (data + i * 0x10) as *const usize;
             let vehicle_ptr = entry.read_unaligned();
-            if !is_valid_ptr(vehicle_ptr) {
+            if !mem.is_readable(vehicle_ptr, 8, AI_VEHICLE_READ_LEN) {
                 continue;
             }
             let actor = vehicle_ptr as *const u8;
@@ -398,14 +413,14 @@ unsafe fn read_spawned_list(
 
             let mut physics: Option<(f32, f32, u8)> = None;
             if will_fit(dist_sq, nearest, *count) {
-                let (speed, accel) = read_ai_physics(actor).unwrap_or((0.0, 0.0));
+                let (speed, accel) = read_ai_physics(actor, mem).unwrap_or((0.0, 0.0));
                 let mut flags = 0u8;
                 if accel < -1.1 || (speed > 0.3 && accel < -0.6) {
                     flags |= TRAFFIC_FLAG_BRAKING;
                 }
                 physics = Some((speed, accel, flags));
                 let (_, _, _, width, height, length) = aabb;
-                let (uid, kind) = uid_and_kind_for_ai(cache, vehicle_ptr, actor, length, height);
+                let (uid, kind) = uid_and_kind_for_ai(cache, vehicle_ptr, actor, length, height, frame, mem);
                 let heading = heading_from_quat(rw, rx, ry, rz);
                 insert_nearest(
                     dist_sq,
@@ -432,7 +447,7 @@ unsafe fn read_spawned_list(
             // Follow attached AI trailer chain (max 3 segments to prevent cycles).
             let mut trailer_ptr = (actor.add(OFF_AI_TRAILER) as *const usize).read_unaligned();
             let mut depth = 0u8;
-            while is_valid_ptr(trailer_ptr) && depth < 3 {
+            while mem.is_readable(trailer_ptr, 8, AI_TRAILER_READ_LEN) && depth < 3 {
                 depth += 1;
                 let t_actor = trailer_ptr as *const u8;
                 if let Some(t_placement) = read_coarse_placement(t_actor, truck_x, truck_z, COARSE_AI_LIMIT)
@@ -444,7 +459,7 @@ unsafe fn read_spawned_list(
                     let t_dist_sq = tdx * tdx + tdz * tdz;
                     if t_dist_sq <= MAX_RANGE_SQ && will_fit(t_dist_sq, nearest, *count) {
                         let (speed, accel, flags) = *physics.get_or_insert_with(|| {
-                            let (speed, accel) = read_ai_physics(actor).unwrap_or((0.0, 0.0));
+                            let (speed, accel) = read_ai_physics(actor, mem).unwrap_or((0.0, 0.0));
                             let mut flags = 0u8;
                             if accel < -1.1 || (speed > 0.3 && accel < -0.6) {
                                 flags |= TRAFFIC_FLAG_BRAKING;
@@ -456,7 +471,7 @@ unsafe fn read_spawned_list(
                         insert_nearest(
                             t_dist_sq,
                             TrafficVehicle {
-                                id: uid_for(cache, trailer_ptr),
+                                id: uid_for(cache, trailer_ptr, frame),
                                 x: tx,
                                 y: ty,
                                 z: tz,
@@ -486,20 +501,23 @@ unsafe fn read_spawned_list(
 ///
 /// # Safety
 /// `array_ptr` must point to a `prism::array_dyn_t<traffic_object_t*>`.
+#[allow(clippy::too_many_arguments)]
 unsafe fn read_parked_objects(
     array_ptr: *const u8,
     truck_x: f64,
     truck_z: f64,
+    frame: u64,
+    mem: &mut ReadableRegionCache,
     nearest: &mut [(f64, TrafficVehicle); TRAFFIC_MAX],
     count: &mut usize,
     cache: &mut HashMap<usize, ActorCacheEntry>,
 ) {
-    // SAFETY: array header and actor pointers validated prior to reading.
+    // SAFETY: array header and actor pointers verified via `ReadableRegionCache` prior to reading.
     unsafe {
-        let Some((data, len)) = read_array_header(array_ptr) else { return };
+        let Some((data, len)) = read_array_header(array_ptr, 8, mem) else { return };
         for i in 0..len {
             let obj_ptr = ((data + i * 8) as *const usize).read_unaligned();
-            if !is_valid_ptr(obj_ptr) {
+            if !mem.is_readable(obj_ptr, 8, ACTOR_BASE_READ_LEN) {
                 continue;
             }
             let actor = obj_ptr as *const u8;
@@ -531,7 +549,7 @@ unsafe fn read_parked_objects(
             if !will_fit(dist_sq, nearest, *count) {
                 continue;
             }
-            let uid = uid_for(cache, obj_ptr);
+            let uid = uid_for(cache, obj_ptr, frame);
             if nearest.iter().take(*count).any(|(_, v)| v.id == uid) {
                 continue;
             }
@@ -580,18 +598,25 @@ unsafe fn uid_and_kind_for_ai(
     actor: *const u8,
     length: f32,
     height: f32,
+    frame: u64,
+    mem: &mut ReadableRegionCache,
 ) -> (u32, u8) {
     // SAFETY: `actor` is a validated `traffic_ai_vehicle_t`; reads its `string_dyn_t::c_str` pointer field.
     let cstr = unsafe { (actor.add(OFF_AI_TYPE_NAME + 0x08) as *const usize).read_unaligned() };
-    let entry =
-        cache.entry(vehicle_ptr).or_insert_with(|| ActorCacheEntry { uid: next_uid(), kind: None, type_cstr_ptr: 0 });
+    let entry = cache.entry(vehicle_ptr).or_insert_with(|| ActorCacheEntry {
+        uid: next_uid(),
+        kind: None,
+        type_cstr_ptr: 0,
+        last_seen_frame: frame,
+    });
+    entry.last_seen_frame = frame;
     if entry.type_cstr_ptr == cstr
         && let Some(kind) = entry.kind
     {
         return (entry.uid, kind);
     }
     // SAFETY: `actor` is a validated `traffic_ai_vehicle_t`.
-    let kind = unsafe { classify_ai_vehicle(actor, cstr, length, height) };
+    let kind = unsafe { classify_ai_vehicle(actor, cstr, length, height, mem) };
     entry.type_cstr_ptr = cstr;
     entry.kind = Some(kind);
     (entry.uid, kind)
@@ -601,11 +626,11 @@ unsafe fn uid_and_kind_for_ai(
 ///
 /// # Safety
 /// `actor` must point to a valid `traffic_ai_vehicle_t`.
-unsafe fn read_ai_physics(actor: *const u8) -> Option<(f32, f32)> {
-    // SAFETY: validates physics pointer before reading speed & acceleration.
+unsafe fn read_ai_physics(actor: *const u8, mem: &mut ReadableRegionCache) -> Option<(f32, f32)> {
+    // SAFETY: verifies physics pointer readable span before reading speed & acceleration.
     unsafe {
         let phys_ptr = (actor.add(OFF_AI_PHYSICS) as *const usize).read_unaligned();
-        if !is_valid_ptr(phys_ptr) {
+        if !mem.is_readable(phys_ptr, 8, PHYSICS_READ_LEN) {
             return None;
         }
         let phys = phys_ptr as *const u8;
@@ -622,11 +647,17 @@ unsafe fn read_ai_physics(actor: *const u8) -> Option<(f32, f32)> {
 ///
 /// # Safety
 /// `actor` must point to a valid `traffic_ai_vehicle_t` and `cstr` is its `string_dyn_t::c_str` pointer.
-unsafe fn classify_ai_vehicle(actor: *const u8, cstr: usize, length: f32, height: f32) -> u8 {
-    // SAFETY: validates `string_dyn_t` pointer & length before reading ASCII bytes.
+unsafe fn classify_ai_vehicle(
+    actor: *const u8,
+    cstr: usize,
+    length: f32,
+    height: f32,
+    mem: &mut ReadableRegionCache,
+) -> u8 {
+    // SAFETY: validates `string_dyn_t` pointer & length via `ReadableRegionCache` before reading ASCII bytes.
     let from_type = unsafe {
         let len = (actor.add(OFF_AI_TYPE_NAME + 0x10) as *const u32).read_unaligned() as usize;
-        if is_valid_byte_ptr(cstr) && len > 0 && len <= 48 {
+        if len > 0 && len <= 48 && mem.is_readable(cstr, 1, len) {
             let mut buf = [0u8; 48];
             let ptr = cstr as *const u8;
             let mut ok = true;
@@ -673,13 +704,6 @@ fn rotate_by_quat(x: f32, y: f32, z: f32, qw: f32, qx: f32, qy: f32, qz: f32) ->
     let ty = 2.0 * (qz * x - qx * z);
     let tz = 2.0 * (qx * y - qy * x);
     (x + qw * tx + (qy * tz - qz * ty), y + qw * ty + (qz * tx - qx * tz), z + qw * tz + (qx * ty - qy * tx))
-}
-
-fn heading_from_quat(rw: f32, rx: f32, ry: f32, rz: f32) -> f32 {
-    let siny_cosp = 2.0 * (rw * ry + rx * rz);
-    let cosy_cosp = 1.0 - 2.0 * (rx * rx + ry * ry);
-    let yaw = siny_cosp.atan2(cosy_cosp);
-    (yaw / std::f32::consts::TAU).rem_euclid(1.0)
 }
 
 #[cfg(test)]

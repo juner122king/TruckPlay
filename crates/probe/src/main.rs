@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_MODE_DESC, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_SWAP_CHAIN_DESC, DXGI_SWAP_EFFECT_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGISwapChain,
+    DXGI_SWAP_CHAIN_DESC, DXGI_SWAP_EFFECT_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGISwapChain, IDXGISwapChain1,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
@@ -136,6 +136,7 @@ unsafe fn read_vtables(hwnd: HWND) -> Result<Vec<(&'static str, usize)>, String>
         let device = device.ok_or("no device")?;
         let context = context.ok_or("no context")?;
         let swapchain = swapchain.ok_or("no swap chain")?;
+        let swapchain1 = swapchain.cast::<IDXGISwapChain1>().map_err(|e| format!("IDXGISwapChain1: {e}"))?;
         let entry = |object: *mut core::ffi::c_void, slot: usize| *(*(object as *const *const usize)).add(slot);
         Ok(vec![
             ("create_texture2d", entry(device.as_raw(), VTBL_DEVICE_CREATE_TEXTURE2D)),
@@ -144,7 +145,7 @@ unsafe fn read_vtables(hwnd: HWND) -> Result<Vec<(&'static str, usize)>, String>
             ("om_set_render_targets", entry(context.as_raw(), VTBL_CONTEXT_OM_SET_RENDER_TARGETS)),
             ("om_set_render_targets_and_uavs", entry(context.as_raw(), VTBL_CONTEXT_OM_SET_RENDER_TARGETS_AND_UAVS)),
             ("present", entry(swapchain.as_raw(), VTBL_SWAPCHAIN_PRESENT)),
-            ("present1", entry(swapchain.as_raw(), VTBL_SWAPCHAIN1_PRESENT1)),
+            ("present1", entry(swapchain1.as_raw(), VTBL_SWAPCHAIN1_PRESENT1)),
             ("swapchain_vtable", *(swapchain.as_raw() as *const usize)),
         ])
     }

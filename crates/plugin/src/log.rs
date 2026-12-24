@@ -186,6 +186,16 @@ fn stop_catching_crashes() {
             let current = SetUnhandledExceptionFilter(before);
             if current.is_some_and(|filter| filter as usize != on_unhandled as *const () as usize) {
                 SetUnhandledExceptionFilter(current);
+                // Another DLL wrapped our filter and may chain into `on_unhandled`; pin `westplay.dll` so
+                // unloading cannot leave an outer exception filter jumping into unmapped code.
+                use windows::Win32::Foundation::HMODULE;
+                use windows::Win32::System::LibraryLoader::{
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
+                };
+                use windows::core::PCWSTR;
+                let mut module = HMODULE::default();
+                let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN;
+                let _ = GetModuleHandleExW(flags, PCWSTR(on_unhandled as *const () as *const u16), &mut module);
             }
         }
     }

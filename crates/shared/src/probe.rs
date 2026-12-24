@@ -61,11 +61,23 @@ pub fn locate(address: usize) -> Option<Located> {
     let mut module = HMODULE::default();
     let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
     // SAFETY: `address` is only looked up; the module found is loaded (its count left as it was), its header read
-    // in place and its path into a local.
+    // in place and its path into a local buffer (grown if truncated).
     unsafe {
         GetModuleHandleExW(flags, PCWSTR(address as *const u16), &mut module).ok()?;
-        let mut path = [0u16; 520];
-        let length = GetModuleFileNameW(Some(module), &mut path) as usize;
+        let mut path = vec![0u16; 520];
+        let length = loop {
+            let n = GetModuleFileNameW(Some(module), &mut path) as usize;
+            if n == 0 {
+                return None;
+            }
+            if n < path.len() {
+                break n;
+            }
+            if path.len() >= 32_768 {
+                return None;
+            }
+            path.resize(path.len() * 2, 0);
+        };
         let (stamp, size) = identity(module.0 as usize)?;
         Some(Located {
             module: String::from_utf16_lossy(&path[..length]),
@@ -130,14 +142,15 @@ pub fn parse(output: &str) -> Result<HashMap<String, Located>, String> {
     for text in output.lines().filter(|text| !text.trim().is_empty()) {
         let fields: Vec<&str> = text.trim_end_matches('\r').split('\t').collect();
         let [name, module, stamp, size, offset] = fields[..] else { return Err(format!("not a line of it: {text}")) };
-        let hex = |field: &str| u64::from_str_radix(field, 16).map_err(|_| format!("not a number: {text}"));
+        let hex_u32 = |field: &str| u32::from_str_radix(field, 16).map_err(|_| format!("not a u32: {text}"));
+        let hex_usize = |field: &str| usize::from_str_radix(field, 16).map_err(|_| format!("not an offset: {text}"));
         found.insert(
             name.to_owned(),
             Located {
                 module: module.to_owned(),
-                stamp: hex(stamp)? as u32,
-                size: hex(size)? as u32,
-                offset: hex(offset)? as usize,
+                stamp: hex_u32(stamp)?,
+                size: hex_u32(size)?,
+                offset: hex_usize(offset)?,
             },
         );
     }

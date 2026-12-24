@@ -37,7 +37,9 @@ pub fn update(speed: f32, paused: bool) {
     let Some(bridge) = bridge::get() else { return };
     let block = &bridge.typing;
     let selection = if bridge::screen_on() { block.selection.load(Ordering::Acquire) } else { 0 };
-    if selection == 0 && !TYPING.load(Ordering::Relaxed) && block.state.load(Ordering::Relaxed) == TypingState::Off as u32
+    if selection == 0
+        && !TYPING.load(Ordering::Relaxed)
+        && block.state.load(Ordering::Relaxed) == TypingState::Off as u32
     {
         return;
     }

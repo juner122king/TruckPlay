@@ -15,6 +15,7 @@ mod input;
 mod keybinds;
 mod keyboard;
 mod log;
+mod mem;
 mod mod_mount;
 mod motor_brake;
 mod navigation;
@@ -141,11 +142,10 @@ pub unsafe extern "system" fn scs_telemetry_shutdown() {
 /// # Safety
 /// As [`scs_telemetry_shutdown`].
 unsafe fn shutdown() {
-    // SAFETY: on the game's main thread, after a successful init; a detour still running on the render
-    // thread is given time to return below, before the plugin can be unloaded.
+    // SAFETY: on the game's main thread, after a successful init; hooks are removed first, then we wait for any
+    // in-flight render-thread detour to return before clearing trampolines, relays, and D3D COM state.
     unsafe {
         hooks::remove_all();
-        d3d::on_unload();
     }
     log!("hooks removed");
     if let Some(bridge) = bridge::get() {
@@ -165,10 +165,16 @@ unsafe fn shutdown() {
         bridge.plugin.cluster_page_views.store(0, std::sync::atomic::Ordering::Release);
         bridge.plugin.pointer.active.store(0, std::sync::atomic::Ordering::Release);
     }
-    // Give any render-thread call that is still inside a detour time to return before the DLL can be unloaded.
+    // Give any render-thread call that is still inside a detour time to return before releasing COM state & relays.
     std::thread::sleep(std::time::Duration::from_millis(100));
     // Ensure any background PE pre-scan thread has finished before DLL unload.
     navigation::join_prewarm();
+    // SAFETY: hooks were removed and the render-thread drain window elapsed; clearing trampolines/relays & D3D
+    // statics prevents leaks across `sdk unload` / `sdk reload`.
+    unsafe {
+        hooks::finish_unload();
+    }
+    d3d::on_unload();
     // The log's thread runs the plugin's code: stopped before the plugin can be unloaded.
     log::shutdown();
     log!("shutdown");

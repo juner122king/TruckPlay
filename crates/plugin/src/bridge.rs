@@ -62,11 +62,12 @@ pub fn host_alive() -> bool {
     let Some(bridge) = get() else { return false };
     let heartbeat = bridge.host.heartbeat.load(Ordering::Acquire);
     let now = tick_count_ms().max(1);
-    let seen = LAST_HEARTBEAT.load(Ordering::Relaxed);
+    let seen = LAST_HEARTBEAT.load(Ordering::Acquire);
     if heartbeat != seen {
         // The first value seen proves nothing: it may be left over from an app that has quit.
-        let prev = LAST_HEARTBEAT.swap(heartbeat, Ordering::AcqRel);
-        if prev != HEARTBEAT_UNSEEN && prev != heartbeat {
+        if LAST_HEARTBEAT.compare_exchange(seen, heartbeat, Ordering::AcqRel, Ordering::Acquire).is_ok()
+            && seen != HEARTBEAT_UNSEEN
+        {
             LAST_CHANGED_MS.store(now, Ordering::Release);
             return true;
         }

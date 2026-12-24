@@ -120,6 +120,12 @@ impl FrameSource {
         }
     }
 
+    /// Returns the last successfully synced `(generation, sequence)` pair (`(0, 0)` until opened & copied).
+    #[inline]
+    pub fn synced_version(&self) -> (u32, u64) {
+        if self.has_frame { (self.generation, self.last_sequence) } else { (self.generation, 0) }
+    }
+
     /// Returns the latest locally synchronized frame texture and its sequence number without touching any
     /// cross-process keyed mutex.
     #[inline]

@@ -128,9 +128,26 @@ static RUNNER: LazyLock<Mutex<Runner>> = LazyLock::new(|| Mutex::new(Runner::def
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static SYNTHETIC_VK: AtomicU32 = AtomicU32::new(0);
 static SYNTHETIC_DIK: AtomicU8 = AtomicU8::new(0);
-static PENDING_DIK: LazyLock<Mutex<VecDeque<(u8, bool)>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
+/// Hard cap on buffered DI8 synthetic events so profiles using `sys.keyboard` (which never poll DirectInput
+/// `GetDeviceData`) never accumulate unbounded memory or replay ancient keys.
+const MAX_PENDING_DIK: usize = 32;
+/// Unconsumed DI8 events older than this are expired so switching input modes never replays stale F7/Enter/Esc.
+const PENDING_DIK_TTL: Duration = Duration::from_secs(2);
+static PENDING_DIK: LazyLock<Mutex<VecDeque<(u8, bool, Instant)>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 static PENDING_DIK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static DIK_SEQ: AtomicU32 = AtomicU32::new(1);
+
+fn push_pending_dik(dik: u8, down: bool, now: Instant) {
+    let mut queue = PENDING_DIK.lock().unwrap_or_else(|e| e.into_inner());
+    while queue.front().is_some_and(|&(_, _, at)| now.saturating_duration_since(at) > PENDING_DIK_TTL) {
+        queue.pop_front();
+    }
+    while queue.len() >= MAX_PENDING_DIK {
+        queue.pop_front();
+    }
+    queue.push_back((dik, down, now));
+    PENDING_DIK_COUNT.store(queue.len(), Ordering::Release);
+}
 
 /// Called once per rendered frame from `d3d::on_present`. Accepts new bridge requests and advances any active
 /// synthetic key sequence. Idle frames skip `Instant::now()` and `RUNNER.lock()` entirely.
@@ -206,9 +223,7 @@ fn advance(now: Instant) {
             SYNTHETIC_VK.store(vk, Ordering::Release);
             SYNTHETIC_DIK.store(dik, Ordering::Release);
             if dik != 0 {
-                let mut queue = PENDING_DIK.lock().unwrap_or_else(|e| e.into_inner());
-                queue.push_back((dik, true));
-                PENDING_DIK_COUNT.store(queue.len(), Ordering::Release);
+                push_pending_dik(dik, true, now);
             }
             post_key(vk, true);
         }
@@ -216,9 +231,7 @@ fn advance(now: Instant) {
             SYNTHETIC_VK.store(0, Ordering::Release);
             SYNTHETIC_DIK.store(0, Ordering::Release);
             if dik != 0 {
-                let mut queue = PENDING_DIK.lock().unwrap_or_else(|e| e.into_inner());
-                queue.push_back((dik, false));
-                PENDING_DIK_COUNT.store(queue.len(), Ordering::Release);
+                push_pending_dik(dik, false, now);
             }
             post_key(vk, false);
         }
@@ -326,10 +339,14 @@ pub fn drain_dinput_events(max_events: usize) -> Vec<(u8, bool, u32)> {
     if max_events == 0 || PENDING_DIK_COUNT.load(Ordering::Acquire) == 0 {
         return Vec::new();
     }
+    let now = Instant::now();
     let mut queue = PENDING_DIK.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = Vec::new();
     while out.len() < max_events {
-        let Some((dik, down)) = queue.pop_front() else { break };
+        let Some((dik, down, at)) = queue.pop_front() else { break };
+        if now.saturating_duration_since(at) > PENDING_DIK_TTL {
+            continue;
+        }
         let seq = DIK_SEQ.fetch_add(1, Ordering::Relaxed);
         out.push((dik, down, seq));
     }
@@ -439,5 +456,23 @@ mod tests {
             Transition::KeyUp { vk: VK_DEFAULT_ENTER, dik: 0x1C }
         );
         assert!(!runner.is_busy());
+    }
+
+    #[test]
+    fn pending_dik_queue_is_bounded_and_expires_stale_events() {
+        let _ = drain_dinput_events(128);
+        let now = Instant::now();
+        // Pushing an already-expired event is pruned when drained or pushed over.
+        push_pending_dik(0x41, true, now - PENDING_DIK_TTL - Duration::from_secs(1));
+        assert!(drain_dinput_events(16).is_empty(), "stale event must not replay");
+
+        // Pushing beyond MAX_PENDING_DIK caps queue length without unbounded growth.
+        for i in 1..=(MAX_PENDING_DIK as u8 + 10) {
+            push_pending_dik(i, true, now);
+        }
+        let drained = drain_dinput_events(128);
+        assert_eq!(drained.len(), MAX_PENDING_DIK);
+        assert_eq!(drained.first().unwrap().0, 11);
+        assert_eq!(drained.last().unwrap().0, MAX_PENDING_DIK as u8 + 10);
     }
 }

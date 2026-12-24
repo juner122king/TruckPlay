@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use minhook::MinHook;
 use windows::Win32::Foundation::HMODULE;
@@ -20,12 +20,18 @@ use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN,
     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
 };
-use windows::Win32::System::Memory::{PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualProtect};
+use windows::Win32::System::Memory::{MEM_RELEASE, PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualFree, VirtualProtect};
 use windows::core::PCWSTR;
 
 use crate::log;
 
 static HOOK_TARGETS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// Saved `ORIG_*` atomic pointers for installed hooks, cleared in [`finish_unload`] once no detour can run.
+static HOOK_ORIGINALS: Mutex<Vec<&'static AtomicUsize>> = Mutex::new(Vec::new());
+/// Executable 64 KiB relay pages allocated by [`relay_near`], freed in [`finish_unload`] unless pinned.
+static RELAY_PAGES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// True when another layer hooked over ours and the DLL had to be pinned (trampolines/relays must stay alive).
+static MODULE_PINNED: AtomicBool = AtomicBool::new(false);
 
 /// The vtable entries swapped ([`hook_vtable`]): each entry's address, our detour, and what it held before.
 static VTABLE_HOOKS: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::new());
@@ -45,12 +51,18 @@ pub(crate) static VTABLE_TESTS: Mutex<()> = Mutex::new(());
 /// # Safety
 /// `target` is the start of a function in this process, and `detour` a function of the same signature that
 /// calls on through `original`; created disabled, on until [`enable_all`].
-pub unsafe fn hook(target: usize, detour: *mut c_void, original: &AtomicUsize, name: &str) -> Result<(), String> {
+pub unsafe fn hook(
+    target: usize,
+    detour: *mut c_void,
+    original: &'static AtomicUsize,
+    name: &str,
+) -> Result<(), String> {
     // SAFETY: a function and its detour of the same signature (the caller's contract).
     let trampoline = unsafe { MinHook::create_hook(target as *mut c_void, detour) }
         .map_err(|e| format!("create_hook {name}: {e:?}"))?;
     original.store(trampoline as usize, Ordering::Release);
     HOOK_TARGETS.lock().unwrap_or_else(|e| e.into_inner()).push(target);
+    HOOK_ORIGINALS.lock().unwrap_or_else(|e| e.into_inner()).push(original);
     log!("hooked {name} at {target:#x} in {}", module_of(target));
     Ok(())
 }
@@ -65,9 +77,12 @@ pub fn module_of(address: usize) -> String {
         if GetModuleHandleExW(flags, PCWSTR(address as *const u16), &mut module).is_err() {
             return "?".into();
         }
-        let mut path = [0u16; 260];
+        let mut path = [0u16; 520];
         let length = GetModuleFileNameW(Some(module), &mut path) as usize;
-        String::from_utf16_lossy(&path[..length])
+        if length == 0 {
+            return "?".into();
+        }
+        String::from_utf16_lossy(&path[..length.min(path.len())])
     }
 }
 
@@ -84,7 +99,7 @@ pub unsafe fn hook_vtable(
     vtable: usize,
     slot: usize,
     detour: *mut c_void,
-    original: &AtomicUsize,
+    original: &'static AtomicUsize,
     name: &str,
 ) -> Result<(), String> {
     let entry = vtable + slot * size_of::<usize>();
@@ -97,6 +112,7 @@ pub unsafe fn hook_vtable(
     // SAFETY: the entry, made writable for the one write and given its protection back.
     unsafe { write_entry(entry, detour as usize) }?;
     VTABLE_HOOKS.lock().unwrap_or_else(|e| e.into_inner()).push((entry, detour as usize, before));
+    HOOK_ORIGINALS.lock().unwrap_or_else(|e| e.into_inner()).push(original);
     log!(
         "hooked {name} in its vtable at {entry:#x} in {}, before it {before:#x} in {}",
         module_of(vtable),
@@ -146,19 +162,19 @@ pub unsafe fn enable_all() -> Result<(), String> {
 /// No detour may be running on another thread meanwhile, or run after (the caller waits for them to return
 /// before the plugin can be unloaded: `scs_telemetry_shutdown`).
 pub unsafe fn remove_all() {
-    // Hooked again over another's jump: its jump put back as it was, if ours is still there (else hooked over again
-    // since, which calls on into ours: the plugin stays loaded). MinHook's own hook on the function is left alone
-    // then: taking it out would write the function's first bytes back over the other's.
+    // Hooked again over another's jump: restore in LIFO order so chained patches unwind cleanly.
     let over: Vec<_> = OVER_JUMPS.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
-    for &(target, ours, before) in &over {
+    for &(target, ours, before) in over.iter().rev() {
         // SAFETY: a function this plugin patched, as when it was patched.
         if !unsafe { swap_first_bytes(target, ours, before) } {
             log!("a function at {target:#x} hooked over since ours: the plugin stays loaded");
+            MODULE_PINNED.store(true, Ordering::Release);
             pin_own_module();
         }
     }
     HOOK_TARGETS.lock().unwrap_or_else(|e| e.into_inner()).retain(|target| !over.iter().any(|&(t, _, _)| t == *target));
-    for (entry, detour, before) in VTABLE_HOOKS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+    let vtables: Vec<_> = VTABLE_HOOKS.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
+    for (entry, detour, before) in vtables.into_iter().rev() {
         // SAFETY: an entry this plugin swapped, read to see it's still ours.
         let now = unsafe { std::ptr::read_volatile(entry as *const usize) };
         // SAFETY: as when it was swapped.
@@ -168,6 +184,7 @@ pub unsafe fn remove_all() {
         // Hooked over by another since (it calls on into ours): ours can't be taken out from under it, so the plugin's
         // code stays loaded for good rather than be called once it's gone.
         log!("a vtable entry at {entry:#x} hooked over since ours: the plugin stays loaded");
+        MODULE_PINNED.store(true, Ordering::Release);
         let mut module = HMODULE::default();
         let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN;
         // SAFETY: our own detour's address, looked up to pin its module.
@@ -179,6 +196,25 @@ pub unsafe fn remove_all() {
             let _ = MinHook::disable_hook(target as *mut c_void);
             let _ = MinHook::remove_hook(target as *mut c_void);
         }
+    }
+}
+
+/// Finalizes unload after the render-thread drain window: clears saved trampoline atomics (preventing stale
+/// trampoline execution after MinHook freed them) and releases executable relay pages unless the DLL was pinned.
+///
+/// # Safety
+/// Must only be called after [`remove_all`] and after all in-flight detours have returned.
+pub unsafe fn finish_unload() {
+    if MODULE_PINNED.load(Ordering::Acquire) {
+        return;
+    }
+    for orig in HOOK_ORIGINALS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        orig.store(0, Ordering::Release);
+    }
+    for page in RELAY_PAGES.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        // SAFETY: `page` was allocated with `VirtualAlloc(..., MEM_COMMIT | MEM_RESERVE)` in `relay_near` and is
+        // no longer reachable by any hook.
+        let _ = unsafe { VirtualFree(page as *mut c_void, 0, MEM_RELEASE) };
     }
 }
 
@@ -209,24 +245,38 @@ pub fn jump_of(target: usize, bytes: [u8; 8]) -> Option<usize> {
 /// # Safety
 /// `target` is the start of a function in this process, and `detour` a function of the same signature that calls on
 /// through `original`.
-pub unsafe fn hook_over_jump(target: usize, detour: usize, original: &AtomicUsize, name: &str) -> Result<(), String> {
+pub unsafe fn hook_over_jump(
+    target: usize,
+    detour: usize,
+    original: &'static AtomicUsize,
+    name: &str,
+) -> Result<(), String> {
     // SAFETY: the function's code (the caller's contract).
     let before = unsafe { first_bytes(target) };
     let jump = jump_of(target, before).ok_or_else(|| format!("{name}: its first instruction isn't a plain jump"))?;
     // A jump of ours to `detour` from within reach of a 32-bit jump: `jmp [rip+0]` and the address after it.
     // SAFETY: memory of our own, made executable for the relay alone.
     let relay = unsafe { relay_near(target, detour) }.ok_or_else(|| format!("{name}: no memory near it"))?;
-    let rel = i32::try_from(relay as isize - (target as isize + 5)).map_err(|_| format!("{name}: too far"))?;
+    let Ok(rel) = i32::try_from(relay as isize - (target as isize + 5)) else {
+        // SAFETY: `relay` was just allocated by `relay_near` and never published.
+        let _ = unsafe { VirtualFree(relay as *mut c_void, 0, MEM_RELEASE) };
+        return Err(format!("{name}: too far"));
+    };
     let mut ours = before;
     ours[0] = 0xE9;
     ours[1..5].copy_from_slice(&rel.to_le_bytes());
-    // On through the other's hook, as the function did.
-    original.store(jump, Ordering::Release);
+    // Store before swapping so a concurrent thread entering `detour` immediately sees `jump`; restore on CAS failure.
+    let prev_original = original.swap(jump, Ordering::AcqRel);
     // SAFETY: the function's code, its first eight bytes swapped in one go.
     if !unsafe { swap_first_bytes(target, before, ours) } {
+        original.store(prev_original, Ordering::Release);
+        // SAFETY: CAS failed so `relay` is unreachable and can be freed immediately.
+        let _ = unsafe { VirtualFree(relay as *mut c_void, 0, MEM_RELEASE) };
         return Err(format!("{name}: changed while hooking it"));
     }
     OVER_JUMPS.lock().unwrap_or_else(|e| e.into_inner()).push((target, ours, before));
+    RELAY_PAGES.lock().unwrap_or_else(|e| e.into_inner()).push(relay);
+    HOOK_ORIGINALS.lock().unwrap_or_else(|e| e.into_inner()).push(original);
     log!("hooked {name} again at {target:#x}, in front of the hook in {} over ours", module_of(jump_end(jump)));
     Ok(())
 }
@@ -252,12 +302,17 @@ pub unsafe fn another_hook_at(target: usize) -> Option<usize> {
 /// Where a jump finally lands past a relay (`jmp [rip+n]`, as hooking tools put between a function and their code),
 /// for the log: whose hook it is.
 pub(crate) fn jump_end(at: usize) -> usize {
-    // SAFETY: read only if it's in a module or our memory says it's code; a relay's eight-byte address after it.
-    unsafe {
-        let bytes = std::ptr::read_unaligned(at as *const [u8; 6]);
-        if bytes[0] == 0xFF && bytes[1] == 0x25 {
-            let rel = i32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]);
-            return std::ptr::read_unaligned((at as isize + 6 + rel as isize) as *const usize);
+    if !crate::mem::is_readable_bytes(at, 6) {
+        return at;
+    }
+    // SAFETY: `is_readable_bytes(at, 6)` verified committed readable memory at `at`.
+    let bytes = unsafe { std::ptr::read_unaligned(at as *const [u8; 6]) };
+    if bytes[0] == 0xFF && bytes[1] == 0x25 {
+        let rel = i32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]);
+        let slot = at.wrapping_add_signed(6 + rel as isize);
+        if crate::mem::is_readable_bytes(slot, size_of::<usize>()) {
+            // SAFETY: `is_readable_bytes` verified committed readable memory at `slot`.
+            return unsafe { std::ptr::read_unaligned(slot as *const usize) };
         }
     }
     at
@@ -310,6 +365,8 @@ pub(crate) unsafe fn relay_near(near: usize, detour: usize) -> Option<usize> {
         }
         let page = page as usize;
         if page.abs_diff(near) > REACH {
+            // SAFETY: `page` was just allocated by `VirtualAlloc` above and is out of 32-bit jump range.
+            let _ = unsafe { VirtualFree(page as *mut c_void, 0, MEM_RELEASE) };
             continue;
         }
         let mut relay = [0u8; 14];

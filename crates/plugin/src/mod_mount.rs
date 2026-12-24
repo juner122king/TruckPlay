@@ -20,7 +20,6 @@ use std::ffi::{CString, c_char, c_void};
 use std::path::Path;
 
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 use windows::core::PCWSTR;
 
@@ -151,9 +150,9 @@ pub unsafe fn mount(game_id: &str) {
             log!("mod mount: already mounted in this game process");
             return;
         }
-        let Ok(module) = GetModuleHandleW(None) else { return };
-        let base = module.0 as usize;
-        let Some(found) = Image::of(base).as_ref().and_then(locate) else {
+        let Some(image) = Image::current_exe() else { return };
+        let base = image.base();
+        let Some(found) = locate(image) else {
             log!("mod mount: the game's mount isn't as read (another game version?): nothing mounted");
             return;
         };

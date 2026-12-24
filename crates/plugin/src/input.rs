@@ -80,10 +80,17 @@ thread_local! {
 }
 
 /// Runs `call` (a hooked DirectInput function's original), saying whether it's the outermost on this thread.
+/// Uses an RAII guard so `DIRECTINPUT_DEPTH` is restored even if `call` unwinds.
 fn outermost<T>(call: impl FnOnce() -> T) -> (T, bool) {
+    struct DepthGuard(u32);
+    impl Drop for DepthGuard {
+        fn drop(&mut self) {
+            DIRECTINPUT_DEPTH.with(|d| d.set(self.0));
+        }
+    }
     let depth = DIRECTINPUT_DEPTH.with(|depth| depth.replace(depth.get() + 1));
+    let _guard = DepthGuard(depth);
     let result = call();
-    DIRECTINPUT_DEPTH.with(|d| d.set(depth));
     (result, depth == 0)
 }
 

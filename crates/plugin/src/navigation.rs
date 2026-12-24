@@ -374,11 +374,9 @@ fn target(node: usize) -> Target {
 /// In the game's process (the plugin is loaded in it).
 unsafe fn locate() -> Option<Game> {
     let found = (|| {
-        // SAFETY: no name: the game's own executable, mapped for the process's life.
-        let base = unsafe { GetModuleHandleW(None) }.ok()?.0 as usize;
-        // SAFETY: `base` is the game's executable, as mapped.
-        let image = unsafe { Image::of(base) }?;
-        let (core, navigator, set_targets, find_node, targets) = find(&image)?;
+        let image = Image::current_exe()?;
+        let base = image.base();
+        let (core, navigator, set_targets, find_node, targets) = find(image)?;
         log!(
             "waypoint: game code found: core {:#x}, navigator +{navigator:#x}, set targets {:#x}, find node {:#x};              in the navigator: mode +{:#x}, route +{:#x}, avoid +{:#x}, waypoints +{:#x}",
             core - base,
@@ -430,29 +428,74 @@ pub(crate) struct Image {
 }
 
 impl Image {
+    /// Cached parsed PE layout of the current process's main executable (`eurotrucks2.exe` / `amtrucks.exe`),
+    /// avoiding repeated PE header walks across `navigation`, `mod_mount`, `semaphores`, `traffic`, `camera`,
+    /// and `motor_brake`.
+    pub(crate) fn current_exe() -> Option<&'static Self> {
+        static CURRENT: OnceLock<Option<Image>> = OnceLock::new();
+        CURRENT
+            .get_or_init(|| {
+                // SAFETY: current process main executable handle, mapped for the process's entire lifetime.
+                let base = unsafe { GetModuleHandleW(None) }.ok()?.0 as usize;
+                // SAFETY: `base` is the mapped PE image of the main executable.
+                unsafe { Image::of(base) }
+            })
+            .as_ref()
+    }
+
+    #[inline]
+    pub(crate) fn base(&self) -> usize {
+        self.base
+    }
+
     /// The image mapped at `base`: its code, its constants and its unwind table.
     ///
     /// # Safety
     /// `base` is the start of a module mapped in this process (a PE image), for as long as the `Image` lives.
     pub(crate) unsafe fn of(base: usize) -> Option<Self> {
-        // SAFETY: the PE headers lie at the start of the mapped image (the caller's contract), read as they lie.
+        if base == 0 {
+            return None;
+        }
+        // SAFETY: the PE DOS header (`0x40` bytes) lies at the start of the mapped image (the caller's contract).
         let u16_at = |at: usize| unsafe { (base as *const u8).add(at).cast::<u16>().read_unaligned() } as usize;
         // SAFETY: as above.
         let u32_at = |at: usize| unsafe { (base as *const u8).add(at).cast::<u32>().read_unaligned() } as usize;
+        // Validate DOS `"MZ"` magic and NT `"PE\0\0"` signature before reading section headers.
+        if u16_at(0) != 0x5A4D {
+            return None;
+        }
         let header = u32_at(0x3c);
+        if !(0x40..=0x10_0000).contains(&header) {
+            return None;
+        }
+        if u32_at(header) != 0x0000_4550 {
+            return None;
+        }
         let (count, optional) = (u16_at(header + 6), u16_at(header + 20));
+        if optional < 60 || count == 0 || count > 256 {
+            return None;
+        }
+        let size = u32_at(header + 24 + 56);
+        let sections_end = header.checked_add(24)?.checked_add(optional)?.checked_add(count.checked_mul(40)?)?;
+        if size == 0 || sections_end > size {
+            return None;
+        }
         let section = |name: &[u8]| {
             (0..count).find_map(|i| {
                 let at = header + 24 + optional + i * 40;
-                // SAFETY: a section header's name, within the headers the image maps.
+                // SAFETY: `sections_end <= size`, so each 40-byte section header lies within the mapped image.
                 let bytes = unsafe { std::slice::from_raw_parts((base + at) as *const u8, 8) };
-                bytes.starts_with(name).then(|| (base + u32_at(at + 12), u32_at(at + 8)))
+                if !bytes.starts_with(name) {
+                    return None;
+                }
+                let rva = u32_at(at + 12);
+                let len = u32_at(at + 8);
+                (rva.checked_add(len)? <= size).then_some((base + rva, len))
             })
         };
         Some(Image {
             base,
-            // The optional header's SizeOfImage.
-            size: u32_at(header + 24 + 56),
+            size,
             text: section(b".text\0")?,
             rdata: section(b".rdata\0")?,
             pdata: section(b".pdata\0"),

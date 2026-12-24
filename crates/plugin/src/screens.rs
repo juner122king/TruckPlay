@@ -87,6 +87,8 @@ impl State {
         self.frames = FrameSource::default();
         self.transparent = None;
         self.copy_strip = None;
+        LAST_SYNCED_GEN.store(0, Ordering::Release);
+        LAST_SYNCED_SEQ.store(0, Ordering::Release);
         true
     }
 }
@@ -96,6 +98,10 @@ struct Shared(State);
 unsafe impl Send for Shared {}
 
 static STATE: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared(State::default())));
+/// Lock-free mirror of the last synchronized cabin shared-texture `(generation, seq)` so idle `Present` calls
+/// skip `GetDevice`/`GetImmediateContext` and mutex acquisition altogether.
+static LAST_SYNCED_GEN: AtomicU32 = AtomicU32::new(0);
+static LAST_SYNCED_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Whether the bound render target looks like a screen UI target (worth inspecting the bound textures).
 static CURRENT_IS_CANDIDATE: AtomicBool = AtomicBool::new(false);
 /// Current game frame, advanced by `on_frame`.
@@ -552,17 +558,18 @@ pub unsafe fn on_set_shader_resources(context: *mut c_void, count: u32, views: *
                 continue;
             }
             let addr = bound as usize;
-            if kept_count != 0 && maybe_kept(addr, b0, b1) {
-                if let Some(slot) = KEPT_ADDRS[..kept_count].iter().position(|a| a.load(Ordering::Relaxed) == addr) {
-                    let tag = KEPT_TAGS[slot].load(Ordering::Acquire);
-                    match tag {
-                        1 => cab_drawn(),
-                        2 => parking_drawn(),
-                        t if t & 0x80 != 0 => crate::cluster::on_page_mark_drawn(u32::from(t & 0x7f)),
-                        _ => handle_kept_view(context, bound),
-                    }
-                    continue;
+            if kept_count != 0
+                && maybe_kept(addr, b0, b1)
+                && let Some(slot) = KEPT_ADDRS[..kept_count].iter().position(|a| a.load(Ordering::Relaxed) == addr)
+            {
+                let tag = KEPT_TAGS[slot].load(Ordering::Acquire);
+                match tag {
+                    1 => cab_drawn(),
+                    2 => parking_drawn(),
+                    t if t & 0x80 != 0 => crate::cluster::on_page_mark_drawn(u32::from(t & 0x7f)),
+                    _ => handle_kept_view(context, bound),
                 }
+                continue;
             }
             if !candidate {
                 continue;
@@ -953,9 +960,17 @@ pub unsafe fn sync_shared_frames(swapchain: *mut c_void) {
         return;
     }
     let Some(bridge) = bridge::get() else { return };
-    let want_cabin = bridge.host.screen_enabled.load(Ordering::Acquire) == 1 && !bridge::native_camera_active();
-    let want_cluster =
-        bridge.host.cluster_enabled.load(Ordering::Acquire) == 1 && telemetry::electric_enabled();
+    let host = &bridge.host;
+    let cabin_gen = host.frame_generation.load(Ordering::Acquire);
+    let cabin_seq = host.frame_seq.load(Ordering::Acquire);
+    let want_cabin = host.screen_enabled.load(Ordering::Acquire) == 1
+        && !bridge::native_camera_active()
+        && cabin_gen != 0
+        && (cabin_gen != LAST_SYNCED_GEN.load(Ordering::Relaxed)
+            || cabin_seq != LAST_SYNCED_SEQ.load(Ordering::Relaxed));
+    let want_cluster = host.cluster_enabled.load(Ordering::Acquire) == 1
+        && telemetry::electric_enabled()
+        && crate::cluster::needs_sync(host);
     if !want_cabin && !want_cluster {
         return;
     }
@@ -970,6 +985,9 @@ pub unsafe fn sync_shared_frames(swapchain: *mut c_void) {
             let mut guard = state();
             if guard.0.device == device_addr && !guard.0.screens.is_empty() {
                 guard.0.frames.sync(&device, &context);
+                let (g, s) = guard.0.frames.synced_version();
+                LAST_SYNCED_GEN.store(g, Ordering::Release);
+                LAST_SYNCED_SEQ.store(s, Ordering::Release);
             }
         }
         if want_cluster {
@@ -1044,6 +1062,7 @@ pub fn on_frame(frame: u64, game_shown: bool) {
     if !frame.is_multiple_of(300) {
         return;
     }
+    invalidate_caches();
     release_views();
     let mut state = state();
     let before = state.0.screens.len();
@@ -1059,6 +1078,30 @@ pub fn on_frame(frame: u64, game_shown: bool) {
 
 pub fn log_stats() {
     log!("screen textures in use: {}", state().0.screens.len());
+}
+
+/// Drops all held D3D11 COM references and resets view caches on plugin unload / `sdk reload`.
+pub fn on_unload() {
+    *state() = Shared(State::default());
+    {
+        let mut kept = kept_views();
+        kept.0.clear();
+        KEPT_COUNT.store(0, Ordering::Release);
+        for addr in &KEPT_ADDRS {
+            addr.store(0, Ordering::Relaxed);
+        }
+        for tag in &KEPT_TAGS {
+            tag.store(0, Ordering::Relaxed);
+        }
+        VIEW_BLOOM[0].store(0, Ordering::Release);
+        VIEW_BLOOM[1].store(0, Ordering::Release);
+    }
+    invalidate_caches();
+    LAST_SYNCED_GEN.store(0, Ordering::Release);
+    LAST_SYNCED_SEQ.store(0, Ordering::Release);
+    CURRENT_IS_CANDIDATE.store(false, Ordering::Release);
+    CURRENT_TARGET.store(0, Ordering::Release);
+    ON_SUPPORTED_TRUCK.store(false, Ordering::Release);
 }
 
 #[cfg(test)]
@@ -1151,5 +1194,26 @@ mod tests {
         assert_eq!(state.device, 0x2000);
         assert!(state.transparent.is_none());
         assert!(state.copy_strip.is_none());
+    }
+
+    #[test]
+    fn on_unload_resets_caches_and_sync_state_for_sdk_reload() {
+        LAST_SYNCED_GEN.store(7, Ordering::Release);
+        LAST_SYNCED_SEQ.store(99, Ordering::Release);
+        CURRENT_IS_CANDIDATE.store(true, Ordering::Release);
+        CURRENT_TARGET.store(0x1234, Ordering::Release);
+        ON_SUPPORTED_TRUCK.store(true, Ordering::Release);
+        VIEW_BLOOM[0].store(0xdead_beef, Ordering::Release);
+        KEPT_COUNT.store(2, Ordering::Release);
+
+        on_unload();
+
+        assert_eq!(LAST_SYNCED_GEN.load(Ordering::Acquire), 0);
+        assert_eq!(LAST_SYNCED_SEQ.load(Ordering::Acquire), 0);
+        assert!(!CURRENT_IS_CANDIDATE.load(Ordering::Acquire));
+        assert_eq!(CURRENT_TARGET.load(Ordering::Acquire), 0);
+        assert!(!ON_SUPPORTED_TRUCK.load(Ordering::Acquire));
+        assert_eq!(VIEW_BLOOM[0].load(Ordering::Acquire), 0);
+        assert_eq!(KEPT_COUNT.load(Ordering::Acquire), 0);
     }
 }

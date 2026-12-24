@@ -131,8 +131,7 @@ struct Placement {
 /// The game's heading (turns, 0..1: 0 north, which is −z, turning west, −x) of a rotation: the angle about
 /// the vertical turning the game's forward (−z) to where it faces.
 fn heading_of(p: &Placement) -> f32 {
-    let yaw = (2.0 * (p.w * p.qy + p.qx * p.qz)).atan2(1.0 - 2.0 * (p.qx * p.qx + p.qy * p.qy));
-    (yaw / std::f32::consts::TAU).rem_euclid(1.0)
+    crate::mem::heading_from_quat(p.w, p.qx, p.qy, p.qz)
 }
 
 /// Minimum interval between steady-state `Nearby` publishes (~30 Hz, matching the host's consumption cap).

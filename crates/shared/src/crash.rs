@@ -150,8 +150,13 @@ fn write_place_named(address: usize, line: &mut Line, short: bool) {
             let _ = write!(line, "{address:#x} (in no module)");
             return;
         }
-        let mut path = [0u16; 260];
-        let length = GetModuleFileNameW(Some(module), &mut path) as usize;
+        let mut path = [0u16; 520];
+        let raw_len = GetModuleFileNameW(Some(module), &mut path) as usize;
+        if raw_len == 0 {
+            let _ = write!(line, "{address:#x} (module+{:#x})", address.wrapping_sub(module.0 as usize));
+            return;
+        }
+        let length = raw_len.min(path.len());
         let name = if short {
             path[..length].iter().rposition(|&c| c == u16::from(b'\\') || c == u16::from(b'/')).map_or(0, |at| at + 1)
         } else {

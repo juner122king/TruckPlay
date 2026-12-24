@@ -140,6 +140,7 @@ impl ScsValue {
             SCS_VALUE_TYPE_U64 => self.u64() as i64,
             // SAFETY: the union is 40 bytes, 8-aligned (`[u64; 5]`); this plain type fits it and is valid for any bits.
             SCS_VALUE_TYPE_S64 => unsafe { (self.data() as *const i64).read() },
+            // SAFETY: same 40-byte 8-aligned union layout as `SCS_VALUE_TYPE_S64`.
             _ => unsafe { (self.data() as *const i64).read() },
         }
     }

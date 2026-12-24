@@ -73,6 +73,8 @@ impl State {
         self.frames = FrameSource::for_stream(StreamKind::Cluster);
         self.transparent = None;
         self.copy_strip = None;
+        LAST_SYNCED_GEN.store(0, Ordering::Release);
+        LAST_SYNCED_SEQ.store(0, Ordering::Release);
         true
     }
 }
@@ -82,6 +84,19 @@ struct Shared(State);
 unsafe impl Send for Shared {}
 
 static STATE: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared(State::default())));
+static LAST_SYNCED_GEN: AtomicU32 = AtomicU32::new(0);
+static LAST_SYNCED_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Fast lock-free check used at `Present` boundary before acquiring any D3D11 COM objects or locks.
+#[inline]
+pub fn needs_sync(host: &westplay_shared::HostBlock) -> bool {
+    let generation = host.cluster_generation.load(Ordering::Acquire);
+    if generation == 0 {
+        return false;
+    }
+    generation != LAST_SYNCED_GEN.load(Ordering::Relaxed)
+        || host.cluster_seq.load(Ordering::Acquire) != LAST_SYNCED_SEQ.load(Ordering::Relaxed)
+}
 
 static FRAME: AtomicU64 = AtomicU64::new(0);
 static LAST_CLUSTER_FRAME: AtomicU64 = AtomicU64::new(0);
@@ -248,7 +263,20 @@ pub unsafe fn sync_frame(device: &ID3D11Device, context: &ID3D11DeviceContext, d
     if guard.0.device == device_addr && !guard.0.textures.is_empty() {
         // SAFETY: caller guarantees live device/context on the render thread matching `guard.0.device`.
         unsafe { guard.0.frames.sync(device, context) };
+        let (g, s) = guard.0.frames.synced_version();
+        LAST_SYNCED_GEN.store(g, Ordering::Release);
+        LAST_SYNCED_SEQ.store(s, Ordering::Release);
     }
+}
+
+/// Drops all held D3D11 cluster COM references and resets sync tracking on plugin unload / `sdk reload`.
+pub fn on_unload() {
+    *state() = Shared(State::default());
+    LAST_SYNCED_GEN.store(0, Ordering::Release);
+    LAST_SYNCED_SEQ.store(0, Ordering::Release);
+    LAST_CLUSTER_FRAME.store(0, Ordering::Release);
+    LAST_PAGE.store(0, Ordering::Release);
+    CAB_WITHOUT_CLUSTER.store(0, Ordering::Release);
 }
 
 /// # Safety
