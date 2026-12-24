@@ -38,7 +38,7 @@
   // Notify Rust Outbox that this document is ready to receive commands & preferences
   post({ type: "ready" });
   void ns.checkStatus?.(true);
-  setInterval(() => {
-    void ns.checkStatus?.(false);
-  }, 5000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void ns.checkStatus?.(false);
+  });
 })();

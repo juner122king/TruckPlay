@@ -23,7 +23,7 @@ use std::path::Path;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 
 use crate::signin::{self, Confirming, Progress, SignInWindow};
-use crate::speakers::{self, Equalizer, Head, Speaker};
+use crate::speakers::{self, CabCache, Equalizer, Head, Speaker};
 use crate::webview::{self, OffscreenWebView, Stage};
 
 /// Apple Music's web player.
@@ -99,46 +99,6 @@ impl Command {
     fn for_page(&self) -> bool {
         !matches!(self, Command::Start | Command::SignIn)
     }
-}
-
-/// What the host tells Apple Music's page of the cab (never the cabin page's to send): the truck's speakers
-/// (`None`: as it is, a truck whose speakers aren't known), the driver's head, and the camera outside (its
-/// distance, metres; 0: not known). As YouTube's (youtube.rs).
-#[derive(Debug, PartialEq, serde::Serialize)]
-#[serde(tag = "action", rename_all = "camelCase")]
-enum Cab {
-    Speakers {
-        speakers: Option<Vec<Speaker>>,
-    },
-    Head {
-        #[serde(flatten)]
-        head: Head,
-    },
-    Outside {
-        on: bool,
-        distance: f32,
-    },
-    /// The player's tone (the cab's Settings › Sound): bass, mid and treble, dB each.
-    Equalizer {
-        #[serde(flatten)]
-        equalizer: Equalizer,
-    },
-    /// The music's spectrum wanted (the cab's Equalizer open) or not: the page says it as it plays.
-    Spectrum {
-        on: bool,
-    },
-}
-
-/// What the page was told last of the cab (sent again to a page that loaded anew): the truck's speakers (none:
-/// its sound as it is), and the speakers, head, camera and tone messages.
-#[derive(Debug, Default)]
-struct Told {
-    speakers: Option<Option<Vec<Speaker>>>,
-    head: Option<Head>,
-    camera: Option<(bool, f32)>,
-    equalizer: Option<Equalizer>,
-    spectrum: Option<bool>,
-    messages: [Option<String>; 5],
 }
 
 /// What the Music app asks Apple Music.
@@ -581,7 +541,7 @@ pub struct AppleMusic {
     /// its country changed or signed in, misses what was sent while it loaded).
     unanswered: RefCell<Unanswered>,
     /// The cab as the page was told it ([`AppleMusic::cab`]).
-    told: RefCell<Told>,
+    told: RefCell<CabCache>,
 }
 
 /// Questions asked of the page, by id, until answered (the latest `MOST`: the app gives up on older ones).
@@ -648,9 +608,9 @@ impl AppleMusic {
         })
     }
 
-    /// The truck's speakers (none: its sound plays as it is), the driver's head, and whether the camera is outside
-    /// the cab and how far (metres; 0: not known): the page is told the speakers as they change, the head as it moves,
-    /// the camera as it goes in or out or a quarter metre further, the tone as it's set and the spectrum as it's wanted (as YouTube's: youtube.rs).
+    /// The truck's speakers (none: its sound plays as it is), the driver's head, camera outside/distance,
+    /// tone, spectrum, and Lite mode, sent as a single incremental `{"action":"cab", ...}` delta.
+    #[allow(clippy::too_many_arguments)]
     pub fn cab(
         &self,
         speakers: Option<&[Speaker]>,
@@ -659,39 +619,11 @@ impl AppleMusic {
         distance: f32,
         equalizer: Equalizer,
         spectrum: bool,
+        lite: bool,
     ) -> windows::core::Result<()> {
-        let mut told = self.told.borrow_mut();
-        // The head first: the speakers' loudness is set from where it is as they're placed.
-        if told.head != Some(head) && head.is_sound() {
-            told.head = Some(head);
-            let message = serde_json::to_string(&Cab::Head { head }).unwrap_or_default();
-            told.messages[1] = Some(message.clone());
-            self.view.post_raw(&message)?;
-        }
-        if told.speakers.as_ref().map(Option::as_deref) != Some(speakers) {
-            let speakers = speakers.map(<[_]>::to_vec);
-            told.speakers = Some(speakers.clone());
-            let message = serde_json::to_string(&Cab::Speakers { speakers }).unwrap_or_default();
-            told.messages[0] = Some(message.clone());
-            self.view.post_raw(&message)?;
-        }
-        let camera = (outside, if outside { (distance * 4.0).round() / 4.0 } else { 0.0 });
-        if told.camera != Some(camera) && camera.1.is_finite() {
-            told.camera = Some(camera);
-            let message = serde_json::to_string(&Cab::Outside { on: camera.0, distance: camera.1 }).unwrap_or_default();
-            told.messages[2] = Some(message.clone());
-            self.view.post_raw(&message)?;
-        }
-        if told.equalizer != Some(equalizer) {
-            told.equalizer = Some(equalizer);
-            let message = serde_json::to_string(&Cab::Equalizer { equalizer }).unwrap_or_default();
-            told.messages[3] = Some(message.clone());
-            self.view.post_raw(&message)?;
-        }
-        if told.spectrum != Some(spectrum) {
-            told.spectrum = Some(spectrum);
-            let message = serde_json::to_string(&Cab::Spectrum { on: spectrum }).unwrap_or_default();
-            told.messages[4] = Some(message.clone());
+        if let Some(message) =
+            self.told.borrow_mut().message_if_changed(speakers, head, outside, distance, equalizer, spectrum, lite)
+        {
             self.view.post_raw(&message)?;
         }
         Ok(())
@@ -756,9 +688,9 @@ impl AppleMusic {
                 }
                 Some(Message::Timing(timing)) => reports.push(Report::Timing(timing)),
                 Some(Message::Ready) => {
-                    // A page loaded anew: the cab as it is (speakers, head, camera), and the questions it missed.
-                    for told in self.told.borrow().messages.iter().flatten() {
-                        let _ = self.view.post_raw(told);
+                    // A page loaded anew: the cab as it is (speakers, head, camera, tone, lite), and the questions it missed.
+                    if let Some(cab_msg) = self.told.borrow().full_message() {
+                        let _ = self.view.post_raw(&cab_msg);
                     }
                     for sent in self.unanswered.borrow().all() {
                         let _ = self.view.post_raw(&sent);
@@ -1125,7 +1057,7 @@ mod tests {
         music.command(&Command::Volume { percent: 2.0 }).unwrap();
         // Through a Scania S's speakers, heard from the driver's seat (the way the cab plays it).
         let head = Head { x: -0.47, y: 1.33, z: 0.32, heading: 0.0, pitch: 0.0 };
-        music.cab(speakers::in_truck("scania.s_2016"), head, false, 0.0, Equalizer::default(), false).unwrap();
+        music.cab(speakers::in_truck("scania.s_2016"), head, false, 0.0, Equalizer::default(), false, false).unwrap();
         music
             .command(&Command::Play {
                 id: Some(std::env::var("WESTPLAY_ALBUM").unwrap_or_else(|_| "albums:499332675".into())),
@@ -1158,27 +1090,34 @@ mod tests {
         }
     }
 
-    /// The page is told the cab as YouTube's is: the speakers by the host's own table, the head flat.
+    /// The page is told the cab via the shared `CabCache` delta protocol, and cannot forge cab commands.
     #[test]
     fn tells_the_page_the_cab() {
         let head = Head { x: 0.0, y: 0.3, z: 0.1, heading: 0.0, pitch: 0.0 };
-        assert_eq!(
-            serde_json::to_string(&Cab::Head { head }).unwrap(),
-            r#"{"action":"head","x":0.0,"y":0.3,"z":0.1,"heading":0.0,"pitch":0.0}"#
-        );
-        assert_eq!(
-            serde_json::to_string(&Cab::Speakers { speakers: None }).unwrap(),
-            r#"{"action":"speakers","speakers":null}"#
-        );
-        assert!(
-            serde_json::to_string(&Cab::Speakers { speakers: speakers::in_truck("scania.s_2016").map(<[_]>::to_vec) })
-                .unwrap()
-                .starts_with(r#"{"action":"speakers","speakers":[{"#)
-        );
-        assert_eq!(
-            serde_json::to_string(&Cab::Outside { on: true, distance: 6.25 }).unwrap(),
-            r#"{"action":"outside","on":true,"distance":6.25}"#
-        );
+        let mut cache = CabCache::default();
+        let initial = cache.message_if_changed(None, head, false, 0.0, Equalizer::default(), false, false).unwrap();
+        let val: serde_json::Value = serde_json::from_str(&initial).unwrap();
+        assert_eq!(val["action"], "cab");
+        assert!(val["speakers"].is_null());
+        assert_eq!(val["head"]["y"], serde_json::json!(0.3));
+        assert_eq!(val["lite"], serde_json::json!(false));
+
+        let with_speakers = cache
+            .message_if_changed(
+                speakers::in_truck("scania.s_2016"),
+                head,
+                true,
+                6.25,
+                Equalizer::default(),
+                false,
+                true,
+            )
+            .unwrap();
+        let val: serde_json::Value = serde_json::from_str(&with_speakers).unwrap();
+        assert!(val["speakers"].is_array());
+        assert_eq!(val["outside"], serde_json::json!(true));
+        assert_eq!(val["distance"], serde_json::json!(6.25));
+        assert_eq!(val["lite"], serde_json::json!(true));
         // Not the cabin page's to send.
         assert!(serde_json::from_str::<Command>(r#"{"action":"speakers","speakers":null}"#).is_err());
     }

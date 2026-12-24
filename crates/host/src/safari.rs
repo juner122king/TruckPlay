@@ -33,7 +33,7 @@ use webview2_com::{
 };
 use windows::core::{BOOL, HSTRING, Interface, PWSTR};
 
-use crate::speakers::{self, Equalizer, Head, Speaker};
+use crate::speakers::{self, CabCache, Equalizer, Head, Speaker};
 use crate::webview::{self, OffscreenWebView, Stage};
 
 /// Where the tabs' pictures are served to the cabin page (the tab overview's).
@@ -412,41 +412,28 @@ struct Tab {
 }
 
 /// What the cab was last told of the cab's sound, for each page (and a page loaded anew).
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Told {
-    speakers: Option<Option<Vec<Speaker>>>,
-    head: Option<Head>,
-    camera: Option<(bool, f32)>,
-    equalizer: Option<Equalizer>,
-    spectrum: Option<bool>,
+    cab: CabCache,
     level: Option<f64>,
-    messages: [Option<String>; 6],
+    level_message: Option<String>,
+}
+
+impl Told {
+    fn replay_to(&self, view: &OffscreenWebView) {
+        if let Some(msg) = self.cab.full_message() {
+            let _ = view.post_raw(&msg);
+        }
+        if let Some(msg) = &self.level_message {
+            let _ = view.post_raw(msg);
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, serde::Serialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 enum Cab {
-    Speakers {
-        speakers: Option<Vec<Speaker>>,
-    },
-    Head {
-        #[serde(flatten)]
-        head: Head,
-    },
-    Outside {
-        on: bool,
-        distance: f32,
-    },
-    Equalizer {
-        #[serde(flatten)]
-        equalizer: Equalizer,
-    },
-    Spectrum {
-        on: bool,
-    },
-    Level {
-        level: f64,
-    },
+    Level { level: f64 },
 }
 
 /// Where the tab shown is on the frame, for the mouse (page pixels) and its page, and where the cab covers it.
@@ -647,7 +634,7 @@ impl Safari {
                 if self.told.level != Some(level) {
                     self.told.level = Some(level);
                     let message = serde_json::to_string(&Cab::Level { level }).unwrap_or_default();
-                    self.told.messages[5] = Some(message.clone());
+                    self.told.level_message = Some(message.clone());
                     self.post_playing(&message);
                 }
             }
@@ -726,8 +713,9 @@ impl Safari {
         Ok(())
     }
 
-    /// The truck's speakers, the driver's head, the camera and the tone, told only to pages currently playing audio
-    /// (and replayed in full when a tab starts playing or reloads).
+    /// The truck's speakers, the driver's head, the camera, tone, spectrum, and Lite mode, told only to
+    /// pages currently playing audio (and replayed in full when a tab starts playing or reloads).
+    #[allow(clippy::too_many_arguments)]
     pub fn cab(
         &mut self,
         speakers: Option<&[Speaker]>,
@@ -736,43 +724,11 @@ impl Safari {
         distance: f32,
         equalizer: Equalizer,
         spectrum: bool,
+        lite: bool,
     ) {
-        let mut messages = Vec::new();
-        let told = &mut self.told;
-        // The head first: the speakers' loudness is set from where it is as they're placed.
-        if told.head != Some(head) && head.is_sound() {
-            told.head = Some(head);
-            let message = serde_json::to_string(&Cab::Head { head }).unwrap_or_default();
-            told.messages[1] = Some(message.clone());
-            messages.push(message);
-        }
-        if told.speakers.as_ref().map(Option::as_deref) != Some(speakers) {
-            let speakers = speakers.map(<[_]>::to_vec);
-            told.speakers = Some(speakers.clone());
-            let message = serde_json::to_string(&Cab::Speakers { speakers }).unwrap_or_default();
-            told.messages[0] = Some(message.clone());
-            messages.push(message);
-        }
-        let camera = (outside, if outside { (distance * 4.0).round() / 4.0 } else { 0.0 });
-        if told.camera != Some(camera) && camera.1.is_finite() {
-            told.camera = Some(camera);
-            let message = serde_json::to_string(&Cab::Outside { on: camera.0, distance: camera.1 }).unwrap_or_default();
-            told.messages[2] = Some(message.clone());
-            messages.push(message);
-        }
-        if told.equalizer != Some(equalizer) {
-            told.equalizer = Some(equalizer);
-            let message = serde_json::to_string(&Cab::Equalizer { equalizer }).unwrap_or_default();
-            told.messages[3] = Some(message.clone());
-            messages.push(message);
-        }
-        if told.spectrum != Some(spectrum) {
-            told.spectrum = Some(spectrum);
-            let message = serde_json::to_string(&Cab::Spectrum { on: spectrum }).unwrap_or_default();
-            told.messages[4] = Some(message.clone());
-            messages.push(message);
-        }
-        for message in messages {
+        if let Some(message) =
+            self.told.cab.message_if_changed(speakers, head, outside, distance, equalizer, spectrum, lite)
+        {
             self.post_playing(&message);
         }
     }
@@ -836,9 +792,7 @@ impl Safari {
                     // A page loaded anew: replay cab sound only if it plays (or once it starts playing),
                     // and clear per-document UI state.
                     if tab.playing {
-                        for told in self.told.messages.iter().flatten() {
-                            let _ = tab.view.post_raw(told);
-                        }
+                        self.told.replay_to(&tab.view);
                     }
                     tab.field = None;
                     tab.list = None;
@@ -926,9 +880,7 @@ impl Safari {
                     tab.playing = playing;
                     playing_changed = true;
                     if playing {
-                        for told in self.told.messages.iter().flatten() {
-                            let _ = tab.view.post_raw(told);
-                        }
+                        self.told.replay_to(&tab.view);
                     } else if shown_id != Some(tab.id) && !tab.suspended {
                         tab.view.try_suspend();
                         tab.suspended = true;

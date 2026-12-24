@@ -278,6 +278,7 @@ window.westplayCabSound = (media, say) => {
         through: null,
         muffle: null,
         limiter: null,
+        panners: [],
         wired: undefined,
       };
     }
@@ -327,6 +328,7 @@ window.westplayCabSound = (media, say) => {
     audio.meters = null;
     audio.through = null;
     audio.limiter = null;
+    audio.panners = [];
     audio.wired = wiredKey;
     const keep = (node) => (audio.nodes.push(node), node);
     // First of all, the tone.
@@ -456,6 +458,7 @@ window.westplayCabSound = (media, say) => {
           positionZ: z,
         }),
       );
+      audio.panners.push(panner);
       node.connect(panner);
       panner.connect(out);
     }
@@ -549,9 +552,21 @@ window.westplayCabSound = (media, say) => {
         muffle(cut);
       } catch {}
     },
+    lite(on) {
+      if (on === undefined) return;
+      const next = Boolean(on);
+      window.__WESTPLAY_LITE__ = next;
+      const model = next ? "equalpower" : "HRTF";
+      if (audio?.panners) {
+        for (const panner of audio.panners) {
+          if (panner.panningModel !== model) panner.panningModel = model;
+        }
+      }
+    },
     // Incremental partial update handler for combined `{"action":"cab", ...}` messages: omitted fields preserve state.
     apply(msg) {
       if (!msg || typeof msg !== "object") return;
+      if (msg.lite !== undefined) api.lite(msg.lite);
       if (msg.speakers !== undefined) api.speakers(msg.speakers);
       if (msg.head !== undefined) api.head(msg.head);
       if (msg.outside !== undefined || msg.distance !== undefined)

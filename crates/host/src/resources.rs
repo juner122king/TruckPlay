@@ -130,6 +130,12 @@ impl Resources {
         }
     }
 
+    /// Whether `app` is currently playing or starting playback (and thus needs live 20 Hz cab head updates).
+    pub fn is_audio_active(&self, app: App, now: Instant) -> bool {
+        let page = &self.pages[app as usize];
+        page.playing || page.playing_requested.is_some_and(|at| now.duration_since(at) < REQUEST_TIMEOUT)
+    }
+
     /// Passive updates never create an absent browser. Replies are bounded by the UI's existing timeout.
     pub fn command(&mut self, message: &Value, now: Instant) -> bool {
         let Some(app) = message["type"].as_str().and_then(App::from_message) else { return true };

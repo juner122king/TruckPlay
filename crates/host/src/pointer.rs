@@ -245,14 +245,13 @@ impl Pointer {
     pub fn remote_touch(
         &mut self,
         phase: crate::lan::Phase,
-        x: f32,
-        y: f32,
+        pos: [f32; 2],
         place: westplay_shared::PagePlace,
         webview: &OffscreenWebView,
         web: Option<WebArea<'_>>,
         now: Instant,
     ) {
-        let events = self.touch_events(phase, x, y, place);
+        let events = self.touch_events(phase, pos[0], pos[1], place);
         if !events.is_empty() {
             self.dispatch_events(events, webview, web, now);
         }

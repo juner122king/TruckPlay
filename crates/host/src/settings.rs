@@ -862,14 +862,39 @@ impl SettingsFile {
         })
     }
 
-    /// Writes the settings; a crash midway leaves the previous file intact.
+    /// Writes the settings atomically; serialized across threads with a unique temp filename and Windows
+    /// sharing-violation retry so concurrent saves from the companion and cabin never clobber or race on rename.
     pub fn save(&self, settings: &Settings) -> io::Result<()> {
+        use std::sync::Mutex;
+        static SAVE_LOCK: Mutex<()> = Mutex::new(());
+        static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+        let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let partial = self.path.with_extension("json.partial");
-        std::fs::write(&partial, to_json(settings))?;
-        std::fs::rename(partial, &self.path)
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let partial = self.path.with_extension(format!("json.{}.{seq}.partial", std::process::id()));
+        if let Err(err) = std::fs::write(&partial, to_json(settings)) {
+            let _ = std::fs::remove_file(&partial);
+            return Err(err);
+        }
+        let mut last_err = None;
+        for attempt in 0..8 {
+            match std::fs::rename(&partial, &self.path) {
+                Ok(()) => return Ok(()),
+                Err(err) if matches!(err.raw_os_error(), Some(5 | 32)) && attempt < 7 => {
+                    last_err = Some(err);
+                    std::thread::sleep(std::time::Duration::from_millis(10 * (attempt as u64 + 1)));
+                }
+                Err(err) => {
+                    let _ = std::fs::remove_file(&partial);
+                    return Err(err);
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&partial);
+        Err(last_err.unwrap_or_else(|| io::Error::other("rename failed")))
     }
 }
 
@@ -884,6 +909,17 @@ pub struct SharedSettings {
 impl SharedSettings {
     pub fn new(settings: Settings) -> Self {
         Self { current: RwLock::new(Arc::new(settings)), generation: AtomicU64::new(1) }
+    }
+
+    /// Atomically mutates the current settings under the write lock and returns the updated snapshot,
+    /// eliminating read-modify-write lost updates between the companion and cabin threads.
+    pub fn update(&self, mutate: impl FnOnce(&mut Settings)) -> Settings {
+        let mut guard = self.current.write().unwrap_or_else(|e| e.into_inner());
+        let mut next = (**guard).clone();
+        mutate(&mut next);
+        *guard = Arc::new(next.clone());
+        self.generation.fetch_add(1, Ordering::Release);
+        next
     }
 
     pub fn get_arc(&self) -> Arc<Settings> {
@@ -1201,5 +1237,39 @@ mod tests {
         shared.set(changed.clone());
         assert_ne!(shared.generation(), before);
         assert_eq!(shared.get(), changed);
+    }
+
+    #[test]
+    fn concurrent_settings_saves_leave_valid_file_and_no_partials() {
+        let dir = std::env::temp_dir().join(format!("westplay-settings-concurrent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = std::sync::Arc::new(SharedSettings::new(Settings::default()));
+        let mut handles = Vec::new();
+        for t in 0..4u32 {
+            let dir = dir.clone();
+            let shared = shared.clone();
+            handles.push(std::thread::spawn(move || {
+                let file = SettingsFile::in_dir(&dir);
+                for i in 0..10u32 {
+                    let next = shared.update(|s| {
+                        s.look.wallpaper = Some(format!("wp-{t}-{i}"));
+                    });
+                    file.save(&next).unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let loaded = SettingsFile::in_dir(&dir).load();
+        assert!(loaded.look.wallpaper.as_deref().is_some_and(|w| w.starts_with("wp-")));
+        let partials: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".partial"))
+            .collect();
+        assert!(partials.is_empty(), "leftover partial files: {partials:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

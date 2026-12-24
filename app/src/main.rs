@@ -304,130 +304,36 @@ fn set_westplay_open(open: bool, request: State<WestplayOpen>) {
     request.0.request(open);
 }
 
-/// Opens Google's sign-in for YouTube in a window on the desktop (the status then says when it's done).
-#[tauri::command]
-fn youtube_sign_in(accounts: State<Accounts>) {
-    accounts.0.youtube.request(AccountAction::SignIn);
+macro_rules! account_commands {
+    ($(($field:ident, $sign_in:ident, $sign_out:ident, $check:ident)),* $(,)?) => {
+        $(
+            #[tauri::command]
+            fn $sign_in(accounts: State<Accounts>) {
+                accounts.0.$field.request(AccountAction::SignIn);
+            }
+
+            #[tauri::command]
+            fn $sign_out(accounts: State<Accounts>) {
+                accounts.0.$field.request(AccountAction::SignOut);
+            }
+
+            #[tauri::command]
+            fn $check(accounts: State<Accounts>) {
+                accounts.0.$field.request(AccountAction::Check);
+            }
+        )*
+    };
 }
 
-/// Signs YouTube out.
-#[tauri::command]
-fn youtube_sign_out(accounts: State<Accounts>) {
-    accounts.0.youtube.request(AccountAction::SignOut);
-}
-
-/// Runs YouTube (hidden), so the status says whether it's signed in.
-#[tauri::command]
-fn youtube_check(accounts: State<Accounts>) {
-    accounts.0.youtube.request(AccountAction::Check);
-}
-
-#[tauri::command]
-fn bilibili_sign_in(accounts: State<Accounts>) {
-    accounts.0.bilibili.request(AccountAction::SignIn);
-}
-
-#[tauri::command]
-fn bilibili_sign_out(accounts: State<Accounts>) {
-    accounts.0.bilibili.request(AccountAction::SignOut);
-}
-
-#[tauri::command]
-fn bilibili_check(accounts: State<Accounts>) {
-    accounts.0.bilibili.request(AccountAction::Check);
-}
-
-#[tauri::command]
-fn ximalaya_sign_in(accounts: State<Accounts>) {
-    accounts.0.ximalaya.request(AccountAction::SignIn);
-}
-
-#[tauri::command]
-fn ximalaya_sign_out(accounts: State<Accounts>) {
-    accounts.0.ximalaya.request(AccountAction::SignOut);
-}
-
-#[tauri::command]
-fn ximalaya_check(accounts: State<Accounts>) {
-    accounts.0.ximalaya.request(AccountAction::Check);
-}
-
-#[tauri::command]
-fn douyin_sign_in(accounts: State<Accounts>) {
-    accounts.0.douyin.request(AccountAction::SignIn);
-}
-
-#[tauri::command]
-fn douyin_sign_out(accounts: State<Accounts>) {
-    accounts.0.douyin.request(AccountAction::SignOut);
-}
-
-#[tauri::command]
-fn douyin_check(accounts: State<Accounts>) {
-    accounts.0.douyin.request(AccountAction::Check);
-}
-
-#[tauri::command]
-fn hongguo_sign_in(accounts: State<Accounts>) {
-    accounts.0.hongguo.request(AccountAction::SignIn);
-}
-
-#[tauri::command]
-fn hongguo_sign_out(accounts: State<Accounts>) {
-    accounts.0.hongguo.request(AccountAction::SignOut);
-}
-
-#[tauri::command]
-fn hongguo_check(accounts: State<Accounts>) {
-    accounts.0.hongguo.request(AccountAction::Check);
-}
-
-#[tauri::command]
-fn netease_sign_in(accounts: State<Accounts>) {
-    accounts.0.netease.request(AccountAction::SignIn);
-}
-
-#[tauri::command]
-fn netease_sign_out(accounts: State<Accounts>) {
-    accounts.0.netease.request(AccountAction::SignOut);
-}
-
-#[tauri::command]
-fn netease_check(accounts: State<Accounts>) {
-    accounts.0.netease.request(AccountAction::Check);
-}
-
-#[tauri::command]
-fn qqmusic_sign_in(accounts: State<Accounts>) {
-    accounts.0.qqmusic.request(AccountAction::SignIn);
-}
-
-#[tauri::command]
-fn qqmusic_sign_out(accounts: State<Accounts>) {
-    accounts.0.qqmusic.request(AccountAction::SignOut);
-}
-
-#[tauri::command]
-fn qqmusic_check(accounts: State<Accounts>) {
-    accounts.0.qqmusic.request(AccountAction::Check);
-}
-
-/// Opens Apple's sign-in for Apple Music in a window on the desktop (the status then says when it's done).
-#[tauri::command]
-fn apple_music_sign_in(accounts: State<Accounts>) {
-    accounts.0.apple_music.request(AccountAction::SignIn);
-}
-
-/// Signs Apple Music out.
-#[tauri::command]
-fn apple_music_sign_out(accounts: State<Accounts>) {
-    accounts.0.apple_music.request(AccountAction::SignOut);
-}
-
-/// Runs Apple Music's web player (hidden), so the status says whether it's signed in.
-#[tauri::command]
-fn apple_music_check(accounts: State<Accounts>) {
-    accounts.0.apple_music.request(AccountAction::Check);
+account_commands! {
+    (youtube, youtube_sign_in, youtube_sign_out, youtube_check),
+    (bilibili, bilibili_sign_in, bilibili_sign_out, bilibili_check),
+    (ximalaya, ximalaya_sign_in, ximalaya_sign_out, ximalaya_check),
+    (douyin, douyin_sign_in, douyin_sign_out, douyin_check),
+    (hongguo, hongguo_sign_in, hongguo_sign_out, hongguo_check),
+    (netease, netease_sign_in, netease_sign_out, netease_check),
+    (qqmusic, qqmusic_sign_in, qqmusic_sign_out, qqmusic_check),
+    (apple_music, apple_music_sign_in, apple_music_sign_out, apple_music_check),
 }
 
 /// Where this run's `app.log` is (the About page): Documents\WestPlay\logs, or WestPlay's own data folder where
@@ -821,13 +727,28 @@ fn start_host(
                             let _ = status_events.emit("host-status", status);
                         }
                     }),
-                    // The cab's own Settings changed one (its wallpaper): kept, and the companion told.
-                    on_settings: Box::new(move |settings| {
-                        if let Err(error) = SettingsFile::in_dir(&settings_dir).save(settings) {
-                            westplay_host::log!("[settings] couldn't save the cab's change: {error}");
-                        }
-                        let _ = settings_events.emit("settings-changed", settings);
-                    }),
+                    // The cab's own Settings changed one (e.g. EQ, cluster design, wallpaper): persisted off the
+                    // 60 Hz STA thread via a coalescing saver worker so disk I/O never stalls capture or input.
+                    on_settings: {
+                        let (save_tx, save_rx) = std::sync::mpsc::channel::<Settings>();
+                        let save_dir = settings_dir.clone();
+                        let _ = std::thread::Builder::new().name("westplay-settings-save".into()).spawn(move || {
+                            let file = SettingsFile::in_dir(&save_dir);
+                            while let Ok(mut latest) = save_rx.recv() {
+                                // Coalesce rapid bursts (e.g. dragging an EQ slider) before writing to disk.
+                                while let Ok(newer) = save_rx.try_recv() {
+                                    latest = newer;
+                                }
+                                if let Err(error) = file.save(&latest) {
+                                    westplay_host::log!("[settings] couldn't save the cab's change: {error}");
+                                }
+                            }
+                        });
+                        Box::new(move |settings| {
+                            let _ = save_tx.send(settings.clone());
+                            let _ = settings_events.emit("settings-changed", settings);
+                        })
+                    },
                     customize_changed,
                 };
                 match westplay_host::run(config, stop) {

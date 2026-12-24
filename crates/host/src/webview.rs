@@ -56,22 +56,42 @@ static GPU_ARGUMENT: Mutex<Option<String>> = Mutex::new(None);
 /// ([`host_browsers`]).
 static BROWSERS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
-/// Keeps `webview`'s browser process among this process's ([`BROWSERS`]).
+/// Returns `true` if the Windows process `pid` is still running (`STILL_ACTIVE`).
+fn is_process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: `OpenProcess` handle is queried and immediately closed on the same path.
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(handle, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
+        let _ = CloseHandle(handle);
+        ok
+    }
+}
+
+/// Keeps `webview`'s browser process among this process's ([`BROWSERS`]), pruning exited PIDs first so recycled
+/// OS PIDs are never misattributed to WebView2 browsers.
 pub fn note_browser(webview: &ICoreWebView2) {
     let mut browser = 0;
     // SAFETY: a plain value written by the call.
     if unsafe { webview.BrowserProcessId(&mut browser) }.is_ok() && browser != 0 {
         let mut browsers = BROWSERS.lock().unwrap_or_else(|e| e.into_inner());
+        browsers.retain(|&pid| pid == browser || is_process_alive(pid));
         if !browsers.contains(&browser) {
             browsers.push(browser);
         }
     }
 }
 
-/// The WebView2 browser processes the host started (its WebViews' and sign-in windows'): any other WebView2
+/// The live WebView2 browser processes the host started (its WebViews' and sign-in windows'): any other WebView2
 /// browser of WestPlay's is the companion window's own.
 pub fn host_browsers() -> Vec<u32> {
-    BROWSERS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    let mut browsers = BROWSERS.lock().unwrap_or_else(|e| e.into_inner());
+    browsers.retain(|&pid| is_process_alive(pid));
+    browsers.clone()
 }
 
 /// Has the WebViews made from now on draw on the GPU this argument names (`None`: the one Windows lists
@@ -144,6 +164,17 @@ pub struct Stage {
 /// The page's size (width, height), as the stage has it now: the players keep their videos within it.
 pub type PageSize = Rc<Cell<(u32, u32)>>;
 
+thread_local! {
+    /// STA-thread shared WinRT `Compositor` created by the primary `Stage` and reused by `SignInWindow`
+    /// (avoiding spawning a redundant WinRT compositor per sign-in dialog).
+    static STA_COMPOSITOR: RefCell<Option<Compositor>> = const { RefCell::new(None) };
+}
+
+/// Returns the STA thread's active [`Compositor`] if a [`Stage`] has been created on this thread.
+pub(crate) fn current_compositor() -> Option<Compositor> {
+    STA_COMPOSITOR.with(|cell| cell.borrow().clone())
+}
+
 impl Stage {
     pub fn new(width: u32, height: u32) -> Result<Self, Error> {
         // Windows.UI.Composition needs a DispatcherQueue on this thread.
@@ -156,6 +187,7 @@ impl Stage {
             })?
         };
         let compositor = Compositor::new()?;
+        STA_COMPOSITOR.with(|cell| *cell.borrow_mut() = Some(compositor.clone()));
         Self::from_compositor(Some(dispatcher), compositor, width, height)
     }
 
@@ -311,11 +343,11 @@ impl OffscreenWebView {
             let _ = EnableWindow(host, false);
         }
 
-        // SAFETY: WebView2 writes a CoTaskMem string into `version`, read before it's dropped.
+        // SAFETY: WebView2 writes a CoTaskMem string into `version`; `take_pwstr` copies and calls `CoTaskMemFree`.
         let version = unsafe {
             let mut version = PWSTR::null();
             environment.BrowserVersionString(&mut version)?;
-            version.to_string()?
+            webview2_com::take_pwstr(version)
         };
         let composition = create_composition_controller(&environment.cast()?, host)?;
         let controller: ICoreWebView2Controller = composition.cast()?;
@@ -507,6 +539,54 @@ impl OffscreenWebView {
         // Not waited for, then: the cookie manager's way, at least started.
         // SAFETY: the WebView is alive as long as `self`, and so is the cookie manager it gives.
         unsafe { self.webview.cast::<ICoreWebView2_2>()?.CookieManager()?.DeleteAllCookies() }
+    }
+
+    /// Deletes cookies scoped strictly to `origins` (each a full `https://host/` URI) so signing out of one
+    /// service on the shared cabin WebView2 profile never clears sibling platforms' logins.
+    pub fn delete_cookies_for_origins(&self, origins: &[&str]) -> windows::core::Result<()> {
+        use webview2_com::GetCookiesCompletedHandler;
+        // SAFETY: the WebView is alive as long as `self`, and so is its COM cookie manager.
+        let manager = unsafe { self.webview.cast::<ICoreWebView2_2>()?.CookieManager()? };
+        for &origin in origins {
+            let asked = manager.clone();
+            let deleter = manager.clone();
+            let uri = HSTRING::from(origin);
+            let _ = GetCookiesCompletedHandler::wait_for_async_operation(
+                // SAFETY: `uri` lives through the call; WebView2 retains the handler until completion.
+                Box::new(move |handler| unsafe {
+                    asked.GetCookies(&uri, &handler).map_err(webview2_com::Error::WindowsError)
+                }),
+                Box::new(move |error, list| {
+                    error?;
+                    let Some(list) = list else { return Ok(()) };
+                    let mut count = 0;
+                    // SAFETY: `list` and `deleter` are live COM objects for the duration of the callback.
+                    unsafe {
+                        list.Count(&mut count)?;
+                        for index in 0..count {
+                            if let Ok(cookie) = list.GetValueAtIndex(index) {
+                                let _ = deleter.DeleteCookie(&cookie);
+                            }
+                        }
+                    }
+                    Ok(())
+                }),
+            );
+        }
+        // Perform one trailing round-trip on the first origin so Chromium's cookie store flushes pending deletes
+        // before the caller reloads the page.
+        if let Some(&first) = origins.first() {
+            let asked = manager.clone();
+            let uri = HSTRING::from(first);
+            let _ = GetCookiesCompletedHandler::wait_for_async_operation(
+                // SAFETY: `uri` lives through the call; WebView2 retains the handler until completion.
+                Box::new(move |handler| unsafe {
+                    asked.GetCookies(&uri, &handler).map_err(webview2_com::Error::WindowsError)
+                }),
+                Box::new(|error, _list| error),
+            );
+        }
+        Ok(())
     }
 
     /// Sets the cookie `name` (`value`) on `domain` for a year, secure, as a site's own page would: unless the
@@ -912,6 +992,10 @@ impl OffscreenWebView {
 
     pub(crate) fn media_due(&self, now: std::time::Instant) -> Vec<crate::resources::App> {
         self.resources.borrow_mut().due(now)
+    }
+
+    pub(crate) fn media_audio_active(&self, app: crate::resources::App, now: Instant) -> bool {
+        self.resources.borrow().is_audio_active(app, now)
     }
 
     pub(crate) fn resource_summary(&self, now: std::time::Instant) -> String {
@@ -1518,6 +1602,44 @@ mod tests {
         view.navigate("https://westplay.cookies/index.html").unwrap();
         pump(1.5);
         assert_eq!(view.evaluate("document.cookie").unwrap(), "\"\"", "a cookie outlived the sign-out");
+    }
+
+    /// Signing out of one shared-profile platform deletes only that platform's cookies and preserves sibling
+    /// platforms' cookies in the same WebView2 profile.
+    #[test]
+    #[ignore = "runs WebView2"]
+    fn deleting_one_origins_cookies_keeps_a_sibling_origins_in_the_same_profile() {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        // SAFETY: COM on this test's own thread, once, before anything uses it.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+        let root = std::env::temp_dir().join(format!("westplay-scoped-cookies-{}", std::process::id()));
+        let site = root.join("site");
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::write(site.join("index.html"), "<!doctype html><title>scoped</title>").unwrap();
+        let stage = Stage::new(320, 200).unwrap();
+        let view_a = OffscreenWebView::new(&stage, 320, 200, &root.join("profile")).unwrap();
+        let view_b = OffscreenWebView::in_environment(&stage, 320, 200, view_a.environment().clone()).unwrap();
+        view_a.map_folder("westplay.site-a", &site).unwrap();
+        view_b.map_folder("westplay.site-b", &site).unwrap();
+        let pump = |seconds: f64| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds);
+            while std::time::Instant::now() < until {
+                crate::pump_messages();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        view_a.navigate("https://westplay.site-a/index.html").unwrap();
+        view_b.navigate("https://westplay.site-b/index.html").unwrap();
+        pump(2.0);
+        view_a.evaluate("document.cookie = 'auth_a=1; max-age=3600; path=/'").unwrap();
+        view_b.evaluate("document.cookie = 'auth_b=2; max-age=3600; path=/'").unwrap();
+        pump(0.5);
+        view_a.delete_cookies_for_origins(&["https://westplay.site-a/"]).unwrap();
+        view_a.navigate("https://westplay.site-a/index.html").unwrap();
+        view_b.navigate("https://westplay.site-b/index.html").unwrap();
+        pump(1.5);
+        assert_eq!(view_a.evaluate("document.cookie").unwrap(), "\"\"", "site-a cookie was not cleared");
+        assert!(view_b.evaluate("document.cookie").unwrap().contains("auth_b=2"), "sibling site-b cookie was wiped");
     }
 
     /// The cab drawn on each of the PC's GPUs in turn (graphics.rs), in one profile, as when WestPlay moves

@@ -404,10 +404,7 @@ fn split_top_level_or(expr: &str) -> Vec<&str> {
 }
 
 fn parse_modifier_inputs(expr: &str, devices: &[JoyDeviceSpec; MAX_JOY_SLOTS]) -> Vec<DisplayInput> {
-    split_top_level_or(expr)
-        .into_iter()
-        .filter_map(|part| parse_single_input(part, devices))
-        .collect()
+    split_top_level_or(expr).into_iter().filter_map(|part| parse_single_input(part, devices)).collect()
 }
 
 fn parse_display_expr(expr: &str, devices: &[JoyDeviceSpec; MAX_JOY_SLOTS]) -> Vec<DisplayBranch> {

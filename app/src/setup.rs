@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
@@ -36,6 +36,8 @@ struct Inner {
     game: Arc<SetUpGame>,
     /// WestPlay's plugin, to install (`None`: this build of WestPlay has none).
     plugin: Option<PathBuf>,
+    /// Signaled during uninstall so `watch_installed_mods` exits cleanly instead of rewriting deleted files.
+    stop_mods_watch: (Mutex<bool>, Condvar),
 }
 
 impl SetupStore {
@@ -43,7 +45,13 @@ impl SetupStore {
     pub fn load(dir: &Path, app: &AppHandle) -> Self {
         let record = Record::load(dir);
         let game = Arc::new(SetUpGame::new(record.dirs()));
-        Self(Arc::new(Inner { dir: dir.to_path_buf(), record: Mutex::new(record), game, plugin: plugin_file(app) }))
+        Self(Arc::new(Inner {
+            dir: dir.to_path_buf(),
+            record: Mutex::new(record),
+            game,
+            plugin: plugin_file(app),
+            stop_mods_watch: (Mutex::new(false), Condvar::new()),
+        }))
     }
 
     /// The games set up, for the host.
@@ -63,6 +71,23 @@ impl Inner {
         record.save(&self.dir).map_err(|e| format!("Couldn't save WestPlay's setup: {e}"))?;
         self.game.set(record.dirs());
         Ok(())
+    }
+
+    fn stop_mods_watch(&self) {
+        let (lock, cvar) = &self.stop_mods_watch;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cvar.notify_all();
+    }
+
+    /// Sleeps up to `duration`, returning `true` immediately if [`stop_mods_watch`] was signaled.
+    fn wait_mods_watch(&self, duration: Duration) -> bool {
+        let (lock, cvar) = &self.stop_mods_watch;
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard {
+            return true;
+        }
+        let (guard, _) = cvar.wait_timeout(guard, duration).unwrap_or_else(|e| e.into_inner());
+        *guard
     }
 }
 
@@ -154,11 +179,7 @@ pub async fn setup_state(store: State<'_, SetupStore>, skip_scan: Option<bool>) 
         let fast = skip_scan.unwrap_or(false) && record.finished;
         let games = record.games();
         let game = record.game(Kind::Ets2).or_else(|| games.first().cloned());
-        let found: Vec<Game> = if fast {
-            games.clone()
-        } else {
-            Kind::ALL.into_iter().flat_map(game::find).collect()
-        };
+        let found: Vec<Game> = if fast { games.clone() } else { Kind::ALL.into_iter().flat_map(game::find).collect() };
         let outdated: Vec<GameInfo> = games
             .iter()
             .filter(|game| record.finished && is_update(record.version_of(game)))
@@ -362,12 +383,16 @@ fn build_mod(game: &Game) -> Result<(Vec<u8>, game_mod::Built, Vec<u64>), String
         .map(|path| path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into()))
         .collect();
     log!("setup: the mod: {} installed mods: {}", mods.len(), names.join(", "));
+    let opened_mods = tablet::open_mods(&mods);
+    let own_trucks = tablet::trucks(&files).unwrap_or_default();
     log!("setup: the mod: the installed mods' trucks for the tablet");
-    let (mod_trucks, apart) = tablet::mod_trucks_and_marks(&mods);
+    let (mod_trucks, apart) = tablet::mod_trucks_and_marks_from(&opened_mods);
     log!("setup: the mod: the trucks' dashboard scripts ({} of the mods' trucks' slots)", mod_trucks.len());
-    let marks = cab_mark::for_tablet(&files, &mods, &mod_trucks, &profiles_mods(game));
+    let marks =
+        cab_mark::for_tablet_with_opened(&files, &opened_mods, Some(&own_trucks), &mod_trucks, &profiles_mods(game));
     log!("setup: the mod: made");
-    let (bytes, built) = game_mod::build(&files, &mod_trucks, &marks).map_err(|e| e.to_string())?;
+    let (bytes, built) = game_mod::build_with_discovered(&files, Some(&own_trucks), &mod_trucks, &marks, None)
+        .map_err(|e| e.to_string())?;
     log!("setup: the mod: made, {} bytes", bytes.len());
     Ok((bytes, built, apart))
 }
@@ -435,7 +460,9 @@ pub fn watch_installed_mods(store: &SetupStore) {
         let mut was_running = false;
         let mut idle_ticks: u32 = 0;
         // Let cold boot finish launching Companion & Cabin WebView2 before scanning `.scs` mod archives.
-        std::thread::sleep(Duration::from_secs(4));
+        if inner.wait_mods_watch(Duration::from_secs(4)) {
+            return;
+        }
         loop {
             let force_full = was_running || idle_ticks >= 4;
             match look_at_mods(&inner, &mut looked, &mut dir_stamps, force_full) {
@@ -455,7 +482,9 @@ pub fn watch_installed_mods(store: &SetupStore) {
                     interval = (interval * 2).min(MODS_LOOK_MAX);
                 }
             }
-            std::thread::sleep(interval);
+            if inner.wait_mods_watch(interval) {
+                return;
+            }
         }
     };
     if let Err(error) = std::thread::Builder::new().name("westplay-mods".into()).spawn(watch) {
@@ -544,7 +573,8 @@ fn look_at_game_mods(
             return false;
         }
     };
-    let (mod_trucks, apart) = tablet::mod_trucks_and_marks(&mods);
+    let opened_mods = tablet::open_mods(&mods);
+    let (mod_trucks, apart) = tablet::mod_trucks_and_marks_from(&opened_mods);
     // The vehicles the tablet shows nothing in, as the installed mods have them now (the plugin reads them as the
     // truck changes).
     if let Some(dir) = ours.parent()
@@ -553,23 +583,22 @@ fn look_at_game_mods(
         log!("setup: the tablet's vehicles to keep it blank in not written: {error}");
     }
     let own = tablet::trucks(&files).unwrap_or_default();
-    let wanted: Vec<tablet::Spot> = own
-        .into_iter()
-        .chain(mod_trucks.iter().cloned())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let wanted: Vec<tablet::Spot> =
+        own.iter().chain(mod_trucks.iter()).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let present = tablet::trucks_in_mod(&ours);
+    // Discover vanilla full-LCD clusters once and share between freshness check and mod rebuild.
+    let clusters = cluster_mod::discover(&files);
     // The game's own screens as it has them now (a DLC installed since, as the Coaches DLC's coaches, or a script a
     // game update changed).
-    let game_screens_current = game_mod::game_screens_current(&files, &ours);
-    let marks = cab_mark::for_tablet(&files, &mods, &mod_trucks, &profiles_mods(game));
+    let game_screens_current = game_mod::game_screens_current_with_clusters(&files, &ours, &clusters);
+    let marks = cab_mark::for_tablet_with_opened(&files, &opened_mods, Some(&own), &mod_trucks, &profiles_mods(game));
     let marks_current = cab_mark::current(&marks, &ours);
     if wanted != present || !game_screens_current || !marks_current {
         if !game_screens_current {
             log!("setup: the game's screens in WestPlay's mod aren't as the game has them (a DLC since, an update)");
         }
-        let made = game_mod::build(&files, &mod_trucks, &marks).map_err(|error| error.to_string());
+        let made = game_mod::build_with_discovered(&files, Some(&own), &mod_trucks, &marks, Some(clusters))
+            .map_err(|error| error.to_string());
         let made = made.and_then(|(bytes, built)| {
             let dir = ours.parent().ok_or("no folder")?;
             game_mod::install(&bytes, dir, game.kind).map_err(|error| error.to_string())?;
@@ -808,9 +837,17 @@ const IN_USE_FOR: std::time::Duration = std::time::Duration::from_secs(20);
 /// use until WestPlay ends (the companion's own browser data, the logs), and anything still held here.
 #[tauri::command]
 pub async fn remove_data(keep: bool, app: AppHandle, store: State<'_, SetupStore>) -> Result<(), String> {
-    let config = store.0.dir.clone();
+    let inner = store.0.clone();
+    let config = inner.dir.clone();
     let data = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     blocking(move || {
+        // Stop background mod watcher and clear in-memory setup record before removing files on disk.
+        inner.stop_mods_watch();
+        {
+            let mut record = inner.record.lock().unwrap_or_else(|e| e.into_inner());
+            *record = Record::default();
+            inner.game.set(Vec::new());
+        }
         crate::stop_host(&app);
         let until = std::time::Instant::now() + IN_USE_FOR;
         let kept = |path: &Path| {

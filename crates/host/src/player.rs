@@ -173,9 +173,7 @@ impl PlayerWatch {
                 // The profile's options and keybinds are saved apart from its saves.
                 let options = stamped.as_ref().and_then(|(_, path)| profile_config(path));
                 let options_written = options.as_deref().and_then(|file| std::fs::metadata(file).ok()?.modified().ok());
-                let controls_path = stamped
-                    .as_ref()
-                    .and_then(|(_, path)| profile_controls(path, documents.as_deref()));
+                let controls_path = stamped.as_ref().and_then(|(_, path)| profile_controls(path, documents.as_deref()));
                 let controls_written =
                     controls_path.as_deref().and_then(|file| std::fs::metadata(file).ok()?.modified().ok());
 
@@ -203,11 +201,7 @@ impl PlayerWatch {
                             let display_bindings =
                                 controls_text.as_deref().map(parse_display_bindings).unwrap_or_default();
                             if let Some(cp) = &controls_path {
-                                log!(
-                                    "cluster: display bindings from {}: {}",
-                                    cp.display(),
-                                    display_bindings.summary()
-                                );
+                                log!("cluster: display bindings from {}: {}", cp.display(), display_bindings.summary());
                             }
                             let game_lang = documents.as_deref().and_then(game_language);
                             // Refresh EconomyCatalog and UsedTruckDefResolver if game, active mods, or resolved language changed.
@@ -649,7 +643,8 @@ uset g_lang_init \"tr_tr\"
         let steam_controls = docs_dir.join("steam_profiles/ABCD/controls.sii");
         std::fs::create_dir_all(save_path.parent().unwrap()).unwrap();
         std::fs::create_dir_all(steam_controls.parent().unwrap()).unwrap();
-        std::fs::write(save_path.parent().unwrap().parent().unwrap().parent().unwrap().join("profile.sii"), "").unwrap();
+        std::fs::write(save_path.parent().unwrap().parent().unwrap().parent().unwrap().join("profile.sii"), "")
+            .unwrap();
         std::fs::write(&steam_controls, "SiiNunit { }").unwrap();
 
         assert_eq!(super::profile_controls(&save_path, Some(&docs_dir)), Some(steam_controls));

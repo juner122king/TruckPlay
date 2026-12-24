@@ -145,9 +145,11 @@ pub enum Lock {
 /// What `AcquireSync`'s result means.
 fn lock_of(hr: i32) -> Lock {
     const WAIT_ABANDONED: i32 = 0x80;
+    const DXGI_ERROR_DEVICE_REMOVED: i32 = 0x887A_0005_u32 as i32;
+    const DXGI_ERROR_DEVICE_RESET: i32 = 0x887A_0007_u32 as i32;
     match hr {
         0 => Lock::Held,
-        WAIT_ABANDONED => Lock::Abandoned,
+        WAIT_ABANDONED | DXGI_ERROR_DEVICE_REMOVED | DXGI_ERROR_DEVICE_RESET => Lock::Abandoned,
         _ => Lock::Busy,
     }
 }
@@ -171,8 +173,10 @@ mod tests {
         // WAIT_TIMEOUT, a success code: busy.
         assert_eq!(lock_of(0x102), Lock::Busy);
         assert_eq!(lock_of(0x80), Lock::Abandoned);
-        // DXGI_ERROR_DEVICE_REMOVED and friends: not ours to recover here (the pipeline is rebuilt for the
-        // game's GPU anyway).
-        assert_eq!(lock_of(0x887A0005u32 as i32), Lock::Busy);
+        // GPU driver TDR reset / removal must trigger shared-frame pipeline rebuild rather than stalling forever.
+        assert_eq!(lock_of(0x887A_0005_u32 as i32), Lock::Abandoned);
+        assert_eq!(lock_of(0x887A_0007_u32 as i32), Lock::Abandoned);
+        // Unrelated transient error codes remain Busy.
+        assert_eq!(lock_of(0x8000_4005_u32 as i32), Lock::Busy);
     }
 }

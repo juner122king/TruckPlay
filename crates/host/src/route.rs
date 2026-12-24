@@ -526,7 +526,9 @@ fn read_target_entries(memory: &impl Memory, array: usize, count: usize) -> Opti
     if !memory.read(array, &mut raw) {
         return None;
     }
-    raw.chunks_exact(WAYPOINT_SIZE)
+    raw.as_chunks::<WAYPOINT_SIZE>()
+        .0
+        .iter()
         .map(|entry| {
             let pointer = u64::from_le_bytes(entry[WAYPOINT_NODE..WAYPOINT_NODE + 8].try_into().unwrap()) as usize;
             let mut map_node = [0u8; MAP_NODE_SIZE];
@@ -917,8 +919,10 @@ pub(crate) fn cached_exe_layouts(exe: &Path) -> (Option<Layout>, Option<crate::w
     scanned
 }
 
+type PeSection = (usize, Vec<u8>);
+
 /// Parses PE section table headers from the start of `exe` and reads only the sections named in `names`.
-fn read_pe_sections(exe: &Path, names: &[&[u8]]) -> Option<Vec<Option<(usize, Vec<u8>)>>> {
+fn read_pe_sections(exe: &Path, names: &[&[u8]]) -> Option<Vec<Option<PeSection>>> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(exe).ok()?;
     let mut header_buf = vec![0u8; 4096];

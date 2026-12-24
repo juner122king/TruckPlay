@@ -92,7 +92,9 @@
   const toFrames = (message) => {
     const action = message?.action;
     if (isTop && action) {
-      if (
+      if (action === "cab") {
+        latestDown.cab = { ...(latestDown.cab ?? { action: "cab" }), ...message };
+      } else if (
         action === "speakers" ||
         action === "head" ||
         action === "outside" ||
@@ -265,6 +267,7 @@
       if (current) cab.tick();
     }, 250);
   const CAB = {
+    cab: (data) => cab?.apply(data),
     speakers: (data) => cab?.speakers(data.speakers),
     head: (data) => cab?.head(data),
     outside: (data) => cab?.outside(data.on, data.distance),
@@ -300,6 +303,7 @@
         framesPlaying.set(event.source, nowPlaying);
         if (nowPlaying && !wasPlaying) {
           for (const key of [
+            "cab",
             "speakers",
             "equalizer",
             "outside",
@@ -588,7 +592,6 @@
     addEventListener("transitionend", lookSoon, true);
     document.addEventListener("DOMContentLoaded", theme);
     window.addEventListener("load", theme);
-    setInterval(theme, 1000);
 
     // The cab turned light or dark (its headlights, its time of day, the player): the page sees it at once as the
     // system's (`prefers-color-scheme`); one that doesn't follow it as it runs (one that chose its colours as it
@@ -629,13 +632,26 @@
     };
     window.visualViewport?.addEventListener("resize", scale);
     window.addEventListener("load", scale);
-    setInterval(scale, 1000);
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) {
+    let pollTimer = 0;
+    const syncPollTimer = () => {
+      if (document.hidden) {
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = 0;
+        }
+      } else {
         theme();
         scale();
+        if (!pollTimer) {
+          pollTimer = setInterval(() => {
+            theme();
+            scale();
+          }, 1000);
+        }
       }
-    });
+    };
+    document.addEventListener("visibilitychange", syncPollTimer);
+    syncPollTimer();
     // Ready (a page loaded anew: the host tells it the cab again), and its site (the width its pages need).
     host?.postMessage({ ready: true, site: location.host });
   }

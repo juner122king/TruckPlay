@@ -32,6 +32,8 @@ mod lyrics;
 mod map_process;
 mod map_tasks;
 pub mod maps;
+mod media_common;
+mod media_hub;
 mod music_folder;
 mod netease;
 mod performance;
@@ -429,7 +431,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut mobile_enabled = false;
     let mut lan: Option<lan::Lan> = None;
     let mut tap = None;
+    let mut tap_idle_since: Option<Instant> = None;
     let mut cluster_tap = None;
+    let mut cluster_tap_idle_since: Option<Instant> = None;
     let mut last_cluster_mobile_at: Option<Instant> = None;
     let mut remote_pointer: Option<Pointer> = None;
     let mut remote_session = 0;
@@ -508,78 +512,12 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut route_stops_message: Option<String> = None;
     // Whether the player's keyboard types into the page's field, as last told to the page.
     let mut typing_state: Option<westplay_shared::TypingState> = None;
-    // YouTube's player, while the page uses it, and how it last played (sent again when the page reloads).
-    let mut youtube: Option<youtube::YouTube> = None;
-    // Whether the game's camera is outside the cab (YouTube's sound muffled then), and the player's camera
+    // Whether the game's camera is outside the cab (media sound muffled then), and the player's camera
     // settings in the game (it turns with the steering).
     let mut camera = camera::Camera::default();
     let mut game_settings = game_settings::GameSettings::new();
-    let mut youtube_message: Option<String> = None;
-    // Whether YouTube's page is signed in (and the picture for it), as last told: sent again to a reloaded
-    // page. Only in memory, never kept.
-    let mut youtube_account_message: Option<String> = None;
-    // Whether YouTube's video was playing at its last report: a video that stops to buffer is logged.
-    let mut youtube_was_playing = false;
-    // The picture not over YouTube's page last logged, and its video: logged as it changes, not every report.
-    let mut youtube_picture: Option<(Option<String>, String)> = None;
-    // Each player's playing, for the log (play_log.rs).
-    let mut youtube_log = play_log::PlayLog::new("youtube");
-    // A video loading too long: the log says why, as the page reads it.
-    let mut youtube_stuck = play_log::Stuck::default();
-    let mut apple_music_log = play_log::PlayLog::new("apple music");
-    let mut bilibili_log = play_log::PlayLog::new("bilibili");
-    let mut ximalaya_log = play_log::PlayLog::new("ximalaya");
-    let mut douyin_log = play_log::PlayLog::new("douyin");
-    let mut hongguo_log = play_log::PlayLog::new("hongguo");
-    let mut netease_log = play_log::PlayLog::new("netease");
-    let mut qqmusic_log = play_log::PlayLog::new("qqmusic");
-    let (mut youtube_window_open, mut youtube_confirming) = (false, false);
-    // Apple Music's web player.
-    let mut apple_music: Option<apple_music::AppleMusic> = None;
-    let mut apple_music_state: Option<apple_music::State> = None;
-    let (mut apple_music_window_open, mut apple_music_confirming) = (false, false);
-    let mut apple_music_playback: Option<String> = None;
-    // Bilibili's web player.
-    let mut bilibili: Option<bilibili::Bilibili> = None;
-    let mut bilibili_state: Option<bilibili::State> = None;
-    let (mut bilibili_window_open, bilibili_confirming) = (false, false);
-    let mut bilibili_playback: Option<String> = None;
-    // Ximalaya's web player.
-    let mut ximalaya: Option<ximalaya::Ximalaya> = None;
-    let mut ximalaya_state: Option<ximalaya::State> = None;
-    let (mut ximalaya_window_open, ximalaya_confirming) = (false, false);
-    let mut ximalaya_playback: Option<String> = None;
-    let mut ximalaya_last_error: Option<String> = None;
-    // Douyin's web player.
-    let mut douyin: Option<douyin::Douyin> = None;
-    let mut douyin_state: Option<douyin::State> = None;
-    let (mut douyin_window_open, douyin_confirming) = (false, false);
-    let mut douyin_playback: Option<String> = None;
-    // Hongguo's web player.
-    let mut hongguo: Option<hongguo::Hongguo> = None;
-    let mut hongguo_state: Option<hongguo::State> = None;
-    let (mut hongguo_window_open, hongguo_confirming) = (false, false);
-    let mut hongguo_playback: Option<String> = None;
-    // NetEase Cloud Music's web player.
-    let mut netease: Option<netease::Netease> = None;
-    let mut netease_state: Option<netease::State> = None;
-    let (mut netease_window_open, netease_confirming) = (false, false);
-    let mut netease_playback: Option<String> = None;
-    // QQ Music's web player.
-    let mut qqmusic: Option<qqmusic::Qqmusic> = None;
-    let mut qqmusic_state: Option<qqmusic::State> = None;
-    let (mut qqmusic_window_open, qqmusic_confirming) = (false, false);
-    let mut qqmusic_playback: Option<String> = None;
-    // Player's own player (music_folder.rs), while the page uses it, and what it last said played.
-    let mut music_player: Option<music_folder::Player> = None;
-    let mut music_player_playback: Option<String> = None;
-    let mut music_player_log = play_log::PlayLog::new("player");
-    // Safari's pages (safari.rs), while the page uses them, and what each tab last said (sent again when the page
-    // reloads) and whether any plays.
-    let mut safari: Option<safari::Safari> = None;
-    let mut safari_tabs: std::collections::BTreeMap<u32, String> = std::collections::BTreeMap::new();
-    let mut safari_playing = false;
-    let mut safari_idle_since: Option<Instant> = None;
+    // Unified controller for all 9 hidden media WebViews and Safari browser tabs.
+    let mut media = media_hub::MediaHub::new();
     let mut cab_idle_since: Option<Instant> = None;
     let mut cab_suspended = false;
     // The settings generation last applied (`None`: apply them once at startup).
@@ -589,6 +527,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut recover_fps_windows: u8 = 0;
     let mut auto_degraded = false;
     let mut last_cab_update = Instant::now();
+    let mut last_cab_lite: Option<bool> = None;
+    let mut last_cab_spectrum: Option<bool> = None;
     // Each keybind's presses the page was told of (`PluginBlock::keybind_presses`).
     let mut keybind_presses =
         bridge.bridge().plugin.keybind_presses.each_ref().map(|count| count.load(Ordering::Acquire));
@@ -602,30 +542,6 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut gpu_changed = false;
     let mut game_liveness = Liveness::default();
     let mut last_resource_check = Instant::now();
-    // Keep controller presence and sign-in protection consistent at every synchronization point.
-    // Expand here rather than retaining borrows of controllers that the loop creates and releases.
-    macro_rules! sync_media_resources {
-        ($now:expr) => {
-            webview.media_sync(
-                &[
-                    (resources::App::Youtube, youtube.is_some(), youtube_window_open || youtube_confirming),
-                    (
-                        resources::App::AppleMusic,
-                        apple_music.is_some(),
-                        apple_music_window_open || apple_music_confirming,
-                    ),
-                    (resources::App::Bilibili, bilibili.is_some(), bilibili_window_open || bilibili_confirming),
-                    (resources::App::Ximalaya, ximalaya.is_some(), ximalaya_window_open || ximalaya_confirming),
-                    (resources::App::Douyin, douyin.is_some(), douyin_window_open || douyin_confirming),
-                    (resources::App::Hongguo, hongguo.is_some(), hongguo_window_open || hongguo_confirming),
-                    (resources::App::Netease, netease.is_some(), netease_window_open || netease_confirming),
-                    (resources::App::Qqmusic, qqmusic.is_some(), qqmusic_window_open || qqmusic_confirming),
-                    (resources::App::Player, music_player.is_some(), false),
-                ],
-                $now,
-            );
-        };
-    }
     while !stop.load(Ordering::Relaxed) {
         pump_messages();
         let now = Instant::now();
@@ -740,21 +656,25 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
         if let Some(design) = selected_design {
-            let mut settings = config.settings.get();
-            if settings.cluster.active_design != design {
-                settings.cluster.active_design = design;
+            let mut changed = false;
+            let settings = config.settings.update(|s| {
+                if s.cluster.active_design != design {
+                    s.cluster.active_design = design;
+                    changed = true;
+                }
+            });
+            if changed {
                 status.cluster_active_design = settings.cluster.active_design;
-                config.settings.set(settings.clone());
                 (config.on_settings)(&settings);
             }
         } else if cycle_steps != 0 {
-            let mut settings = config.settings.get();
-            for _ in 0..cycle_steps.unsigned_abs() {
-                settings.cluster.active_design =
-                    if cycle_steps > 0 { settings.cluster.next_design() } else { settings.cluster.prev_design() };
-            }
+            let settings = config.settings.update(|s| {
+                for _ in 0..cycle_steps.unsigned_abs() {
+                    s.cluster.active_design =
+                        if cycle_steps > 0 { s.cluster.next_design() } else { s.cluster.prev_design() };
+                }
+            });
             status.cluster_active_design = settings.cluster.active_design;
-            config.settings.set(settings.clone());
             (config.on_settings)(&settings);
         }
         // The page told whether the host draws the cursor (it draws its own where the host can't).
@@ -789,93 +709,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         if let Some(open) = config.open_request.take() {
             let _ = webview.post_raw(&westplay_message(open));
         }
-        // The companion's YouTube, Apple Music, Bilibili, Ximalaya, NetEase sign-ins or sign-outs.
-        let mut account_started = false;
-        if let Some(action) = config.accounts.youtube.take()
-            && let Some(player) = start_youtube(&mut youtube, &stage, &config, &webview)
-        {
-            account_started = true;
-            match action {
-                AccountAction::SignIn => drop(player.command(&youtube::Command::SignIn)),
-                AccountAction::SignOut => {
-                    let _ = player.command(&youtube::Command::SignOut);
-                }
-                AccountAction::Check => {}
-            }
-        }
-        if let Some(action) = config.accounts.apple_music.take()
-            && let Some(player) = start_apple_music(&mut apple_music, &stage, &config)
-        {
-            account_started = true;
-            let _ = player.command(&match action {
-                AccountAction::SignIn => apple_music::Command::SignIn,
-                AccountAction::SignOut => apple_music::Command::SignOut,
-                AccountAction::Check => apple_music::Command::Start,
-            });
-        }
-        if let Some(action) = config.accounts.bilibili.take()
-            && let Some(player) = start_bilibili(&mut bilibili, &stage, &config, &webview)
-        {
-            account_started = true;
-            let _ = player.command(&match action {
-                AccountAction::SignIn => bilibili::Command::SignIn,
-                AccountAction::SignOut => bilibili::Command::SignOut,
-                AccountAction::Check => bilibili::Command::Start,
-            });
-        }
-        if let Some(action) = config.accounts.ximalaya.take()
-            && let Some(player) = start_ximalaya(&mut ximalaya, &stage, &config, &webview)
-        {
-            account_started = true;
-            player.command(&match action {
-                AccountAction::SignIn => ximalaya::Command::SignIn,
-                AccountAction::SignOut => ximalaya::Command::SignOut,
-                AccountAction::Check => ximalaya::Command::Start,
-            });
-        }
-        if let Some(action) = config.accounts.douyin.take()
-            && let Some(player) = start_douyin(&mut douyin, &stage, &config, &webview)
-        {
-            account_started = true;
-            let _ = player.command(&match action {
-                AccountAction::SignIn => douyin::Command::SignIn,
-                AccountAction::SignOut => douyin::Command::SignOut,
-                AccountAction::Check => douyin::Command::Start { auto_play: false },
-            });
-        }
-        if let Some(action) = config.accounts.hongguo.take()
-            && let Some(player) = start_hongguo(&mut hongguo, &stage, &config, &webview)
-        {
-            account_started = true;
-            let _ = player.command(&match action {
-                AccountAction::SignIn => hongguo::Command::SignIn,
-                AccountAction::SignOut => hongguo::Command::SignOut,
-                AccountAction::Check => hongguo::Command::Start,
-            });
-        }
-        if let Some(action) = config.accounts.netease.take()
-            && let Some(player) = start_netease(&mut netease, &stage, &config, &webview)
-        {
-            account_started = true;
-            player.command(&match action {
-                AccountAction::SignIn => netease::Command::SignIn,
-                AccountAction::SignOut => netease::Command::SignOut,
-                AccountAction::Check => netease::Command::Start,
-            });
-        }
-        if let Some(action) = config.accounts.qqmusic.take()
-            && let Some(player) = start_qqmusic(&mut qqmusic, &stage, &config, &webview)
-        {
-            account_started = true;
-            player.command(&match action {
-                AccountAction::SignIn => qqmusic::Command::SignIn,
-                AccountAction::SignOut => qqmusic::Command::SignOut,
-                AccountAction::Check => qqmusic::Command::Start,
-            });
-        }
-        if account_started {
-            sync_media_resources!(now);
-        }
+        // The companion's media account sign-ins, sign-outs, and checks.
+        media.handle_account_requests(&stage, &config, &webview, now);
 
         // Checked often so the game is picked up right away when it starts or switches GPU.
         if now.saturating_duration_since(last_check) >= Duration::from_millis(200) {
@@ -1076,28 +911,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     .filter(|_| status.game_connected)
                     .map(|(_, passengers)| passengers.len() as u32);
                 status.game_elevated = status.game_connected && game_elevated;
-                let mut profiles = vec![(performance::Profile::Cab, webview.environment())];
-                if let Some(bilibili) = &bilibili {
-                    profiles.push((performance::Profile::Bilibili, bilibili.view().environment()));
-                }
-                if let Some(ximalaya) = &ximalaya {
-                    profiles.push((performance::Profile::Ximalaya, ximalaya.view().environment()));
-                }
-                if let Some(douyin) = &douyin {
-                    profiles.push((performance::Profile::Douyin, douyin.view().environment()));
-                }
-                if let Some(hongguo) = &hongguo {
-                    profiles.push((performance::Profile::Hongguo, hongguo.view().environment()));
-                }
-                if let Some(netease) = &netease {
-                    profiles.push((performance::Profile::NetEase, netease.view().environment()));
-                }
-                if let Some(qqmusic) = &qqmusic {
-                    profiles.push((performance::Profile::QQMusic, qqmusic.view().environment()));
-                }
-                if let Some(apple_music) = &apple_music {
-                    profiles.push((performance::Profile::AppleMusic, apple_music.view().environment()));
-                }
+                let profiles = media.collect_perf_profiles(&webview);
                 let sample = Some(performance::Sample {
                     game_connected: status.game_connected,
                     game_frames: plugin.heartbeat.load(Ordering::Relaxed),
@@ -1325,52 +1139,65 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             if error.is_none()
                 && let Some(pipeline) = &pipeline
             {
-                if tap.is_none() && server.has_cabin_viewers() {
-                    match lan::Tap::new(
-                        &pipeline.gpu,
-                        config.width,
-                        config.height,
-                        lan::TapConfig::CABIN,
-                        server.cabin_shared(),
-                    ) {
-                        Ok(created) => tap = Some(created),
-                        Err(e) => error = Some(format!("LAN capture: {e}")),
+                if server.has_cabin_viewers() {
+                    tap_idle_since = None;
+                    if tap.is_none() {
+                        match lan::Tap::new(
+                            &pipeline.gpu,
+                            config.width,
+                            config.height,
+                            lan::TapConfig::CABIN,
+                            server.cabin_shared(),
+                        ) {
+                            Ok(created) => tap = Some(created),
+                            Err(e) => error = Some(format!("LAN capture: {e}")),
+                        }
+                    }
+                } else if tap.is_some() {
+                    let idle_since = *tap_idle_since.get_or_insert(now);
+                    if now.saturating_duration_since(idle_since) >= Duration::from_secs(5) {
+                        tap = None;
+                        tap_idle_since = None;
                     }
                 }
-                if error.is_none() && cluster_host.is_running() && cluster_tap.is_none() && server.has_cluster_viewers() {
-                    match lan::Tap::new(
-                        &pipeline.gpu,
-                        westplay_shared::cluster::CLUSTER_WIDTH,
-                        westplay_shared::cluster::CLUSTER_HEIGHT,
-                        lan::TapConfig::CLUSTER,
-                        server.cluster_shared(),
-                    ) {
-                        Ok(created) => {
-                            created.set_max_fps(if effective_lite { 30 } else { 60 });
-                            cluster_tap = Some(created);
+                if error.is_none() && cluster_host.is_running() && server.has_cluster_viewers() {
+                    cluster_tap_idle_since = None;
+                    if cluster_tap.is_none() {
+                        match lan::Tap::new(
+                            &pipeline.gpu,
+                            westplay_shared::cluster::CLUSTER_WIDTH,
+                            westplay_shared::cluster::CLUSTER_HEIGHT,
+                            lan::TapConfig::CLUSTER,
+                            server.cluster_shared(),
+                        ) {
+                            Ok(created) => {
+                                created.set_max_fps(if effective_lite { 30 } else { 60 });
+                                cluster_tap = Some(created);
+                            }
+                            Err(e) => error = Some(format!("LAN cluster capture: {e}")),
                         }
-                        Err(e) => error = Some(format!("LAN cluster capture: {e}")),
+                    }
+                } else if cluster_tap.is_some() {
+                    let idle_since = *cluster_tap_idle_since.get_or_insert(now);
+                    if !cluster_host.is_running() || now.saturating_duration_since(idle_since) >= Duration::from_secs(5)
+                    {
+                        cluster_tap = None;
+                        cluster_tap_idle_since = None;
                     }
                 }
             }
             if let Some(message) = error {
                 lan = None;
                 tap = None;
+                tap_idle_since = None;
                 cluster_tap = None;
+                cluster_tap_idle_since = None;
                 status.mobile_web_ui = MobileWebUiStatus::Error { message };
                 (config.on_status)(&status);
             }
         }
         // Over Safari's tab shown, the mouse is its page's.
-        let web = safari.as_ref().and_then(|browser| {
-            browser.shown().map(|(shown, view)| pointer::WebArea {
-                view,
-                area: safari::Rect { x: shown.x, y: shown.y, width: shown.width as f32, height: shown.height as f32 },
-                covers: &shown.covers,
-                // CSS pixels of the page: its window's pixel ratio and its scale in it.
-                zoom: browser.page_zoom(shown.tab).unwrap_or(shown.zoom),
-            })
-        });
+        let web = media.safari_web_area();
         // Under the game's parking camera the screen takes no mouse.
         let plugin = &bridge.bridge().plugin;
         let covered = westplay_shared::parking_camera_shown(
@@ -1384,7 +1211,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             let pointer = remote_pointer.get_or_insert_with(|| Pointer::new(page_place.width, page_place.height));
             let session = server.session();
             if session != remote_session || remote_place != page_place {
-                pointer.remote_touch(lan::Phase::Cancel, 0.0, 0.0, remote_place, &webview, web, now);
+                pointer.remote_touch(lan::Phase::Cancel, [0.0, 0.0], remote_place, &webview, web, now);
                 pointer.set_size(page_place.width, page_place.height);
                 remote_session = session;
                 remote_place = page_place;
@@ -1392,11 +1219,11 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             for _ in 0..lan::Lan::max_touch_batch() {
                 let Some(touch) = server.next_touch() else { break };
                 if touch.session == session && server.session() == session {
-                    pointer.remote_touch(touch.phase, touch.x, touch.y, remote_place, &webview, web, now);
+                    pointer.remote_touch(touch.phase, [touch.x, touch.y], remote_place, &webview, web, now);
                 }
             }
         } else if let Some(mut pointer) = remote_pointer.take() {
-            pointer.remote_touch(lan::Phase::Cancel, 0.0, 0.0, remote_place, &webview, web, now);
+            pointer.remote_touch(lan::Phase::Cancel, [0.0, 0.0], remote_place, &webview, web, now);
         }
         // The player's keybinds pressed in the game: the page acts on each.
         let plugin = &bridge.bridge().plugin;
@@ -1434,7 +1261,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             && cluster_host.is_running()
             && !page_markers_live
             && !typing_active
-            && last_telemetry.as_ref().is_some_and(|t| !t.paused && t.electric_enabled)
+            && last_telemetry.as_ref().is_some_and(|t| !t.paused.get() && t.electric_enabled.get())
             && display_input::game_is_foreground(game_pid);
         if can_poll_display_input {
             display_cycle_steps += display_input.poll(now);
@@ -1442,17 +1269,19 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             display_input.sync_idle(now);
         }
         if display_cycle_steps > 0 {
-            let mut settings = config.settings.get();
-            if (settings.cluster.enabled || cluster_host.is_running())
+            let cur_enabled = config.settings.get_arc().cluster.enabled;
+            if (cur_enabled || cluster_host.is_running())
                 && last_cluster_cycle_at
                     .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_millis(120))
             {
                 last_cluster_cycle_at = Some(now);
-                for _ in 0..display_cycle_steps.min(MOST_KEYBIND_PRESSES) {
-                    settings.cluster.active_design = settings.cluster.next_design();
-                }
+                let steps = display_cycle_steps.min(MOST_KEYBIND_PRESSES);
+                let settings = config.settings.update(|s| {
+                    for _ in 0..steps {
+                        s.cluster.active_design = s.cluster.next_design();
+                    }
+                });
                 status.cluster_active_design = settings.cluster.active_design;
-                config.settings.set(settings.clone());
                 (config.on_settings)(&settings);
             }
         }
@@ -1554,9 +1383,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         }
         if let Some((folders, listing)) = music_watch.take() {
             if folders != music_folders {
-                if let Some(player) = &music_player {
-                    player.serve(&folders);
-                }
+                media.serve_music_folders(&folders);
                 music_folders = folders;
             }
             let _ = webview.post_raw(&listing);
@@ -1597,77 +1424,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     let _ = webview.post_raw(&truckersmp_message(truckersmp, truckersmp_game));
                     let _ = webview.post_raw(&maps::map_message(map_shown.0.as_deref(), map_shown.1));
                     let _ = webview.post_raw(&maps::preparation_message(&status.map, map_shown.0.is_some()));
-                    if apple_music.is_some() {
-                        let signing_in = apple_music_window_open || apple_music_confirming;
-                        let message = apple_music::state_message(apple_music_state.as_ref(), signing_in);
-                        let _ = webview.post_media_json(&message, now);
-                        if let Some(playback) = &apple_music_playback {
-                            let _ = webview.post_media_json(playback, now);
-                        }
-                    }
-                    if bilibili.is_some() {
-                        let signing_in = bilibili_window_open || bilibili_confirming;
-                        let message = bilibili::state_message(bilibili_state.as_ref(), signing_in);
-                        let _ = webview.post_media_json(&message, now);
-                        if let Some(playback) = &bilibili_playback {
-                            let _ = webview.post_media_json(playback, now);
-                        }
-                    }
-                    if ximalaya.is_some() {
-                        let signing_in = ximalaya_window_open || ximalaya_confirming;
-                        let message = ximalaya::state_message(ximalaya_state.as_ref(), signing_in);
-                        let _ = webview.post_media_json(&message, now);
-                        if let Some(playback) = &ximalaya_playback {
-                            let _ = webview.post_media_json(playback, now);
-                        }
-                    }
-                    if douyin.is_some() {
-                        let signing_in = douyin_window_open || douyin_confirming;
-                        let message = douyin::state_message(douyin_state.as_ref(), signing_in);
-                        let _ = webview.post_media_json(&message, now);
-                        if let Some(playback) = &douyin_playback {
-                            let _ = webview.post_media_json(playback, now);
-                        }
-                    }
-                    if hongguo.is_some() {
-                        let signing_in = hongguo_window_open || hongguo_confirming;
-                        let message = hongguo::state_message(hongguo_state.as_ref(), signing_in);
-                        let _ = webview.post_media_json(&message, now);
-                        if let Some(playback) = &hongguo_playback {
-                            let _ = webview.post_media_json(playback, now);
-                        }
-                    }
-                    if netease.is_some() {
-                        let signing_in = netease_window_open || netease_confirming;
-                        let message = netease::state_message(netease_state.as_ref(), signing_in);
-                        let _ = webview.post_media_json(&message, now);
-                        if let Some(playback) = &netease_playback {
-                            let _ = webview.post_media_json(playback, now);
-                        }
-                    }
-                    if qqmusic.is_some() {
-                        let signing_in = qqmusic_window_open || qqmusic_confirming;
-                        let message = qqmusic::state_message(qqmusic_state.as_ref(), signing_in);
-                        let _ = webview.post_media_json(&message, now);
-                        if let Some(playback) = &qqmusic_playback {
-                            let _ = webview.post_media_json(playback, now);
-                        }
-                    }
-                    if let Some(listing) = &music_listing {
-                        let _ = webview.post_raw(listing);
-                    }
-                    if music_player.is_some()
-                        && let Some(playback) = &music_player_playback
-                    {
-                        let _ = webview.post_media_json(playback, now);
-                    }
-                    if safari.is_some() {
-                        for message in safari_tabs.values() {
-                            let _ = webview.post_raw(message);
-                        }
-                        let message = safari::Report::Playing(safari_playing).message();
-                        let _ = webview.post_raw(&message);
-                    }
+                    media.replay_ready(&webview, music_listing.as_deref(), now);
                     let _ = webview.post_raw(&settings_message(&config.settings.get_arc(), effective_lite));
                     let _ = webview.post_raw(&cluster_status_message(&status, cluster_host.is_running()));
                     if let Some(message) = &customize_message {
@@ -1681,9 +1438,6 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         .chain(&weather_message)
                     {
                         let _ = webview.post_raw(message);
-                    }
-                    for message in youtube_message.iter().chain(&youtube_account_message) {
-                        let _ = webview.post_media_json(message, now);
                     }
                 }
                 Some(PageMessage::Westplay { open }) => {
@@ -1699,18 +1453,26 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 Some(PageMessage::Startup { stage }) => startup::mark(&format!("page: {stage}")),
                 Some(PageMessage::Guidance { line }) => log!("route: the cab's guidance, {line}"),
                 Some(PageMessage::TruckStrip { strip }) => {
-                    let mut settings = config.settings.get();
-                    if settings.screen.truck_strip != strip {
-                        settings.screen.truck_strip = strip;
-                        config.settings.set(settings.clone());
+                    let mut changed = false;
+                    let settings = config.settings.update(|s| {
+                        if s.screen.truck_strip != strip {
+                            s.screen.truck_strip = strip;
+                            changed = true;
+                        }
+                    });
+                    if changed {
                         (config.on_settings)(&settings);
                     }
                 }
                 Some(PageMessage::Performance { mode }) => {
-                    let mut settings = config.settings.get();
-                    if settings.graphics.performance != mode {
-                        settings.graphics.performance = mode;
-                        config.settings.set(settings.clone());
+                    let mut changed = false;
+                    let settings = config.settings.update(|s| {
+                        if s.graphics.performance != mode {
+                            s.graphics.performance = mode;
+                            changed = true;
+                        }
+                    });
+                    if changed {
                         (config.on_settings)(&settings);
                     }
                 }
@@ -1729,127 +1491,65 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 }
                 Some(PageMessage::CursorArea { area }) => cursor.set_area(Some(area)),
                 Some(PageMessage::Equalizer { equalizer: curve, custom }) => {
-                    let mut settings = config.settings.get();
-                    // The cab's tone only: the companion's coach choice kept.
-                    let sound = settings::SoundSettings { equalizer: curve.clamped(), custom, ..settings.sound };
-                    equalizer = sound.playing();
-                    if settings.sound != sound {
-                        settings.sound = sound;
-                        config.settings.set(settings.clone());
+                    let mut changed = false;
+                    let mut next_playing = equalizer;
+                    let settings = config.settings.update(|s| {
+                        // The cab's tone only: the companion's coach choice kept.
+                        let sound = settings::SoundSettings { equalizer: curve.clamped(), custom, ..s.sound };
+                        next_playing = sound.playing();
+                        if s.sound != sound {
+                            s.sound = sound;
+                            changed = true;
+                        }
+                    });
+                    equalizer = next_playing;
+                    if changed {
                         (config.on_settings)(&settings);
                     }
                 }
                 Some(PageMessage::Wallpaper { id }) => {
-                    let mut settings = config.settings.get();
-                    if settings.look.wallpaper.as_deref() != Some(id.as_str()) && id.len() <= 300 {
-                        settings.look.wallpaper = Some(id);
-                        config.settings.set(settings.clone());
-                        (config.on_settings)(&settings);
+                    if id.len() <= 300 {
+                        let mut changed = false;
+                        let settings = config.settings.update(|s| {
+                            if s.look.wallpaper.as_deref() != Some(id.as_str()) {
+                                s.look.wallpaper = Some(id.clone());
+                                changed = true;
+                            }
+                        });
+                        if changed {
+                            (config.on_settings)(&settings);
+                        }
                     }
                 }
                 Some(PageMessage::Youtube { command }) => {
-                    if command == youtube::Command::Close {
-                        if let Some(closing) = youtube.take() {
-                            closing.close(&stage);
-                        }
-                        youtube_message = None;
-                        let _ = webview.post_media_json(&youtube::state_message(None), now);
-                    } else if youtube.is_none() && matches!(command, youtube::Command::Hide) {
-                        // Nothing to hide: YouTube isn't running (a page reloading says it anyway).
-                    } else if let Some(player) = start_youtube(&mut youtube, &stage, &config, &webview) {
-                        let _ = player.command(&command);
-                    }
+                    media.command_youtube(command, &stage, &config, &webview, now);
                 }
                 Some(PageMessage::AppleMusic { command }) => {
-                    if apple_music.is_none() && matches!(command, apple_music::Command::Pause) {
-                        // Nothing to pause: Apple Music isn't running.
-                    } else if let Some(player) = start_apple_music(&mut apple_music, &stage, &config) {
-                        let _ = player.command(&command);
-                    }
+                    media.command_apple_music(command, &stage, &config);
                 }
                 Some(PageMessage::Bilibili { command }) => {
-                    if bilibili.is_none()
-                        && matches!(
-                            command,
-                            bilibili::Command::Pause | bilibili::Command::Hide | bilibili::Command::Stop
-                        )
-                    {
-                        // Nothing to pause, hide or stop.
-                    } else if let Some(player) = start_bilibili(&mut bilibili, &stage, &config, &webview) {
-                        let _ = player.command(&command);
-                    }
+                    media.command_bilibili(command, &stage, &config, &webview);
                 }
                 Some(PageMessage::Ximalaya { command }) => {
-                    if ximalaya.is_none() && matches!(command, ximalaya::Command::Pause { .. }) {
-                        // Nothing to pause.
-                    } else if let Some(player) = start_ximalaya(&mut ximalaya, &stage, &config, &webview) {
-                        player.command(&command);
-                    }
+                    media.command_ximalaya(command, &stage, &config, &webview);
                 }
                 Some(PageMessage::Douyin { command }) => {
-                    if douyin.is_none()
-                        && matches!(
-                            command,
-                            douyin::Command::Pause | douyin::Command::Hide | douyin::Command::Crop { .. }
-                        )
-                    {
-                        // Nothing to pause, hide or crop.
-                    } else if let Some(player) = start_douyin(&mut douyin, &stage, &config, &webview) {
-                        let _ = player.command(&command);
-                    }
+                    media.command_douyin(command, &stage, &config, &webview);
                 }
                 Some(PageMessage::Hongguo { command }) => {
-                    if hongguo.is_none()
-                        && matches!(command, hongguo::Command::Pause | hongguo::Command::Hide | hongguo::Command::Stop)
-                    {
-                        // Nothing to pause, hide or stop.
-                    } else if let Some(player) = start_hongguo(&mut hongguo, &stage, &config, &webview) {
-                        let _ = player.command(&command);
-                    }
+                    media.command_hongguo(command, &stage, &config, &webview);
                 }
                 Some(PageMessage::Netease { command }) => {
-                    if netease.is_none() && matches!(command, netease::Command::Pause) {
-                        // Nothing to pause.
-                    } else if let Some(player) = start_netease(&mut netease, &stage, &config, &webview) {
-                        player.command(&command);
-                    }
+                    media.command_netease(command, &stage, &config, &webview);
                 }
                 Some(PageMessage::Qqmusic { command }) => {
-                    if qqmusic.is_none() && matches!(command, qqmusic::Command::Pause) {
-                        // Nothing to pause.
-                    } else if let Some(player) = start_qqmusic(&mut qqmusic, &stage, &config, &webview) {
-                        player.command(&command);
-                    }
+                    media.command_qqmusic(command, &stage, &config, &webview);
                 }
                 Some(PageMessage::Player { command }) => {
-                    if music_player.is_none()
-                        && matches!(
-                            command,
-                            music_folder::Command::Pause | music_folder::Command::Hide | music_folder::Command::Stop
-                        )
-                    {
-                        // Nothing to pause, hide or stop: Player's player isn't running.
-                    } else if let Some(player) =
-                        start_music_player(&mut music_player, &stage, &config, &webview, &music_folders)
-                    {
-                        let _ = player.command(&command);
-                    }
+                    media.command_player(command, &stage, &config, &webview, &music_folders);
                 }
                 Some(PageMessage::Safari { command }) => {
-                    // Nothing to hide, pause or fade with Safari not running.
-                    let idle = matches!(
-                        command,
-                        safari::Command::Hide { .. }
-                            | safari::Command::Pause
-                            | safari::Command::Level { .. }
-                            | safari::Command::Appearance { .. }
-                    );
-                    if !(safari.is_none() && idle)
-                        && let Some(browser) = start_safari(&mut safari, &config, &webview)
-                        && let Err(e) = browser.command(&stage, &command)
-                    {
-                        log!("[safari] couldn't do what the cab asked: {e}");
-                    }
+                    media.command_safari(command, &stage, &config, &webview);
                 }
                 Some(PageMessage::Typing { selection }) => {
                     bridge.bridge().typing.selection.store(selection, Ordering::Release);
@@ -2053,7 +1753,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
         if had_page_messages {
-            sync_media_resources!(now);
+            media.sync_resources(&webview, now);
         }
         if let Some(answer) = game_actions.answer(&bridge.bridge().game_action, now) {
             let _ = webview.post_raw(&answer);
@@ -2219,696 +1919,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
 
-        // How YouTube's player plays, for the page; its WebView failing closes it (the page opens it again).
-        if let Some(player) = &youtube {
-            if player.failed() || players_closing {
-                if players_closing {
-                    log!("[youtube] closed with the game");
-                } else {
-                    log!("[youtube] its browser failed: closed, the page opens it again");
-                }
-                if let Some(line) = youtube_log.heard(None) {
-                    log!("{line}");
-                }
-                if let Some(failed) = youtube.take() {
-                    failed.close(&stage);
-                }
-                youtube_message = None;
-                let _ = webview.post_media_json(&youtube::state_message(None), now);
-            } else {
-                // Every answer, and how the player plays now.
-                let mut state = None;
-                for report in player.take_reports() {
-                    match report {
-                        youtube::Report::Spectrum(bars) => {
-                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
-                        }
-                        youtube::Report::Answer(answer) => {
-                            let _ = webview.post_media_json(&youtube::answer_message(&answer), now);
-                        }
-                        youtube::Report::Account(account) => {
-                            let message = youtube::account_message(&account);
-                            let _ = webview.post_media_json(&message, now);
-                            youtube_account_message = Some(message);
-                            if status.youtube_signed_in != Some(account.signed_in) {
-                                status.youtube_signed_in = Some(account.signed_in);
-                                (config.on_status)(&status);
-                            }
-                        }
-                        youtube::Report::SignInWindow(open) => {
-                            let _ = webview.post_media_json(&youtube::sign_in_message(open), now);
-                            youtube_window_open = open;
-                            status.youtube_signing_in = youtube_window_open || youtube_confirming;
-                            (config.on_status)(&status);
-                        }
-                        youtube::Report::Confirming(confirming) => {
-                            youtube_confirming = confirming;
-                            status.youtube_signing_in = youtube_window_open || youtube_confirming;
-                            (config.on_status)(&status);
-                        }
-                        youtube::Report::State(latest) => {
-                            let heard = youtube_heard(&latest);
-                            let loading = heard.doing == play_log::Doing::Loading;
-                            if let Some(line) = youtube_log.heard(Some(heard)) {
-                                log!("{line}");
-                            }
-                            // Still loading a while after it began: why not yet, as the page reads it.
-                            if youtube_stuck.heard(latest.video.as_deref(), loading, Instant::now()) {
-                                let video = latest.video.as_deref().unwrap_or("?");
-                                let why =
-                                    latest.diag.as_ref().map_or("nothing read".to_owned(), |diag| diag.to_string());
-                                log!(
-                                    "[youtube] {video} still loading after {} s: {why}",
-                                    play_log::STUCK_AFTER.as_secs()
-                                );
-                            }
-                            if youtube_was_playing && latest.state == 3 {
-                                let video = latest.video.as_deref().unwrap_or("?");
-                                log!("[youtube] {video} stopped to buffer at {:.1} s", latest.time);
-                            }
-                            youtube_was_playing = latest.state == 1;
-                            // Playing with its picture not over the whole page (players, 2026-10-27: the next
-                            // video small in the top left): what the page has, once a video and look.
-                            if let Some(picture) = &latest.picture {
-                                let seen = (latest.video.clone(), picture.clone());
-                                if youtube_picture.as_ref() != Some(&seen) {
-                                    let video = latest.video.as_deref().unwrap_or("?");
-                                    log!("[youtube] {video}'s picture isn't over the whole page: {picture}");
-                                    youtube_picture = Some(seen);
-                                }
-                            }
-                            state = Some(latest);
-                        }
-                    }
-                }
-                if let Some(state) = state {
-                    let message = youtube::state_message(Some(&state));
-                    let _ = webview.post_media_json(&message, now);
-                    youtube_message = Some(message);
-                }
-            }
-        }
-
-        // What Bilibili says, and its WebView failing or game exit closing it.
-        if let Some(player) = &bilibili {
-            if player.failed() || players_closing {
-                if players_closing {
-                    log!("[bilibili] closed with the game");
-                } else {
-                    log!("[bilibili] its browser failed: closed, the page opens it again");
-                }
-                if let Some(line) = bilibili_log.heard(None) {
-                    log!("{line}");
-                }
-                if let Some(failed) = bilibili.take() {
-                    failed.close(&stage);
-                }
-                bilibili_state = None;
-                bilibili_playback = None;
-                bilibili_window_open = false;
-                status.bilibili_signed_in = None;
-                status.bilibili_signing_in = false;
-                (config.on_status)(&status);
-                let _ = webview.post_media_json(&bilibili::state_message(None, false), now);
-                let _ = webview.post_media_json(&bilibili::playback_message(None), now);
-            } else {
-                let mut state_changed = false;
-                for report in player.take_reports() {
-                    match report {
-                        bilibili::Report::Spectrum(bars) => {
-                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
-                        }
-                        bilibili::Report::State(state) => {
-                            if status.bilibili_signed_in != Some(state.signed_in) {
-                                status.bilibili_signed_in = Some(state.signed_in);
-                                (config.on_status)(&status);
-                            }
-                            bilibili_state = Some(state);
-                            state_changed = true;
-                        }
-                        bilibili::Report::SignInWindow(open) => {
-                            bilibili_window_open = open;
-                            status.bilibili_signing_in = bilibili_window_open || bilibili_confirming;
-                            (config.on_status)(&status);
-                            state_changed = true;
-                        }
-                        bilibili::Report::Answer(answer) => {
-                            let _ = webview.post_media_json(&bilibili::answer_message(&answer), now);
-                        }
-                        bilibili::Report::Playback(playback) => {
-                            let heard = playback.as_ref().map(|pb| play_log::Heard {
-                                doing: if pb.status == "playing" {
-                                    play_log::Doing::Playing
-                                } else {
-                                    play_log::Doing::Paused
-                                },
-                                track: Some(pb.title.as_str()),
-                                position: pb.position,
-                            });
-                            if let Some(line) = bilibili_log.heard(heard) {
-                                log!("{line}");
-                            }
-                            let message = bilibili::playback_message(playback.as_ref());
-                            let _ = webview.post_media_json(&message, now);
-                            bilibili_playback = playback.as_ref().map(|_| message);
-                        }
-                    }
-                }
-                if state_changed {
-                    let signing_in = bilibili_window_open || bilibili_confirming;
-                    let _ = webview.post_media_json(&bilibili::state_message(bilibili_state.as_ref(), signing_in), now);
-                }
-            }
-        }
-
-        // What Ximalaya says, and its WebView failing or game exit closing it.
-        if let Some(player) = &ximalaya {
-            if player.failed() || players_closing {
-                if players_closing {
-                    log!("[ximalaya] closed with the game");
-                } else {
-                    log!("[ximalaya] its browser failed: closed, the page opens it again");
-                }
-                if let Some(line) = ximalaya_log.heard(None) {
-                    log!("{line}");
-                }
-                if let Some(failed) = ximalaya.take() {
-                    failed.close(&stage);
-                }
-                ximalaya_state = None;
-                ximalaya_playback = None;
-                ximalaya_last_error = None;
-                ximalaya_window_open = false;
-                status.ximalaya_signed_in = None;
-                status.ximalaya_signing_in = false;
-                (config.on_status)(&status);
-                let _ = webview.post_media_json(&ximalaya::state_message(None, false), now);
-                let _ = webview.post_media_json(&ximalaya::playback_message(None), now);
-            } else {
-                let mut state_changed = false;
-                for report in player.take_reports() {
-                    match report {
-                        ximalaya::Report::Spectrum(bars) => {
-                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
-                        }
-                        ximalaya::Report::State(state) => {
-                            if status.ximalaya_signed_in != Some(state.signed_in) {
-                                status.ximalaya_signed_in = Some(state.signed_in);
-                                (config.on_status)(&status);
-                            }
-                            ximalaya_state = Some(state);
-                            state_changed = true;
-                        }
-                        ximalaya::Report::SignInWindow(open) => {
-                            ximalaya_window_open = open;
-                            status.ximalaya_signing_in = ximalaya_window_open || ximalaya_confirming;
-                            (config.on_status)(&status);
-                            state_changed = true;
-                        }
-                        ximalaya::Report::Answer(answer) => {
-                            let _ = webview.post_media_json(&ximalaya::answer_message(&answer), now);
-                        }
-                        ximalaya::Report::Playback(playback) => {
-                            let heard = playback.as_ref().map(|pb| play_log::Heard {
-                                doing: match pb.status.as_str() {
-                                    "playing" => play_log::Doing::Playing,
-                                    "loading" => play_log::Doing::Loading,
-                                    _ => play_log::Doing::Paused,
-                                },
-                                track: Some(pb.title.as_str()),
-                                position: pb.position,
-                            });
-                            if let Some(line) = ximalaya_log.heard(heard) {
-                                log!("{line}");
-                            }
-                            let next_error = playback.as_ref().and_then(|pb| pb.error.as_deref()).map(str::to_owned);
-                            if next_error != ximalaya_last_error {
-                                if let Some(err) = &next_error {
-                                    let state = playback.as_ref().map_or("unknown", |pb| pb.status.as_str());
-                                    log!("[ximalaya] {state}: {err}");
-                                }
-                                ximalaya_last_error = next_error;
-                            }
-                            let message = ximalaya::playback_message(playback.as_ref());
-                            let _ = webview.post_media_json(&message, now);
-                            ximalaya_playback = Some(message);
-                        }
-                    }
-                }
-                if state_changed {
-                    let signing_in = ximalaya_window_open || ximalaya_confirming;
-                    let _ = webview.post_media_json(&ximalaya::state_message(ximalaya_state.as_ref(), signing_in), now);
-                }
-            }
-        }
-
-        // What Douyin says, and its WebView failing or game exit closing it.
-        if let Some(player) = &douyin {
-            if player.failed() || players_closing {
-                if players_closing {
-                    log!("[douyin] closed with the game");
-                } else {
-                    log!("[douyin] its browser failed: closed, the page opens it again");
-                }
-                if let Some(line) = douyin_log.heard(None) {
-                    log!("{line}");
-                }
-                if let Some(failed) = douyin.take() {
-                    failed.close(&stage);
-                }
-                douyin_state = None;
-                douyin_playback = None;
-                douyin_window_open = false;
-                status.douyin_signed_in = None;
-                status.douyin_signing_in = false;
-                (config.on_status)(&status);
-                let _ = webview.post_media_json(&douyin::state_message(None, false), now);
-                let _ = webview.post_media_json(&douyin::playback_message(None), now);
-            } else {
-                let mut state_changed = false;
-                for report in player.take_reports() {
-                    match report {
-                        douyin::Report::Spectrum(bars) => {
-                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
-                        }
-                        douyin::Report::State(state) => {
-                            if status.douyin_signed_in != Some(state.signed_in) {
-                                status.douyin_signed_in = Some(state.signed_in);
-                                (config.on_status)(&status);
-                            }
-                            douyin_state = Some(state);
-                            state_changed = true;
-                        }
-                        douyin::Report::SignInWindow(open) => {
-                            douyin_window_open = open;
-                            status.douyin_signing_in = douyin_window_open || douyin_confirming;
-                            (config.on_status)(&status);
-                            state_changed = true;
-                        }
-                        douyin::Report::Answer(answer) => {
-                            let _ = webview.post_media_json(&douyin::answer_message(&answer), now);
-                        }
-                        douyin::Report::Playback(playback) => {
-                            let heard = playback.as_ref().map(|pb| play_log::Heard {
-                                doing: if pb.status == "playing" {
-                                    play_log::Doing::Playing
-                                } else {
-                                    play_log::Doing::Paused
-                                },
-                                track: Some(pb.title.as_str()),
-                                position: pb.position,
-                            });
-                            if let Some(line) = douyin_log.heard(heard) {
-                                log!("{line}");
-                            }
-                            let message = douyin::playback_message(playback.as_ref());
-                            let _ = webview.post_media_json(&message, now);
-                            douyin_playback = Some(message);
-                        }
-                    }
-                }
-                if state_changed {
-                    let signing_in = douyin_window_open || douyin_confirming;
-                    let _ = webview.post_media_json(&douyin::state_message(douyin_state.as_ref(), signing_in), now);
-                }
-            }
-        }
-
-        // What Hongguo says, and its WebView failing or game exit closing it.
-        if let Some(player) = &hongguo {
-            if player.failed() || players_closing {
-                if players_closing {
-                    log!("[hongguo] closed with the game");
-                } else {
-                    log!("[hongguo] its browser failed: closed, the page opens it again");
-                }
-                if let Some(line) = hongguo_log.heard(None) {
-                    log!("{line}");
-                }
-                if let Some(failed) = hongguo.take() {
-                    failed.close(&stage);
-                }
-                hongguo_state = None;
-                hongguo_playback = None;
-                hongguo_window_open = false;
-                status.hongguo_signed_in = None;
-                status.hongguo_signing_in = false;
-                (config.on_status)(&status);
-                let _ = webview.post_media_json(&hongguo::state_message(None, false), now);
-                let _ = webview.post_media_json(&hongguo::playback_message(None), now);
-            } else {
-                let mut state_changed = false;
-                for report in player.take_reports() {
-                    match report {
-                        hongguo::Report::Spectrum(bars) => {
-                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
-                        }
-                        hongguo::Report::State(state) => {
-                            if status.hongguo_signed_in != Some(state.signed_in) {
-                                status.hongguo_signed_in = Some(state.signed_in);
-                                (config.on_status)(&status);
-                            }
-                            hongguo_state = Some(state);
-                            state_changed = true;
-                        }
-                        hongguo::Report::SignInWindow(open) => {
-                            hongguo_window_open = open;
-                            status.hongguo_signing_in = hongguo_window_open || hongguo_confirming;
-                            (config.on_status)(&status);
-                            state_changed = true;
-                        }
-                        hongguo::Report::Answer(answer) => {
-                            let _ = webview.post_media_json(&hongguo::answer_message(&answer), now);
-                        }
-                        hongguo::Report::Playback(playback) => {
-                            let heard = playback.as_ref().map(|pb| play_log::Heard {
-                                doing: if pb.status == "playing" {
-                                    play_log::Doing::Playing
-                                } else {
-                                    play_log::Doing::Paused
-                                },
-                                track: Some(pb.title.as_str()),
-                                position: pb.position,
-                            });
-                            if let Some(line) = hongguo_log.heard(heard) {
-                                log!("{line}");
-                            }
-                            let message = hongguo::playback_message(playback.as_ref());
-                            let _ = webview.post_media_json(&message, now);
-                            hongguo_playback = playback.as_ref().map(|_| message);
-                        }
-                    }
-                }
-                if state_changed {
-                    let signing_in = hongguo_window_open || hongguo_confirming;
-                    let _ = webview.post_media_json(&hongguo::state_message(hongguo_state.as_ref(), signing_in), now);
-                }
-            }
-        }
-
-        // What NetEase Cloud Music says, and its WebView failing or game exit closing it.
-        if let Some(player) = &netease {
-            if player.failed() || players_closing {
-                if players_closing {
-                    log!("[netease] closed with the game");
-                } else {
-                    log!("[netease] its browser failed: closed, the page opens it again");
-                }
-                if let Some(line) = netease_log.heard(None) {
-                    log!("{line}");
-                }
-                if let Some(failed) = netease.take() {
-                    failed.close(&stage);
-                }
-                netease_state = None;
-                netease_playback = None;
-                netease_window_open = false;
-                status.netease_signed_in = None;
-                status.netease_signing_in = false;
-                (config.on_status)(&status);
-                let _ = webview.post_media_json(&netease::state_message(None, false), now);
-                let _ = webview.post_media_json(&netease::playback_message(None), now);
-            } else {
-                let mut state_changed = false;
-                for report in player.take_reports() {
-                    match report {
-                        netease::Report::Spectrum(bars) => {
-                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
-                        }
-                        netease::Report::State(state) => {
-                            if status.netease_signed_in != Some(state.signed_in) {
-                                status.netease_signed_in = Some(state.signed_in);
-                                (config.on_status)(&status);
-                            }
-                            netease_state = Some(state);
-                            state_changed = true;
-                        }
-                        netease::Report::SignInWindow(open) => {
-                            netease_window_open = open;
-                            status.netease_signing_in = netease_window_open || netease_confirming;
-                            (config.on_status)(&status);
-                            state_changed = true;
-                        }
-                        netease::Report::Answer(answer) => {
-                            let _ = webview.post_media_json(&netease::answer_message(&answer), now);
-                        }
-                        netease::Report::Playback(playback) => {
-                            let heard = playback.as_ref().map(|pb| play_log::Heard {
-                                doing: if pb.status == "playing" {
-                                    play_log::Doing::Playing
-                                } else {
-                                    play_log::Doing::Paused
-                                },
-                                track: Some(pb.title.as_str()),
-                                position: pb.position,
-                            });
-                            if let Some(line) = netease_log.heard(heard) {
-                                log!("{line}");
-                            }
-                            let message = netease::playback_message(playback.as_ref());
-                            let _ = webview.post_media_json(&message, now);
-                            netease_playback = Some(message);
-                        }
-                    }
-                }
-                if state_changed {
-                    let signing_in = netease_window_open || netease_confirming;
-                    let _ = webview.post_media_json(&netease::state_message(netease_state.as_ref(), signing_in), now);
-                }
-            }
-        }
-
-        // What QQ Music says, and its WebView failing or game exit closing it.
-        if let Some(player) = &qqmusic {
-            if player.failed() || players_closing {
-                if players_closing {
-                    log!("[qqmusic] closed with the game");
-                } else {
-                    log!("[qqmusic] its browser failed: closed, the page opens it again");
-                }
-                if let Some(line) = qqmusic_log.heard(None) {
-                    log!("{line}");
-                }
-                if let Some(failed) = qqmusic.take() {
-                    failed.close(&stage);
-                }
-                qqmusic_state = None;
-                qqmusic_playback = None;
-                qqmusic_window_open = false;
-                status.qqmusic_signed_in = None;
-                status.qqmusic_signing_in = false;
-                (config.on_status)(&status);
-                let _ = webview.post_media_json(&qqmusic::state_message(None, false), now);
-                let _ = webview.post_media_json(&qqmusic::playback_message(None), now);
-            } else {
-                let mut state_changed = false;
-                for report in player.take_reports() {
-                    match report {
-                        qqmusic::Report::Spectrum(bars) => {
-                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
-                        }
-                        qqmusic::Report::State(state) => {
-                            if status.qqmusic_signed_in != Some(state.signed_in) {
-                                status.qqmusic_signed_in = Some(state.signed_in);
-                                (config.on_status)(&status);
-                            }
-                            qqmusic_state = Some(state);
-                            state_changed = true;
-                        }
-                        qqmusic::Report::SignInWindow(open) => {
-                            qqmusic_window_open = open;
-                            status.qqmusic_signing_in = qqmusic_window_open || qqmusic_confirming;
-                            (config.on_status)(&status);
-                            state_changed = true;
-                        }
-                        qqmusic::Report::Answer(answer) => {
-                            let _ = webview.post_media_json(&qqmusic::answer_message(&answer), now);
-                        }
-                        qqmusic::Report::Playback(playback) => {
-                            let heard = playback.as_ref().map(|pb| play_log::Heard {
-                                doing: if pb.status == "playing" {
-                                    play_log::Doing::Playing
-                                } else {
-                                    play_log::Doing::Paused
-                                },
-                                track: Some(pb.title.as_str()),
-                                position: pb.position,
-                            });
-                            if let Some(line) = qqmusic_log.heard(heard) {
-                                log!("{line}");
-                            }
-                            let message = qqmusic::playback_message(playback.as_ref());
-                            let _ = webview.post_media_json(&message, now);
-                            qqmusic_playback = playback.as_ref().map(|_| message);
-                        }
-                    }
-                }
-                if state_changed {
-                    let signing_in = qqmusic_window_open || qqmusic_confirming;
-                    let _ = webview.post_media_json(&qqmusic::state_message(qqmusic_state.as_ref(), signing_in), now);
-                }
-            }
-        }
-
-        // What Apple Music's page says, and its sign-in window, for the page; its WebView failing closes it.
-        if let Some(player) = &apple_music {
-            if player.failed() || players_closing {
-                if players_closing {
-                    log!("[apple music] closed with the game");
-                } else {
-                    log!("[apple music] its browser failed: closed, the page opens it again");
-                }
-                if let Some(line) = apple_music_log.heard(None) {
-                    log!("{line}");
-                }
-                if let Some(failed) = apple_music.take() {
-                    failed.close(&stage);
-                }
-                apple_music_state = None;
-                apple_music_playback = None;
-                (apple_music_window_open, apple_music_confirming) = (false, false);
-                status.apple_music_signed_in = None;
-                status.apple_music_signing_in = false;
-                (config.on_status)(&status);
-                let _ = webview.post_media_json(&apple_music::state_message(None, false), now);
-                let _ = webview.post_media_json(&apple_music::playback_message(None), now);
-            } else {
-                let mut state_changed = false;
-                for report in player.take_reports() {
-                    match report {
-                        apple_music::Report::Spectrum(bars) => {
-                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
-                        }
-                        apple_music::Report::State(state) => {
-                            if status.apple_music_signed_in != Some(state.signed_in) {
-                                status.apple_music_signed_in = Some(state.signed_in);
-                                (config.on_status)(&status);
-                            }
-                            apple_music_state = Some(state);
-                            state_changed = true;
-                        }
-                        apple_music::Report::SignInWindow(open) => {
-                            apple_music_window_open = open;
-                            state_changed = true;
-                        }
-                        // The cab shows it signing in until the page here says it's signed in (not signed out
-                        // for a moment as it loads again).
-                        apple_music::Report::Confirming(confirming) => {
-                            apple_music_confirming = confirming;
-                            state_changed = true;
-                        }
-                        // Answers and what plays go straight on to the page (never logged).
-                        apple_music::Report::Answer(answer) => {
-                            let _ = webview.post_media_json(&apple_music::answer_message(&answer), now);
-                        }
-                        // Times only (never what played): for the log.
-                        apple_music::Report::Timing(timing) => log!("{}", timing.line()),
-                        apple_music::Report::Playback(playback) => {
-                            let heard = playback.as_deref().map(|playback| play_log::Heard {
-                                doing: play_log::doing(playback.loading, playback.playing),
-                                track: playback.track.as_ref().map(|track| track.id.as_str()),
-                                position: playback.position,
-                            });
-                            if let Some(line) = apple_music_log.heard(heard) {
-                                log!("{line}");
-                            }
-                            let message = apple_music::playback_message(playback.as_deref());
-                            let _ = webview.post_media_json(&message, now);
-                            apple_music_playback = Some(message);
-                        }
-                    }
-                }
-                if state_changed {
-                    let signing_in = apple_music_window_open || apple_music_confirming;
-                    if status.apple_music_signing_in != signing_in {
-                        status.apple_music_signing_in = signing_in;
-                        (config.on_status)(&status);
-                    }
-                    let message = apple_music::state_message(apple_music_state.as_ref(), signing_in);
-                    let _ = webview.post_media_json(&message, now);
-                }
-            }
-        }
-
-        // What Player's page says, for the page; its WebView failing closes it, as the game closing does.
-        if let Some(player) = &music_player {
-            if player.failed() || players_closing {
-                if players_closing {
-                    log!("[player] closed with the game");
-                } else {
-                    log!("[player] its browser failed: closed, the page opens it again");
-                }
-                if let Some(line) = music_player_log.heard(None) {
-                    log!("{line}");
-                }
-                if let Some(failed) = music_player.take() {
-                    failed.close(&stage);
-                }
-                music_player_playback = None;
-                let _ = webview.post_media_json(&music_folder::playback_message(None), now);
-            } else {
-                for report in player.take_reports() {
-                    match report {
-                        music_folder::Report::Spectrum(bars) => {
-                            let _ = webview.post_raw(&speakers::spectrum_message(&bars));
-                        }
-                        music_folder::Report::Playback(playback) => {
-                            // Times only in the log, never the song.
-                            let heard = playback.as_deref().map(|playback| play_log::Heard {
-                                doing: play_log::doing(playback.loading, playback.playing),
-                                track: Some(playback.file.as_str()),
-                                position: playback.position,
-                            });
-                            if let Some(line) = music_player_log.heard(heard) {
-                                log!("{line}");
-                            }
-                            let message = music_folder::playback_message(playback.as_deref());
-                            let _ = webview.post_media_json(&message, now);
-                            music_player_playback = Some(message);
-                        }
-                    }
-                }
-            }
-        }
-
-        // What Safari's pages say, for the page; its browser failing closes it, as the game closing does (every tab
-        // let go: the page shows them again as it wants them).
-        if let Some(browser) = &mut safari {
-            for report in browser.take_reports(&stage) {
-                let message = report.message();
-                match &report {
-                    safari::Report::Tab { tab, .. } => {
-                        safari_tabs.insert(*tab, message.clone());
-                    }
-                    safari::Report::Closed { tab } | safari::Report::LetGo { tab } => {
-                        safari_tabs.remove(tab);
-                    }
-                    safari::Report::Playing(playing) => safari_playing = *playing,
-                    _ => {}
-                }
-                let _ = webview.post_raw(&message);
-            }
-            if browser.failed() || players_closing {
-                if players_closing {
-                    log!("[safari] closed with the game");
-                } else {
-                    log!("[safari] its browser failed: closed, the page opens it again");
-                }
-                for tab in browser.live() {
-                    let _ = webview.post_raw(&safari::Report::LetGo { tab }.message());
-                }
-                if let Some(gone) = safari.take() {
-                    gone.close(&stage);
-                }
-                safari_tabs.clear();
-                if safari_playing {
-                    safari_playing = false;
-                    let _ = webview.post_raw(&safari::Report::Playing(false).message());
-                }
-            }
-        }
-
-        // What YouTube Music's page says, and its sign-in window, for the page; its WebView failing closes it.
+        // Poll reports and handle failure/game-close teardown across all 9 media WebViews and Safari.
+        media.poll_reports(&stage, &mut config, &webview, &mut status, players_closing, now);
 
         // What the player typed on their own keyboard, and whether it types (the plugin decides: the truck
         // standing still, a field selected then).
@@ -2926,34 +1938,12 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         // Recheck actual playback and login state before making an idle page non-resident.
         if now.saturating_duration_since(last_resource_check) >= Duration::from_secs(1) {
             last_resource_check = now;
-            // Safari idle recycle: release its dedicated Chromium process tree after 3 min hidden & silent
-            // (tabs, cookies, and history remain preserved; reopening restores the active tab on demand).
-            if let Some(browser) = &safari {
-                if browser.shown().is_some() || safari_playing {
-                    safari_idle_since = None;
-                } else {
-                    let idle_since = *safari_idle_since.get_or_insert(now);
-                    if now.saturating_duration_since(idle_since) >= Duration::from_secs(180) {
-                        log!("[resources] safari idle for 3 m: recycling its browser process tree");
-                        for tab in browser.live() {
-                            let _ = webview.post_raw(&safari::Report::LetGo { tab }.message());
-                        }
-                        if let Some(gone) = safari.take() {
-                            gone.close(&stage);
-                        }
-                        safari_tabs.clear();
-                        safari_idle_since = None;
-                    }
-                }
-            } else {
-                safari_idle_since = None;
-            }
             // Cabin WebView2 progressive suspend: when neither game, LAN cabin viewer, dev window, nor Safari
             // needs the cabin page for 60 s, suspend it to drop active CPU/memory; resume instantly on demand.
             let cab_needed = game_running
                 || status.game_connected
                 || _dev_window.is_some()
-                || safari.is_some()
+                || media.safari_active()
                 || lan.as_ref().is_some_and(lan::Lan::has_cabin_viewers);
             if cab_needed {
                 cab_idle_since = None;
@@ -2970,91 +1960,11 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     log!("[resources] cab suspended (idle 60 s with no game or LAN viewer)");
                 }
             }
-            sync_media_resources!(now);
-            for app in webview.media_due(now) {
-                log!("[resources] {} idle for 30 s: releasing its page", app.name());
-                match app {
-                    resources::App::Youtube => {
-                        if let Some(closing) = youtube.take() {
-                            closing.close(&stage);
-                        }
-                        youtube_message = None;
-                        youtube_was_playing = false;
-                        youtube_picture = None;
-                        let _ = youtube_log.heard(None);
-                    }
-                    resources::App::AppleMusic => {
-                        if let Some(closing) = apple_music.take() {
-                            closing.close(&stage);
-                        }
-                        apple_music_state = None;
-                        apple_music_playback = None;
-                        let _ = apple_music_log.heard(None);
-                    }
-                    resources::App::Bilibili => {
-                        if let Some(closing) = bilibili.take() {
-                            closing.close(&stage);
-                        }
-                        bilibili_state = None;
-                        bilibili_playback = None;
-                        let _ = bilibili_log.heard(None);
-                    }
-                    resources::App::Ximalaya => {
-                        if let Some(closing) = ximalaya.take() {
-                            closing.close(&stage);
-                        }
-                        ximalaya_state = None;
-                        ximalaya_playback = None;
-                        ximalaya_last_error = None;
-                        let _ = ximalaya_log.heard(None);
-                    }
-                    resources::App::Douyin => {
-                        if let Some(closing) = douyin.take() {
-                            closing.close(&stage);
-                        }
-                        douyin_state = None;
-                        douyin_playback = None;
-                        let _ = douyin_log.heard(None);
-                    }
-                    resources::App::Hongguo => {
-                        if let Some(closing) = hongguo.take() {
-                            closing.close(&stage);
-                        }
-                        hongguo_state = None;
-                        hongguo_playback = None;
-                        let _ = hongguo_log.heard(None);
-                    }
-                    resources::App::Netease => {
-                        if let Some(closing) = netease.take() {
-                            closing.close(&stage);
-                        }
-                        netease_state = None;
-                        netease_playback = None;
-                        let _ = netease_log.heard(None);
-                    }
-                    resources::App::Qqmusic => {
-                        if let Some(closing) = qqmusic.take() {
-                            closing.close(&stage);
-                        }
-                        qqmusic_state = None;
-                        qqmusic_playback = None;
-                        let _ = qqmusic_log.heard(None);
-                    }
-                    resources::App::Player => {
-                        if let Some(closing) = music_player.take() {
-                            closing.close(&stage);
-                        }
-                        music_player_playback = None;
-                        let _ = music_player_log.heard(None);
-                    }
-                }
-                webview.media_sync(&[(app, false, false)], now);
-            }
+            media.recycle_idle(&stage, &webview, now);
         }
 
-        // YouTube's, Apple Music's, YouTube Music's and Spotify's sound from the truck's own speakers, heard from the
-        // driver's head (as last told, every 50 ms); muffled with the camera outside the cab, seen on every pass (as
-        // quick as the game's cut).
+        // Media sound from the truck's own speakers, heard from the driver's head (every 50 ms); muffled
+        // with the camera outside the cab, seen on every pass (as quick as the game's cut).
         if let (Some(truck), Some(telemetry)) = (&last_truck, &last_telemetry) {
             let plugin = &bridge.bridge().plugin;
             // The cab drawn: WestPlay's screen, or the cab's mark (the tablet's left out as the player looks away).
@@ -3063,7 +1973,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 plugin.cab_frame.load(Ordering::Acquire),
             );
             let game_frame = plugin.heartbeat.load(Ordering::Acquire);
-            let (electrics, paused) = (telemetry.electric_enabled, telemetry.paused);
+            let (electrics, paused) = (telemetry.electric_enabled.get(), telemetry.paused.get());
             let outside = camera.outside(truck.id.as_str(), cab_drawn, game_frame, electrics, paused);
             let outside_changed = outside != was_outside;
             if outside_changed {
@@ -3080,13 +1990,17 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 }
                 let _ = webview.post_raw(&serde_json::json!({ "type": "menuGone", "gone": gone }).to_string());
             }
-            // Camera cuts apply immediately; continuous head/speaker updates run at the 20 Hz telemetry cadence
-            // instead of every 1 ms host loop iteration.
+            let cab_global_changed = last_cab_lite != Some(effective_lite) || last_cab_spectrum != Some(spectrum);
+            // Camera cuts and global Lite/spectrum flips apply immediately; continuous head/speaker updates
+            // run at the 20 Hz telemetry cadence and only target media pages currently playing audio.
             if outside_changed
                 || menu_changed
+                || cab_global_changed
                 || now.saturating_duration_since(last_cab_update) >= Duration::from_millis(50)
             {
                 last_cab_update = now;
+                last_cab_lite = Some(effective_lite);
+                last_cab_spectrum = Some(spectrum);
                 let distance = camera::Camera::distance(telemetry, outside).unwrap_or(0.0) as f32;
                 let turn = game_settings.camera().steering_turn(telemetry.steering);
                 let head = speakers::Head::of(telemetry).turned(turn);
@@ -3101,36 +2015,18 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     _ if speakers::by_parts(truck.id.as_str()) => None,
                     _ => speakers::in_truck(truck.id.as_str()),
                 };
-                if let Some(player) = &youtube {
-                    let _ = player.cab(truck_speakers, head, outside, distance, equalizer, spectrum);
-                }
-                if let Some(player) = &apple_music {
-                    let _ = player.cab(truck_speakers, head, outside, distance, equalizer, spectrum);
-                }
-                if let Some(player) = &bilibili {
-                    let _ = player.cab(truck_speakers, head, outside, distance, equalizer, spectrum);
-                }
-                if let Some(player) = &ximalaya {
-                    let _ = player.cab(truck_speakers, head, outside, distance, equalizer, spectrum);
-                }
-                if let Some(player) = &douyin {
-                    let _ = player.cab(truck_speakers, head, outside, distance, equalizer, spectrum);
-                }
-                if let Some(player) = &hongguo {
-                    let _ = player.cab(truck_speakers, head, outside, distance, equalizer, spectrum);
-                }
-                if let Some(player) = &netease {
-                    let _ = player.cab(truck_speakers, head, outside, distance, equalizer, spectrum);
-                }
-                if let Some(player) = &qqmusic {
-                    let _ = player.cab(truck_speakers, head, outside, distance, equalizer, spectrum);
-                }
-                if let Some(player) = &music_player {
-                    let _ = player.cab(truck_speakers, head, outside, distance, equalizer, spectrum);
-                }
-                if let Some(browser) = &mut safari {
-                    browser.cab(truck_speakers, head, outside, distance, equalizer, spectrum);
-                }
+                media.update_cab(
+                    &webview,
+                    cab_global_changed,
+                    truck_speakers,
+                    head,
+                    outside,
+                    distance,
+                    equalizer,
+                    spectrum,
+                    effective_lite,
+                    now,
+                );
             }
         }
 
@@ -3142,7 +2038,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         // game frame's), at most 30 times a second; none when the game isn't under TruckersMP.
         if now.saturating_duration_since(last_nearby_post) >= NEARBY_POST_EVERY {
             last_nearby_post = now;
-            let nearby = if truckersmp { bridge.bridge().plugin.nearby.read() } else { None };
+            let nearby = if truckersmp { bridge.bridge().plugin.nearby.read_active() } else { None };
             let frame = nearby.as_ref().map(|nearby| nearby.frame).filter(|&frame| frame != 0);
             if frame != nearby_sent {
                 nearby_sent = frame;
@@ -3159,7 +2055,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         // game frame's), at most 20 times a second; none when the game isn't running.
         if now.saturating_duration_since(last_semaphores_post) >= SEMAPHORES_POST_EVERY {
             last_semaphores_post = now;
-            let semaphores = if game_running { bridge.bridge().plugin.semaphores.read() } else { None };
+            let semaphores = if game_running { bridge.bridge().plugin.semaphores.read_active() } else { None };
             let frame = semaphores.as_ref().map(|s| s.frame).filter(|&frame| frame != 0);
             if frame != semaphores_sent {
                 semaphores_sent = frame;
@@ -3174,10 +2070,10 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
 
         // Single-player AI vehicles around the player (for the cluster's 3D Driver Assist), up to 30 Hz.
         // Only polled and forwarded while the active cluster view is `Assist` and game is not paused.
-        let game_paused = last_telemetry.is_some_and(|t| t.paused);
+        let game_paused = last_telemetry.is_some_and(|t| t.paused.get());
         if cluster_traffic && !game_paused && now.saturating_duration_since(last_traffic_post) >= NEARBY_POST_EVERY {
             last_traffic_post = now;
-            let traffic = if game_running { bridge.bridge().plugin.traffic.read() } else { None };
+            let traffic = if game_running { bridge.bridge().plugin.traffic.read_active() } else { None };
             let frame = traffic.as_ref().map(|t| t.frame).filter(|&f| f != 0);
             if frame != traffic_sent {
                 traffic_sent = frame;
@@ -3187,8 +2083,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
 
-        let telemetry_every =
-            if effective_lite { TELEMETRY_POST_EVERY_LITE } else { TELEMETRY_POST_EVERY };
+        let telemetry_every = if effective_lite { TELEMETRY_POST_EVERY_LITE } else { TELEMETRY_POST_EVERY };
         if now.saturating_duration_since(last_telemetry_post) >= telemetry_every {
             last_telemetry_post = now;
             let plugin = &bridge.bridge().plugin;
@@ -3199,16 +2094,13 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 && last_telemetry != Some(telemetry)
             {
                 let immediate = last_telemetry.is_none_or(|prev| telemetry_needs_immediate_post(&prev, &telemetry));
-                let min_gap = if telemetry.paused {
-                    Duration::from_millis(250)
-                } else {
-                    Duration::from_millis(100)
-                };
+                let min_gap =
+                    if telemetry.paused.get() { Duration::from_millis(250) } else { Duration::from_millis(100) };
                 let should_send = immediate || now.saturating_duration_since(last_telemetry_sent_at) >= min_gap;
                 if !should_send {
                     // Defer noisy micro-updates while stationary/paused (e.g. idle RPM/fuel float jitter).
                 } else {
-                    let was_paused = last_telemetry.is_some_and(|prev| prev.paused);
+                    let was_paused = last_telemetry.is_some_and(|prev| prev.paused.get());
                     let rpm_limit_changed = last_telemetry.is_some_and(|prev| {
                         prev.rpm_limit > 800.0
                             && telemetry.rpm_limit > 800.0
@@ -3216,8 +2108,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     });
                     last_telemetry = Some(telemetry);
                     last_telemetry_sent_at = now;
-                    if was_paused != telemetry.paused {
-                        cluster_host.set_capture_fps(effective_lite, telemetry.paused);
+                    if was_paused != telemetry.paused.get() {
+                        cluster_host.set_capture_fps(effective_lite, telemetry.paused.get());
                     }
                     if rpm_limit_changed {
                         player_watch.request_refresh(Duration::from_secs(5));
@@ -3228,7 +2120,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     cluster_host.set_night_dimming(
                         cur_settings.cluster.night_dimming,
                         telemetry.dashboard_backlight,
-                        telemetry.low_beam,
+                        telemetry.low_beam.get(),
                     );
                 }
             }
@@ -3326,17 +2218,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         // until the earliest pending capture/telemetry/check deadline.
         let lan_active = lan.as_ref().is_some_and(lan::Lan::has_viewers);
         let wait_ms = if !game_running && !status.screen_drawing && _dev_window.is_none() && !lan_active {
-            let any_media = youtube.is_some()
-                || apple_music.is_some()
-                || bilibili.is_some()
-                || ximalaya.is_some()
-                || douyin.is_some()
-                || hongguo.is_some()
-                || netease.is_some()
-                || qqmusic.is_some()
-                || music_player.is_some()
-                || safari.is_some();
-            if any_media { 20 } else { 50 }
+            if media.has_any_active() { 20 } else { 50 }
         } else {
             let mut deadline = now + Duration::from_millis(16);
             if let Some(p) = &pipeline
@@ -3347,8 +2229,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             if let Some(due) = cluster_host.next_deadline() {
                 deadline = deadline.min(due);
             }
-            let telemetry_every =
-                if effective_lite { TELEMETRY_POST_EVERY_LITE } else { TELEMETRY_POST_EVERY };
+            let telemetry_every = if effective_lite { TELEMETRY_POST_EVERY_LITE } else { TELEMETRY_POST_EVERY };
             deadline = deadline.min(last_telemetry_post + telemetry_every);
             deadline = deadline.min(last_check + Duration::from_millis(200));
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -4107,214 +2988,6 @@ fn keybind_message(keybind: Keybind) -> String {
 /// `{"type":"gameShown","shown":…}`: whether the game's window shows (`is_shown`).
 fn game_shown_message(shown: bool) -> String {
     serde_json::json!({ "type": "gameShown", "shown": shown }).to_string()
-}
-
-/// What YouTube's player does, for the log (play_log.rs), from its state (-1 unstarted, 0 ended, 1 playing,
-/// 2 paused, 3 buffering, 5 cued).
-fn youtube_heard(state: &youtube::State) -> play_log::Heard<'_> {
-    let doing = match state.state {
-        1 => play_log::Doing::Playing,
-        3 | -1 => play_log::Doing::Loading,
-        _ => play_log::Doing::Paused,
-    };
-    play_log::Heard { doing, track: state.video.as_deref(), position: state.time }
-}
-
-/// YouTube, started as it's first needed (reusing the cabin WebView2 environment), or `None` if it couldn't start.
-fn start_youtube<'a>(
-    youtube: &'a mut Option<youtube::YouTube>,
-    stage: &Stage,
-    config: &Config,
-    cab: &OffscreenWebView,
-) -> Option<&'a youtube::YouTube> {
-    if youtube.is_none() {
-        match youtube::YouTube::start_in_environment(stage, config.width, config.height, cab.environment().clone()) {
-            Ok(started) => {
-                log!("[youtube] opened");
-                *youtube = Some(started)
-            }
-            Err(e) => startup::mark(&format!("host: YouTube couldn't start: {e}")),
-        }
-    }
-    youtube.as_ref()
-}
-
-/// Apple Music's web player, started as the page first shows it (on a WebView2 profile of its own), or `None`
-/// if it couldn't start.
-fn start_apple_music<'a>(
-    apple_music: &'a mut Option<apple_music::AppleMusic>,
-    stage: &Stage,
-    config: &Config,
-) -> Option<&'a apple_music::AppleMusic> {
-    if apple_music.is_none() {
-        let user_data = config.data_dir.join("webview2-apple-music");
-        match apple_music::AppleMusic::start(stage, config.width, config.height, &user_data) {
-            Ok(started) => {
-                log!("[apple music] opened");
-                *apple_music = Some(started)
-            }
-            Err(e) => startup::mark(&format!("host: Apple Music couldn't start: {e}")),
-        }
-    }
-    apple_music.as_ref()
-}
-
-/// Player's own player, started as the page first plays (reusing the cabin WebView2 environment), the
-/// songs and videos of `folders` streamed to it; or `None` if it couldn't start.
-fn start_music_player<'a>(
-    music_player: &'a mut Option<music_folder::Player>,
-    stage: &Stage,
-    config: &Config,
-    cab: &OffscreenWebView,
-    folders: &music_folder::Folders,
-) -> Option<&'a music_folder::Player> {
-    if music_player.is_none() {
-        match music_folder::Player::start_in_environment(
-            stage,
-            config.width,
-            config.height,
-            cab.environment().clone(),
-            folders,
-        ) {
-            Ok(started) => {
-                log!("[player] opened");
-                *music_player = Some(started)
-            }
-            Err(e) => startup::mark(&format!("host: Player couldn't start: {e}")),
-        }
-    }
-    music_player.as_ref()
-}
-
-/// Safari's browser, started as the page first asks something of it (on a profile of its own: `webview2-safari`),
-/// or `None` if it couldn't start.
-fn start_safari<'a>(
-    safari: &'a mut Option<safari::Safari>,
-    config: &Config,
-    cab: &OffscreenWebView,
-) -> Option<&'a mut safari::Safari> {
-    if safari.is_none() {
-        let user_data = config.data_dir.join("webview2-safari");
-        let pictures = config.data_dir.join("safari-tabs");
-        // The cab's Google sign-in (YouTube's, YouTube Music's), Safari's too.
-        let sign_in = safari::sign_in_of(cab, &safari::GOOGLE_SIGN_IN);
-        match safari::Safari::start(config.width, config.height, &user_data, &pictures, sign_in) {
-            Ok(started) => {
-                log!("[safari] opened");
-                *safari = Some(started)
-            }
-            Err(e) => startup::mark(&format!("host: Safari couldn't start: {e}")),
-        }
-    }
-    safari.as_mut()
-}
-
-fn start_bilibili<'a>(
-    bilibili: &'a mut Option<bilibili::Bilibili>,
-    stage: &Stage,
-    config: &Config,
-    cab: &OffscreenWebView,
-) -> Option<&'a bilibili::Bilibili> {
-    if bilibili.is_none() {
-        match bilibili::Bilibili::start_in_environment(stage, config.width, config.height, cab.environment().clone()) {
-            Ok(started) => {
-                log!("[bilibili] opened");
-                *bilibili = Some(started)
-            }
-            Err(e) => startup::mark(&format!("host: Bilibili couldn't start: {e}")),
-        }
-    }
-    bilibili.as_ref()
-}
-
-fn start_ximalaya<'a>(
-    ximalaya: &'a mut Option<ximalaya::Ximalaya>,
-    stage: &Stage,
-    config: &Config,
-    cab: &OffscreenWebView,
-) -> Option<&'a ximalaya::Ximalaya> {
-    if ximalaya.is_none() {
-        match ximalaya::Ximalaya::start_in_environment(stage, config.width, config.height, cab.environment().clone()) {
-            Ok(started) => {
-                log!("[ximalaya] opened");
-                *ximalaya = Some(started)
-            }
-            Err(e) => startup::mark(&format!("host: Ximalaya couldn't start: {e}")),
-        }
-    }
-    ximalaya.as_ref()
-}
-
-fn start_douyin<'a>(
-    douyin: &'a mut Option<douyin::Douyin>,
-    stage: &Stage,
-    config: &Config,
-    cab: &OffscreenWebView,
-) -> Option<&'a douyin::Douyin> {
-    if douyin.is_none() {
-        match douyin::Douyin::start_in_environment(stage, config.width, config.height, cab.environment().clone()) {
-            Ok(started) => {
-                log!("[douyin] opened");
-                *douyin = Some(started)
-            }
-            Err(e) => startup::mark(&format!("host: Douyin couldn't start: {e}")),
-        }
-    }
-    douyin.as_ref()
-}
-
-fn start_hongguo<'a>(
-    hongguo: &'a mut Option<hongguo::Hongguo>,
-    stage: &Stage,
-    config: &Config,
-    cab: &OffscreenWebView,
-) -> Option<&'a hongguo::Hongguo> {
-    if hongguo.is_none() {
-        match hongguo::Hongguo::start_in_environment(stage, config.width, config.height, cab.environment().clone()) {
-            Ok(started) => {
-                log!("[hongguo] opened");
-                *hongguo = Some(started)
-            }
-            Err(e) => startup::mark(&format!("host: Hongguo couldn't start: {e}")),
-        }
-    }
-    hongguo.as_ref()
-}
-
-fn start_netease<'a>(
-    netease: &'a mut Option<netease::Netease>,
-    stage: &Stage,
-    config: &Config,
-    cab: &OffscreenWebView,
-) -> Option<&'a netease::Netease> {
-    if netease.is_none() {
-        match netease::Netease::start_in_environment(stage, config.width, config.height, cab.environment().clone()) {
-            Ok(started) => {
-                log!("[netease] opened");
-                *netease = Some(started)
-            }
-            Err(e) => startup::mark(&format!("host: NetEase couldn't start: {e}")),
-        }
-    }
-    netease.as_ref()
-}
-
-fn start_qqmusic<'a>(
-    qqmusic: &'a mut Option<qqmusic::Qqmusic>,
-    stage: &Stage,
-    config: &Config,
-    cab: &OffscreenWebView,
-) -> Option<&'a qqmusic::Qqmusic> {
-    if qqmusic.is_none() {
-        match qqmusic::Qqmusic::start_in_environment(stage, config.width, config.height, cab.environment().clone()) {
-            Ok(started) => {
-                log!("[qqmusic] opened");
-                *qqmusic = Some(started)
-            }
-            Err(e) => startup::mark(&format!("host: QQ Music couldn't start: {e}")),
-        }
-    }
-    qqmusic.as_ref()
 }
 
 fn build_pipeline(

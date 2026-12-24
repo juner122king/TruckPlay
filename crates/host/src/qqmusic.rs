@@ -7,8 +7,9 @@ use std::rc::Rc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 
-use crate::signin::{self, Progress, SignInWindow};
-use crate::speakers::{self, Equalizer, Head, Speaker};
+use crate::media_common::{SignInController, SimpleOutbox};
+use crate::signin::{self, Progress};
+use crate::speakers;
 use crate::webview::{self, OffscreenWebView, Stage};
 
 pub const HOME: &str = "https://y.qq.com/";
@@ -194,11 +195,20 @@ pub enum Report {
     Spectrum(Vec<u8>),
 }
 
+const SIGN_OUT_ORIGINS: &[&str] = &[
+    "https://y.qq.com/",
+    "https://u.y.qq.com/",
+    "https://c.y.qq.com/",
+    "https://ptlogin2.qq.com/",
+    "https://ssl.ptlogin2.qq.com/",
+];
+
 pub struct Qqmusic {
     view: OffscreenWebView,
-    sign_in: RefCell<Option<SignInWindow>>,
+    sign_in: SignInController,
     pending: Rc<RefCell<Vec<Report>>>,
     checked_initial_cookie: Cell<bool>,
+    outbox: SimpleOutbox,
 }
 
 impl Qqmusic {
@@ -220,14 +230,15 @@ impl Qqmusic {
         view.log_as("qqmusic")?;
         view.show(false)?;
         stage.add(&view, false)?;
-        view.add_startup_script(concat!(include_str!("cab_sound.js"), "\n", include_str!("qqmusic.js")))?;
+        view.add_startup_script(include_str!("qqmusic.js"))?;
         view.serve_blank_document(HOME)?;
         view.navigate(HOME)?;
         Ok(Self {
             view,
-            sign_in: RefCell::new(None),
+            sign_in: SignInController::new(&signin::QQMUSIC, "qqmusic"),
             pending: Rc::new(RefCell::new(Vec::new())),
             checked_initial_cookie: Cell::new(false),
+            outbox: SimpleOutbox::default(),
         })
     }
 
@@ -249,7 +260,8 @@ impl Qqmusic {
             return;
         }
         if matches!(command, Command::SignOut) {
-            let _ = self.view.delete_cookies();
+            let _ = self.view.delete_cookies_for_origins(SIGN_OUT_ORIGINS);
+            self.outbox.reset();
             let _ = self.view.navigate(HOME);
             self.pending.borrow_mut().push(Report::State(State {
                 signed_in: false,
@@ -259,25 +271,13 @@ impl Qqmusic {
             return;
         }
         if let Ok(json) = serde_json::to_string(command) {
-            let _ = self.view.post_raw(&json);
+            let _ = self.outbox.send_or_queue(&self.view, json);
         }
     }
 
     pub fn sign_in(&self) {
-        if self.sign_in.borrow().as_ref().is_some_and(|w| w.progress() == Progress::Signing) {
-            if let Some(window) = self.sign_in.borrow().as_ref() {
-                window.bring_forward();
-            }
-            return;
-        }
-        match SignInWindow::open(self.view.environment(), &signin::QQMUSIC) {
-            Ok(window) => {
-                *self.sign_in.borrow_mut() = Some(window);
-                self.pending.borrow_mut().push(Report::SignInWindow(true));
-            }
-            Err(e) => {
-                crate::log!("[qqmusic] sign-in window failed: {e}");
-            }
+        if self.sign_in.open(self.view.environment()) {
+            self.pending.borrow_mut().push(Report::SignInWindow(true));
         }
     }
 
@@ -298,10 +298,9 @@ impl Qqmusic {
             });
         }
 
-        let progress = self.sign_in.borrow().as_ref().map(SignInWindow::progress);
-        if let Some(p @ (Progress::SignedIn | Progress::Closed)) = progress {
-            self.sign_in.borrow_mut().take();
+        if let Some(p) = self.sign_in.take_finished() {
             reports.push(Report::SignInWindow(false));
+            self.outbox.reset();
             let _ = self.view.navigate(HOME);
             if p == Progress::SignedIn {
                 reports.push(Report::State(State { signed_in: true, playing: false, ..Default::default() }));
@@ -319,6 +318,10 @@ impl Qqmusic {
                 continue;
             }
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) {
+                if value.get("ready").and_then(serde_json::Value::as_bool) == Some(true) {
+                    self.outbox.mark_ready_and_flush(&self.view);
+                    continue;
+                }
                 let msg_type = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
                 match msg_type {
                     "state" => {
@@ -345,19 +348,6 @@ impl Qqmusic {
         }
 
         reports
-    }
-
-    pub fn cab(
-        &self,
-        _speakers: Option<&[Speaker]>,
-        _head: Head,
-        _outside: bool,
-        _distance: f32,
-        _equalizer: Equalizer,
-        _spectrum: bool,
-    ) -> windows::core::Result<()> {
-        // `qqmusic.js` does not handle `action === "cab"` messages; avoid serializing/posting wasted IPC.
-        Ok(())
     }
 }
 

@@ -1,14 +1,13 @@
 //! Ximalaya (ximalaya.com) in a hidden WebView2.
 //! Controlled by WestPlay's cabin UI (ui/src/cabin/apps/ximalaya).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::Path;
-use std::rc::Rc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
-use windows::core::HSTRING;
 
-use crate::signin::{self, Progress, SignInWindow};
+use crate::media_common::{HlsLoader, SignInController, SimpleOutbox};
+use crate::signin::{self, Progress};
 use crate::speakers::{self, CabCache, Equalizer, Head, Speaker};
 use crate::webview::{self, OffscreenWebView, Stage};
 
@@ -260,21 +259,17 @@ pub struct Answer {
 pub enum Report {
     State(State),
     SignInWindow(bool),
-    Playback(Option<Playback>),
-    Answer(Answer),
+    Playback(Option<Box<Playback>>),
+    Answer(Box<Answer>),
     Spectrum(Vec<u8>),
 }
 
 pub struct Ximalaya {
     view: OffscreenWebView,
-    sign_in: RefCell<Option<SignInWindow>>,
+    sign_in: SignInController,
     pending: RefCell<Vec<Report>>,
-    ready: Cell<bool>,
-    commands: RefCell<Vec<String>>,
-    hls_loaded: Rc<Cell<bool>>,
-    hls_loading: Rc<Cell<bool>>,
-    hls_needed: Cell<bool>,
-    hls_queue: Rc<RefCell<Vec<String>>>,
+    outbox: SimpleOutbox,
+    hls: HlsLoader,
     told: RefCell<CabCache>,
 }
 
@@ -303,14 +298,10 @@ impl Ximalaya {
         view.navigate(HOME)?;
         Ok(Self {
             view,
-            sign_in: RefCell::new(None),
+            sign_in: SignInController::new(&signin::XIMALAYA, "ximalaya"),
             pending: RefCell::new(Vec::new()),
-            ready: Cell::new(false),
-            commands: RefCell::new(Vec::new()),
-            hls_loaded: Rc::new(Cell::new(false)),
-            hls_loading: Rc::new(Cell::new(false)),
-            hls_needed: Cell::new(false),
-            hls_queue: Rc::new(RefCell::new(Vec::new())),
+            outbox: SimpleOutbox::default(),
+            hls: HlsLoader::default(),
             told: RefCell::default(),
         })
     }
@@ -327,101 +318,48 @@ impl Ximalaya {
         let _ = stage.remove(&self.view);
     }
 
-    fn reset_hls(&self) {
-        self.hls_loaded.set(false);
-        self.hls_loading.set(false);
-        self.hls_needed.set(false);
-        self.hls_queue.borrow_mut().clear();
-    }
-
-    fn ensure_hls_loaded(&self) {
-        if self.hls_loaded.get() || self.hls_loading.get() {
-            return;
-        }
-        self.hls_loading.set(true);
-        let loaded = Rc::clone(&self.hls_loaded);
-        let loading = Rc::clone(&self.hls_loading);
-        let queue = Rc::clone(&self.hls_queue);
-        let webview = self.view.webview().clone();
-        if self
-            .view
-            .run_script(include_str!("ximalaya_hls.js"), move |_| {
-                loaded.set(true);
-                loading.set(false);
-                for command in queue.borrow_mut().drain(..) {
-                    // SAFETY: `webview` is a COM ref-counted `ICoreWebView2`; `HSTRING` lives through the call.
-                    let _ = unsafe { webview.PostWebMessageAsJson(&HSTRING::from(&command)) };
-                }
-            })
-            .is_err()
-        {
-            self.hls_loading.set(false);
-        }
-    }
-
     pub fn command(&self, command: &Command) {
         if matches!(command, Command::SignIn) {
             self.sign_in();
             return;
         }
         if matches!(command, Command::SignOut) {
-            let _ = self.view.delete_cookies();
-            self.ready.set(false);
-            self.reset_hls();
+            let _ = self.view.delete_cookies_for_origins(&[
+                "https://www.ximalaya.com/",
+                "https://passport.ximalaya.com/",
+                "https://mobile.ximalaya.com/",
+                "https://m.ximalaya.com/",
+            ]);
+            self.outbox.reset();
+            self.hls.reset();
             self.told.borrow_mut().reset();
             let _ = self.view.navigate(HOME);
             return;
         }
         if let Ok(json) = serde_json::to_string(command) {
             let needs_hls = matches!(command, Command::Play { track: Some(t), .. } if t.radio);
-            if needs_hls && !self.hls_loaded.get() {
-                self.hls_needed.set(true);
-                self.hls_queue.borrow_mut().push(json);
-                if self.ready.get() {
-                    self.ensure_hls_loaded();
-                }
+            if needs_hls && !self.hls.is_loaded() {
+                self.hls.enqueue(&self.view, self.outbox.is_ready(), json);
                 return;
             }
-            self.send_or_queue(json);
-        }
-    }
-
-    fn send_or_queue(&self, json: String) {
-        if self.ready.get() {
-            let _ = self.view.post_raw(&json);
-        } else {
-            self.commands.borrow_mut().push(json);
+            let _ = self.outbox.send_or_queue(&self.view, json);
         }
     }
 
     pub fn sign_in(&self) {
-        if self.sign_in.borrow().as_ref().is_some_and(|w| w.progress() == Progress::Signing) {
-            if let Some(window) = self.sign_in.borrow().as_ref() {
-                window.bring_forward();
-            }
-            return;
-        }
-        match SignInWindow::open(self.view.environment(), &signin::XIMALAYA) {
-            Ok(window) => {
-                *self.sign_in.borrow_mut() = Some(window);
-                self.pending.borrow_mut().push(Report::SignInWindow(true));
-            }
-            Err(e) => {
-                crate::log!("[ximalaya] sign-in window failed: {e}");
-            }
+        if self.sign_in.open(self.view.environment()) {
+            self.pending.borrow_mut().push(Report::SignInWindow(true));
         }
     }
 
     pub fn take_reports(&self) -> Vec<Report> {
         let mut reports = std::mem::take(&mut *self.pending.borrow_mut());
 
-        let progress = self.sign_in.borrow().as_ref().map(SignInWindow::progress);
-        if let Some(progress @ (Progress::SignedIn | Progress::Closed)) = progress {
-            self.sign_in.borrow_mut().take();
+        if let Some(progress) = self.sign_in.take_finished() {
             reports.push(Report::SignInWindow(false));
             if progress == Progress::SignedIn {
-                self.ready.set(false);
-                self.reset_hls();
+                self.outbox.reset();
+                self.hls.reset();
                 self.told.borrow_mut().reset();
                 let _ = self.view.navigate(HOME);
             }
@@ -436,13 +374,8 @@ impl Ximalaya {
                 let msg_type = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
                 match msg_type {
                     "ready" => {
-                        self.ready.set(true);
-                        for command in self.commands.borrow_mut().drain(..) {
-                            let _ = self.view.post_raw(&command);
-                        }
-                        if self.hls_needed.get() && !self.hls_loaded.get() {
-                            self.ensure_hls_loaded();
-                        }
+                        self.outbox.mark_ready_and_flush(&self.view);
+                        self.hls.on_page_ready(&self.view);
                     }
                     "spectrum" => {
                         if let Some(bars) =
@@ -452,21 +385,24 @@ impl Ximalaya {
                         }
                     }
                     "state" => {
-                        if let Some(state_val) = value.get("state") {
-                            if let Ok(s) = serde_json::from_value::<State>(state_val.clone()) {
-                                reports.push(Report::State(s));
-                            }
+                        if let Some(state_val) = value.get("state")
+                            && let Ok(s) = serde_json::from_value::<State>(state_val.clone())
+                        {
+                            reports.push(Report::State(s));
                         }
                     }
                     "playback" => {
-                        let pb = value.get("playback").and_then(|p| serde_json::from_value::<Playback>(p.clone()).ok());
+                        let pb = value
+                            .get("playback")
+                            .and_then(|p| serde_json::from_value::<Playback>(p.clone()).ok())
+                            .map(Box::new);
                         reports.push(Report::Playback(pb));
                     }
                     "answer" => {
-                        if let Some(ans_val) = value.get("answer") {
-                            if let Ok(a) = serde_json::from_value::<Answer>(ans_val.clone()) {
-                                reports.push(Report::Answer(a));
-                            }
+                        if let Some(ans_val) = value.get("answer")
+                            && let Ok(a) = serde_json::from_value::<Answer>(ans_val.clone())
+                        {
+                            reports.push(Report::Answer(Box::new(a)));
                         }
                     }
                     _ => {}
@@ -477,6 +413,7 @@ impl Ximalaya {
         reports
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn cab(
         &self,
         speakers: Option<&[Speaker]>,
@@ -485,11 +422,12 @@ impl Ximalaya {
         distance: f32,
         equalizer: Equalizer,
         spectrum: bool,
+        lite: bool,
     ) -> windows::core::Result<()> {
         if let Some(message) =
-            self.told.borrow_mut().message_if_changed(speakers, head, outside, distance, equalizer, spectrum)
+            self.told.borrow_mut().message_if_changed(speakers, head, outside, distance, equalizer, spectrum, lite)
         {
-            self.send_or_queue(message);
+            let _ = self.outbox.send_or_queue(&self.view, message);
         }
         Ok(())
     }
@@ -562,6 +500,7 @@ mod tests {
     #[ignore = "uses network and isolated WebView2 live audio"]
     fn live_radio_plays_in_webview2() {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        // SAFETY: Ignored integration test initializes single-threaded COM once on the test thread for WebView2.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
         let profile = std::env::temp_dir().join(format!("westplay-radio-probe-{}", std::process::id()));
         let stage = Stage::new(1280, 720).unwrap();

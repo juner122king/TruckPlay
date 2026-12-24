@@ -93,32 +93,10 @@ pub struct Capture {
 
 impl Capture {
     pub fn start(gpu: &Gpu, visual: &Visual, shared: Arc<SharedFrame>, bridge: Arc<BridgeMapping>) -> Result<Self> {
-        let item = GraphicsCaptureItem::CreateFromVisual(visual)?;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-            &gpu.winrt_device,
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            POOL_FRAMES,
-            item.Size()?,
-        )?;
-        let session = pool.CreateCaptureSession(&item)?;
-        let _ = session.SetIsCursorCaptureEnabled(false);
-
         let mailbox = Arc::new(Mailbox::new(Instant::now()));
         let arrived = Arc::new(AtomicU64::new(0));
-        pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new({
-            let mailbox = mailbox.clone();
-            let arrived = arrived.clone();
-            move |pool, _| {
-                let Some(pool) = pool.as_ref() else { return Ok(()) };
-                let frame = pool.TryGetNextFrame()?;
-                arrived.fetch_add(1, Ordering::Relaxed);
-                // The frame it replaces goes back to the pool here, after the mailbox is let go.
-                drop(mailbox.put(frame));
-                Ok(())
-            }
-        }))?;
-        session.StartCapture()?;
-        let clean = clean_texture(gpu, &shared)?;
+        let (pool, session) = start_wgc_session(gpu, visual, mailbox.clone(), Some(arrived.clone()))?;
+        let clean = clean_texture(gpu, shared.width, shared.height)?;
         let painter = match Painter::new(gpu, &shared.texture) {
             Ok(painter) => Some(painter),
             Err(e) => {
@@ -174,7 +152,7 @@ impl Capture {
     /// Adjusts the maximum capture publish rate (e.g., `MAX_FPS` in full quality, `LITE_FPS` in lite mode).
     pub fn set_max_fps(&self, fps: u32) {
         let clamped = fps.clamp(15, MAX_FPS);
-        self.mailbox.set_interval(Duration::from_micros(1_000_000 / u64::from(clamped)));
+        self.mailbox.set_fps(clamped);
         self.cursor_interval.set(if clamped <= LITE_FPS { CURSOR_INTERVAL_LITE } else { CURSOR_INTERVAL_QUALITY });
     }
 
@@ -218,13 +196,9 @@ impl Capture {
             return;
         }
         let cursor = cursor.filter(|_| self.painter.is_some());
-        let sent = flush(&self.mailbox, now, |frame| {
-            let texture: Result<ID3D11Texture2D> = frame
-                .Surface()
-                // SAFETY: the frame's surface is a Direct3D surface (the capture's own frames), alive through the call.
-                .and_then(|surface| unsafe { surface.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface() });
+        let sent = flush_mailbox(&self.mailbox, now, |frame| {
             // A frame whose texture can't be had is done with all the same.
-            let Ok(texture) = texture else { return true };
+            let Ok(texture) = frame_texture(frame) else { return true };
             match self.publish(&texture, cursor, placement) {
                 Lock::Held => true,
                 Lock::Busy => false,
@@ -290,21 +264,7 @@ impl Capture {
         if lock != Lock::Held {
             return lock;
         }
-        // SAFETY: the frame and the clean copy are alive, the clean copy the shared frame's size; the region fits
-        // both.
-        unsafe {
-            let mut desc = Default::default();
-            frame.GetDesc(&mut desc);
-            let region = D3D11_BOX {
-                left: 0,
-                top: 0,
-                front: 0,
-                right: desc.Width.min(self.shared.width),
-                bottom: desc.Height.min(self.shared.height),
-                back: 1,
-            };
-            self.context.CopySubresourceRegion(&self.clean, 0, 0, 0, 0, frame, 0, Some(&region));
-        }
+        copy_frame_to_clean(&self.context, &self.clean, frame, self.shared.width, self.shared.height);
         self.has_clean.set(true);
         self.clean_seq.set(self.clean_seq.get().wrapping_add(1));
         self.compose_locked(cursor, placement)
@@ -519,11 +479,75 @@ fn luminance(pixel: &[u8]) -> f32 {
     (0.0722 * f32::from(pixel[0]) + 0.7152 * f32::from(pixel[1]) + 0.2126 * f32::from(pixel[2])) / 255.0
 }
 
+/// Starts a free-threaded Windows Graphics Capture session targeting `visual`, delivering frames into `mailbox`
+/// without doing any GPU work on WGC's callback thread.
+pub(crate) fn start_wgc_session(
+    gpu: &Gpu,
+    visual: &Visual,
+    mailbox: Arc<Mailbox<Direct3D11CaptureFrame>>,
+    arrived: Option<Arc<AtomicU64>>,
+) -> Result<(Direct3D11CaptureFramePool, GraphicsCaptureSession)> {
+    let item = GraphicsCaptureItem::CreateFromVisual(visual)?;
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+        &gpu.winrt_device,
+        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+        POOL_FRAMES,
+        item.Size()?,
+    )?;
+    let session = pool.CreateCaptureSession(&item)?;
+    let _ = session.SetIsCursorCaptureEnabled(false);
+
+    pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |pool, _| {
+        let Some(pool) = pool.as_ref() else { return Ok(()) };
+        let frame = pool.TryGetNextFrame()?;
+        if let Some(counter) = &arrived {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+        // The frame it replaces goes back to the pool here, after the mailbox is let go.
+        drop(mailbox.put(frame));
+        Ok(())
+    }))?;
+    session.StartCapture()?;
+    Ok((pool, session))
+}
+
+/// Extracts the underlying `ID3D11Texture2D` from a live WGC capture frame.
+pub(crate) fn frame_texture(frame: &Direct3D11CaptureFrame) -> Result<ID3D11Texture2D> {
+    frame
+        .Surface()
+        // SAFETY: the frame's surface is a Direct3D surface (the capture's own frames), alive through the call.
+        .and_then(|surface| unsafe { surface.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface() })
+}
+
+/// Copies the overlapping top-left region from a captured `frame` into the host's `clean` texture.
+pub(crate) fn copy_frame_to_clean(
+    context: &ID3D11DeviceContext,
+    clean: &ID3D11Texture2D,
+    frame: &ID3D11Texture2D,
+    width: u32,
+    height: u32,
+) {
+    // SAFETY: both textures are alive on the same device; `region` is clamped to both `frame` and `clean` bounds.
+    unsafe {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        frame.GetDesc(&mut desc);
+        let region = D3D11_BOX {
+            left: 0,
+            top: 0,
+            front: 0,
+            right: desc.Width.min(width),
+            bottom: desc.Height.min(height),
+            back: 1,
+        };
+        context.CopySubresourceRegion(clean, 0, 0, 0, 0, frame, 0, Some(&region));
+    }
+}
+
 /// The texture the page's frames are kept in as captured: the shared frame's size and format, ours alone.
-fn clean_texture(gpu: &Gpu, shared: &SharedFrame) -> Result<ID3D11Texture2D> {
+pub(crate) fn clean_texture(gpu: &Gpu, width: u32, height: u32) -> Result<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC {
-        Width: shared.width,
-        Height: shared.height,
+        Width: width,
+        Height: height,
         MipLevels: 1,
         ArraySize: 1,
         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -549,7 +573,7 @@ impl Drop for Capture {
 /// The newest captured frame not yet published, and when the next may go out: on a fixed [`MAX_FPS`]
 /// schedule (comparing against "time since the last frame" instead would halve a 75 Hz stream to 37.5
 /// fps). Its lock is only ever held to swap a frame in or out, never across GPU work (see the module).
-struct Mailbox<F> {
+pub(crate) struct Mailbox<F> {
     has_frame: AtomicBool,
     slot: Mutex<Slot<F>>,
 }
@@ -561,23 +585,28 @@ struct Slot<F> {
 }
 
 impl<F> Mailbox<F> {
-    fn new(now: Instant) -> Self {
+    pub(crate) fn new(now: Instant) -> Self {
         Self {
             has_frame: AtomicBool::new(false),
             slot: Mutex::new(Slot { frame: None, due: now, interval: FRAME_INTERVAL }),
         }
     }
 
+    pub(crate) fn new_with_fps(now: Instant, fps: u32) -> Self {
+        let interval = Duration::from_micros(1_000_000 / u64::from(fps.clamp(15, MAX_FPS)));
+        Self { has_frame: AtomicBool::new(false), slot: Mutex::new(Slot { frame: None, due: now, interval }) }
+    }
+
     fn slot(&self) -> std::sync::MutexGuard<'_, Slot<F>> {
         self.slot.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn set_interval(&self, interval: Duration) {
-        self.slot().interval = interval;
+    pub(crate) fn set_fps(&self, fps: u32) {
+        self.slot().interval = Duration::from_micros(1_000_000 / u64::from(fps.clamp(15, MAX_FPS)));
     }
 
     /// Leaves a new frame, returning the one it replaces (to let go of after the mailbox).
-    fn put(&self, frame: F) -> Option<F> {
+    pub(crate) fn put(&self, frame: F) -> Option<F> {
         let mut slot = self.slot();
         let old = slot.frame.replace(frame);
         self.has_frame.store(true, Ordering::Release);
@@ -585,7 +614,7 @@ impl<F> Mailbox<F> {
     }
 
     /// Returns when a waiting frame becomes due, or `None` if no frame is queued.
-    fn next_due(&self) -> Option<Instant> {
+    pub(crate) fn next_due(&self) -> Option<Instant> {
         if !self.has_frame.load(Ordering::Acquire) {
             return None;
         }
@@ -631,7 +660,7 @@ impl<F> Mailbox<F> {
 
 /// Publishes the mailbox's frame with `publish` if it's due (which says whether it went out): `None` if
 /// none was due, else whether it went out. The mailbox is let go of before `publish` runs.
-fn flush<F>(mailbox: &Mailbox<F>, now: Instant, publish: impl FnOnce(&F) -> bool) -> Option<bool> {
+pub(crate) fn flush_mailbox<F>(mailbox: &Mailbox<F>, now: Instant, publish: impl FnOnce(&F) -> bool) -> Option<bool> {
     let frame = mailbox.take_due(now)?;
     let sent = publish(&frame);
     if sent {
@@ -647,6 +676,10 @@ fn flush<F>(mailbox: &Mailbox<F>, now: Instant, publish: impl FnOnce(&F) -> bool
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    fn flush<F>(mailbox: &Mailbox<F>, now: Instant, publish: impl FnOnce(&F) -> bool) -> Option<bool> {
+        flush_mailbox(mailbox, now, publish)
+    }
 
     #[test]
     fn a_frame_arriving_early_waits_for_its_turn_and_still_goes_out() {

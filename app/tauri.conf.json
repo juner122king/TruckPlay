@@ -35,7 +35,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://westplay-maps.localhost http://westplay-customize.localhost westplay-maps: westplay-customize: https:; media-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; child-src 'self' blob:; frame-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://westplay-maps.localhost http://westplay-customize.localhost westplay-maps: westplay-customize: data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'"
     }
   },
   "bundle": {

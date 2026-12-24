@@ -1093,9 +1093,10 @@ struct ManifestFlags {
     has_valid_dependencies: bool,
 }
 
+type ManifestCache = Mutex<HashMap<PathBuf, (Option<SystemTime>, ManifestFlags)>>;
+
 fn manifest_flags(folder: &Path) -> ManifestFlags {
-    static CACHE: std::sync::OnceLock<Mutex<HashMap<PathBuf, (Option<SystemTime>, ManifestFlags)>>> =
-        std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<ManifestCache> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let path = folder.join("map.json");
     let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();

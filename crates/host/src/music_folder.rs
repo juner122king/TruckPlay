@@ -29,7 +29,7 @@ use westplay_setup::places;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 
-use crate::speakers::{self, Equalizer, Head, Speaker};
+use crate::speakers::{self, CabCache, Equalizer, Head, Speaker};
 use crate::webview::{self, OffscreenWebView, PageSize, Stage};
 
 /// Where extracted media covers are served to the cabin page.
@@ -351,7 +351,7 @@ impl FolderWatch {
                 let mtimes = (dir_mtime(folders.music.as_deref()), dir_mtime(folders.videos.as_deref()));
                 // On unchanged directory mtime, skip full directory+stat walk 3 out of 4 ticks, while still
                 // scanning periodically to catch in-place file edits that don't bump directory mtime.
-                let full_scan = switched || seen.is_none() || mtimes != dir_mtimes || unchanged_ticks % 4 == 0;
+                let full_scan = switched || seen.is_none() || mtimes != dir_mtimes || unchanged_ticks.is_multiple_of(4);
                 if full_scan {
                     dir_mtimes = mtimes;
                     let now_music = folders.music.as_deref().map(|d| look(d, MediaKind::Audio)).unwrap_or_default();
@@ -855,41 +855,6 @@ fn parse_range(header: &str, total: u64) -> Result<(u64, u64), ()> {
     }
 }
 
-/// What the host tells the player's page of the cab, as it tells the music services' (apple_music.rs).
-#[derive(Debug, PartialEq, serde::Serialize)]
-#[serde(tag = "action", rename_all = "camelCase")]
-enum Cab {
-    Speakers {
-        speakers: Option<Vec<Speaker>>,
-    },
-    Head {
-        #[serde(flatten)]
-        head: Head,
-    },
-    Outside {
-        on: bool,
-        distance: f32,
-    },
-    Equalizer {
-        #[serde(flatten)]
-        equalizer: Equalizer,
-    },
-    Spectrum {
-        on: bool,
-    },
-}
-
-/// What the page was told last of the cab (sent again to a page that loaded anew).
-#[derive(Debug, Default)]
-struct Told {
-    speakers: Option<Option<Vec<Speaker>>>,
-    head: Option<Head>,
-    camera: Option<(bool, f32)>,
-    equalizer: Option<Equalizer>,
-    spectrum: Option<bool>,
-    messages: [Option<String>; 5],
-}
-
 /// What the player's page said.
 pub enum Report {
     /// The music's spectrum, while the cab's Equalizer asks for it ([`speakers::read_spectrum`]).
@@ -903,7 +868,7 @@ pub struct Player {
     view: OffscreenWebView,
     frame: PageSize,
     server: MediaServer,
-    told: RefCell<Told>,
+    told: RefCell<CabCache>,
     ready: Cell<bool>,
     pending: RefCell<Vec<String>>,
 }
@@ -958,8 +923,9 @@ impl Player {
         self.server.set_folders(folders.clone());
     }
 
-    /// The truck's speakers, the driver's head, the camera and the tone, told as they change (as Apple Music's
-    /// page is: apple_music.rs).
+    /// The truck's speakers, the driver's head, camera, tone, spectrum, and Lite mode,
+    /// sent as a single merged incremental `{"action":"cab", ...}` delta.
+    #[allow(clippy::too_many_arguments)]
     pub fn cab(
         &self,
         speakers: Option<&[Speaker]>,
@@ -968,39 +934,11 @@ impl Player {
         distance: f32,
         equalizer: Equalizer,
         spectrum: bool,
+        lite: bool,
     ) -> windows::core::Result<()> {
-        let mut told = self.told.borrow_mut();
-        // The head first: the speakers' loudness is set from where it is as they're placed.
-        if told.head != Some(head) && head.is_sound() {
-            told.head = Some(head);
-            let message = serde_json::to_string(&Cab::Head { head }).unwrap_or_default();
-            told.messages[1] = Some(message.clone());
-            self.view.post_raw(&message)?;
-        }
-        if told.speakers.as_ref().map(Option::as_deref) != Some(speakers) {
-            let speakers = speakers.map(<[_]>::to_vec);
-            told.speakers = Some(speakers.clone());
-            let message = serde_json::to_string(&Cab::Speakers { speakers }).unwrap_or_default();
-            told.messages[0] = Some(message.clone());
-            self.view.post_raw(&message)?;
-        }
-        let camera = (outside, if outside { (distance * 4.0).round() / 4.0 } else { 0.0 });
-        if told.camera != Some(camera) && camera.1.is_finite() {
-            told.camera = Some(camera);
-            let message = serde_json::to_string(&Cab::Outside { on: camera.0, distance: camera.1 }).unwrap_or_default();
-            told.messages[2] = Some(message.clone());
-            self.view.post_raw(&message)?;
-        }
-        if told.equalizer != Some(equalizer) {
-            told.equalizer = Some(equalizer);
-            let message = serde_json::to_string(&Cab::Equalizer { equalizer }).unwrap_or_default();
-            told.messages[3] = Some(message.clone());
-            self.view.post_raw(&message)?;
-        }
-        if told.spectrum != Some(spectrum) {
-            told.spectrum = Some(spectrum);
-            let message = serde_json::to_string(&Cab::Spectrum { on: spectrum }).unwrap_or_default();
-            told.messages[4] = Some(message.clone());
+        if let Some(message) =
+            self.told.borrow_mut().message_if_changed(speakers, head, outside, distance, equalizer, spectrum, lite)
+        {
             self.view.post_raw(&message)?;
         }
         Ok(())
@@ -1059,8 +997,8 @@ impl Player {
             if value.get("ready").and_then(serde_json::Value::as_bool) == Some(true) {
                 self.ready.set(true);
                 // A page loaded anew: the cab as it is, then any commands queued before it finished loading.
-                for told in self.told.borrow().messages.iter().flatten() {
-                    let _ = self.view.post_raw(told);
+                if let Some(cab_msg) = self.told.borrow().full_message() {
+                    let _ = self.view.post_raw(&cab_msg);
                 }
                 let mut pending = self.pending.borrow_mut();
                 if !pending.is_empty() {

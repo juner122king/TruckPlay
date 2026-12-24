@@ -7,9 +7,9 @@ use std::path::Path;
 use std::rc::Rc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
-use windows::core::HSTRING;
 
-use crate::signin::{self, Progress, SignInWindow};
+use crate::media_common::{HlsLoader, SignInController, VideoPlacement, de_f64_lenient, place_video_view};
+use crate::signin::{self, Progress};
 use crate::speakers::{self, CabCache, Equalizer, Head, Speaker};
 use crate::webview::{self, OffscreenWebView, PageSize, Stage};
 
@@ -447,47 +447,6 @@ pub struct QualityOption {
     pub label: String,
 }
 
-fn de_f64_lenient<'de, D>(deserializer: D) -> Result<f64, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    struct LenientF64Visitor;
-
-    impl<'de> serde::de::Visitor<'de> for LenientF64Visitor {
-        type Value = f64;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-            formatter.write_str("a number or null")
-        }
-
-        fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok(0.0)
-        }
-
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(0.0)
-        }
-
-        fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
-            Ok(if v.is_finite() { v } else { 0.0 })
-        }
-
-        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
-            Ok(v as f64)
-        }
-
-        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
-            Ok(v as f64)
-        }
-
-        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
-            Ok(v.parse::<f64>().unwrap_or(0.0))
-        }
-    }
-
-    deserializer.deserialize_any(LenientF64Visitor)
-}
-
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Playback {
@@ -738,14 +697,11 @@ impl Outbox {
 pub struct Bilibili {
     view: OffscreenWebView,
     frame: PageSize,
-    sign_in: RefCell<Option<SignInWindow>>,
+    sign_in: SignInController,
     pending: Rc<RefCell<Vec<Report>>>,
     outbox: RefCell<Outbox>,
     checked_initial_cookie: Cell<bool>,
-    hls_loaded: Rc<Cell<bool>>,
-    hls_loading: Rc<Cell<bool>>,
-    hls_needed: Cell<bool>,
-    hls_queue: Rc<RefCell<Vec<String>>>,
+    hls: HlsLoader,
     told: RefCell<CabCache>,
 }
 
@@ -785,14 +741,11 @@ impl Bilibili {
         Ok(Self {
             view,
             frame,
-            sign_in: RefCell::new(None),
+            sign_in: SignInController::new(&signin::BILIBILI, "bilibili"),
             pending: Rc::new(RefCell::new(Vec::new())),
             outbox: RefCell::default(),
             checked_initial_cookie: Cell::new(false),
-            hls_loaded: Rc::new(Cell::new(false)),
-            hls_loading: Rc::new(Cell::new(false)),
-            hls_needed: Cell::new(false),
-            hls_queue: Rc::new(RefCell::new(Vec::new())),
+            hls: HlsLoader::default(),
             told: RefCell::default(),
         })
     }
@@ -809,38 +762,6 @@ impl Bilibili {
         let _ = stage.remove(&self.view);
     }
 
-    fn reset_hls(&self) {
-        self.hls_loaded.set(false);
-        self.hls_loading.set(false);
-        self.hls_needed.set(false);
-        self.hls_queue.borrow_mut().clear();
-    }
-
-    fn ensure_hls_loaded(&self) {
-        if self.hls_loaded.get() || self.hls_loading.get() {
-            return;
-        }
-        self.hls_loading.set(true);
-        let loaded = Rc::clone(&self.hls_loaded);
-        let loading = Rc::clone(&self.hls_loading);
-        let queue = Rc::clone(&self.hls_queue);
-        let webview = self.view.webview().clone();
-        if self
-            .view
-            .run_script(include_str!("ximalaya_hls.js"), move |_| {
-                loaded.set(true);
-                loading.set(false);
-                for command in queue.borrow_mut().drain(..) {
-                    // SAFETY: `webview` is a COM ref-counted `ICoreWebView2`; `HSTRING` lives through the call.
-                    let _ = unsafe { webview.PostWebMessageAsJson(&HSTRING::from(&command)) };
-                }
-            })
-            .is_err()
-        {
-            self.hls_loading.set(false);
-        }
-    }
-
     pub fn command(&self, command: &Command) -> windows::core::Result<()> {
         if !command.is_sound() {
             crate::log!("[bilibili] rejected unsound command");
@@ -851,15 +772,12 @@ impl Bilibili {
                 if let Some(json) = self.outbox.borrow_mut().handle_other(&Command::Crop { on: *crop }) {
                     let _ = self.view.post_raw(&json);
                 }
-                let page = self.frame.get();
-                let (x, y, width, height) = crate::youtube::within(page, *x, *y, *width, *height);
-                crate::log!("[bilibili] show: {x}, {y}, {width}x{height}, crop={crop}");
-                if width * 2 < page.0 {
-                    self.view.fit(page, x, y, width, height)?;
-                } else {
-                    self.view.place(x, y, width, height)?;
-                }
-                self.view.show(true)
+                place_video_view(
+                    &self.view,
+                    &self.frame,
+                    VideoPlacement { x: *x, y: *y, width: *width, height: *height, crop: *crop },
+                    Some("bilibili"),
+                )
             }
             Command::Hide => {
                 crate::log!("[bilibili] hide");
@@ -870,9 +788,14 @@ impl Bilibili {
                 Ok(())
             }
             Command::SignOut => {
-                let _ = self.view.delete_cookies();
+                let _ = self.view.delete_cookies_for_origins(&[
+                    "https://www.bilibili.com/",
+                    "https://passport.bilibili.com/",
+                    "https://api.bilibili.com/",
+                    "https://live.bilibili.com/",
+                ]);
                 self.told.borrow_mut().reset();
-                self.reset_hls();
+                self.hls.reset();
                 self.outbox.borrow_mut().reset_for_home();
                 let _ = self.view.show(false);
                 let _ = self.view.navigate(HOME);
@@ -888,12 +811,9 @@ impl Bilibili {
                 let dispatch = self.outbox.borrow_mut().handle_play(video.as_ref(), *page, *start_seconds);
                 match dispatch {
                     PlayDispatch::NeedsHls { json } => {
-                        if !self.hls_loaded.get() {
-                            self.hls_needed.set(true);
-                            self.hls_queue.borrow_mut().push(json);
-                            if self.outbox.borrow().ready {
-                                self.ensure_hls_loaded();
-                            }
+                        if !self.hls.is_loaded() {
+                            let page_ready = self.outbox.borrow().ready;
+                            self.hls.enqueue(&self.view, page_ready, json);
                         } else if let Some(msg) = self.outbox.borrow_mut().send_or_queue(json) {
                             self.view.post_raw(&msg)?;
                         }
@@ -922,20 +842,8 @@ impl Bilibili {
     }
 
     pub fn sign_in(&self) {
-        if self.sign_in.borrow().as_ref().is_some_and(|w| w.progress() == Progress::Signing) {
-            if let Some(window) = self.sign_in.borrow().as_ref() {
-                window.bring_forward();
-            }
-            return;
-        }
-        match SignInWindow::open(self.view.environment(), &signin::BILIBILI) {
-            Ok(window) => {
-                *self.sign_in.borrow_mut() = Some(window);
-                self.pending.borrow_mut().push(Report::SignInWindow(true));
-            }
-            Err(e) => {
-                crate::log!("[bilibili] sign-in window failed: {e}");
-            }
+        if self.sign_in.open(self.view.environment()) {
+            self.pending.borrow_mut().push(Report::SignInWindow(true));
         }
     }
 
@@ -956,13 +864,11 @@ impl Bilibili {
             });
         }
 
-        let progress = self.sign_in.borrow().as_ref().map(SignInWindow::progress);
-        if let Some(p @ (Progress::SignedIn | Progress::Closed)) = progress {
-            self.sign_in.borrow_mut().take();
+        if let Some(p) = self.sign_in.take_finished() {
             reports.push(Report::SignInWindow(false));
             if p == Progress::SignedIn {
                 self.told.borrow_mut().reset();
-                self.reset_hls();
+                self.hls.reset();
                 self.outbox.borrow_mut().reset_for_home();
                 let _ = self.view.navigate(HOME);
                 reports.push(Report::State(State { signed_in: true, playing: false, ..Default::default() }));
@@ -988,9 +894,7 @@ impl Bilibili {
                         for cmd in flush {
                             let _ = self.view.post_raw(&cmd);
                         }
-                        if self.hls_needed.get() && !self.hls_loaded.get() {
-                            self.ensure_hls_loaded();
-                        }
+                        self.hls.on_page_ready(&self.view);
                     }
                     "diag" => {
                         if let Some(text) = value.get("text").and_then(|t| t.as_str()) {
@@ -1041,6 +945,7 @@ impl Bilibili {
         reports
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn cab(
         &self,
         speakers: Option<&[Speaker]>,
@@ -1049,9 +954,10 @@ impl Bilibili {
         distance: f32,
         equalizer: Equalizer,
         spectrum: bool,
+        lite: bool,
     ) -> windows::core::Result<()> {
         if let Some(message) =
-            self.told.borrow_mut().message_if_changed(speakers, head, outside, distance, equalizer, spectrum)
+            self.told.borrow_mut().message_if_changed(speakers, head, outside, distance, equalizer, spectrum, lite)
         {
             self.view.post_raw(&message)?;
         }

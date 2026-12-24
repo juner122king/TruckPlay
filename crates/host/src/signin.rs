@@ -142,7 +142,7 @@ pub const APPLE_MUSIC: Site = Site {
 const CLASS: windows::core::PCWSTR = w!("WestPlaySignIn");
 const SIZE: (i32, i32) = (520, 760);
 /// Windows' message for the mouse leaving a window that asked to be told (its value, from WinUser.h).
-const WM_MOUSELEAVE: u32 = 0x02A3;
+pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// An open window's WebView, for its window procedure: to size it, pass it the mouse and show its cursor.
 struct Hosted {
@@ -188,6 +188,8 @@ pub struct SignInWindow {
     /// Its page said it's signed in (a site that says so: `page_says`).
     said: Rc<Cell<bool>>,
     last_cookie_check: Cell<Option<Instant>>,
+    cookie_found: Rc<Cell<bool>>,
+    cookie_checking: Rc<Cell<bool>>,
 }
 
 impl SignInWindow {
@@ -246,8 +248,12 @@ impl SignInWindow {
 
     /// The WebView in `window`: drawn into its visual tree, on the service's sign-in.
     fn host(environment: &ICoreWebView2Environment, window: HWND, site: &'static Site) -> Result<Self, webview::Error> {
-        // The window's own visual tree (the thread has the DispatcherQueue composition needs: the Stage's).
-        let compositor = Compositor::new()?;
+        // Reuse the STA thread's primary Stage compositor when available rather than creating a new compositor per
+        // sign-in window.
+        let compositor = match crate::webview::current_compositor() {
+            Some(existing) => existing,
+            None => Compositor::new()?,
+        };
         let target =
             // SAFETY: `window` is ours and alive, on this thread, which has the dispatcher queue composition needs.
             unsafe { compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(window, false)? };
@@ -378,6 +384,8 @@ impl SignInWindow {
             closed,
             said,
             last_cookie_check: Cell::new(None),
+            cookie_found: Rc::new(Cell::new(false)),
+            cookie_checking: Rc::new(Cell::new(false)),
         };
         // SAFETY: the window and its WebView were made above, on this thread, and are alive; the address lives through
         // the call.
@@ -401,46 +409,55 @@ impl SignInWindow {
         }
     }
 
-    pub fn has_cookie(&self, name: &str) -> bool {
+    /// Kicks off a non-blocking WebView2 `GetCookies` check (never pumps a nested STA message loop, avoiding
+    /// 600 ms frame stalls and `RefCell` re-entrancy panics while callers hold borrows across `progress()`).
+    fn start_cookie_check(&self, name: &str) {
         use webview2_com::GetCookiesCompletedHandler;
         use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
-        let Ok(webview2) = self.webview.cast::<ICoreWebView2_2>() else { return false };
-        let Ok(manager) = (unsafe { webview2.CookieManager() }) else { return false };
-        let asked = manager.clone();
+        if self.cookie_checking.get() {
+            return;
+        }
+        let Ok(webview2) = self.webview.cast::<ICoreWebView2_2>() else { return };
+        // SAFETY: `webview2` is alive as long as `self` and returns its COM cookie manager.
+        let Ok(manager) = (unsafe { webview2.CookieManager() }) else { return };
+        self.cookie_checking.set(true);
         let uri = HSTRING::from(self.site.home);
         let wanted = name.to_string();
-        let found = Rc::new(Cell::new(false));
-        let seen = found.clone();
-        let _ = GetCookiesCompletedHandler::wait_for_async_operation(
-            Box::new(move |handler| unsafe {
-                asked.GetCookies(&uri, &handler).map_err(webview2_com::Error::WindowsError)
-            }),
-            Box::new(move |error, list| {
-                error?;
-                let Some(list) = list else { return Ok(()) };
+        let found = self.cookie_found.clone();
+        let checking = self.cookie_checking.clone();
+        let handler = GetCookiesCompletedHandler::create(Box::new(move |error, list| {
+            checking.set(false);
+            if error.is_ok()
+                && let Some(list) = list
+            {
                 let mut count = 0;
+                // SAFETY: `list` is WebView2's COM collection alive for this callback; `take_pwstr` frees each PWSTR.
                 unsafe {
-                    list.Count(&mut count)?;
-                    for index in 0..count {
-                        let cookie = list.GetValueAtIndex(index)?;
-                        let mut named = PWSTR::null();
-                        cookie.Name(&mut named)?;
-                        let name_str = webview2_com::take_pwstr(named);
-                        if name_str == wanted || name_str.starts_with(&wanted) {
-                            let mut valued = PWSTR::null();
-                            cookie.Value(&mut valued)?;
-                            let val_str = webview2_com::take_pwstr(valued);
-                            if !val_str.is_empty() {
-                                seen.set(true);
-                                break;
+                    if list.Count(&mut count).is_ok() {
+                        for index in 0..count {
+                            let Ok(cookie) = list.GetValueAtIndex(index) else { continue };
+                            let mut named = PWSTR::null();
+                            if cookie.Name(&mut named).is_ok() {
+                                let name_str = webview2_com::take_pwstr(named);
+                                if name_str == wanted || name_str.starts_with(&wanted) {
+                                    let mut valued = PWSTR::null();
+                                    if cookie.Value(&mut valued).is_ok() && !webview2_com::take_pwstr(valued).is_empty()
+                                    {
+                                        found.set(true);
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                Ok(())
-            }),
-        );
-        found.get()
+            }
+            Ok(())
+        }));
+        // SAFETY: `uri` lives through the call; WebView2 retains its own COM reference to `handler`.
+        if unsafe { manager.GetCookies(&uri, &handler) }.is_err() {
+            self.cookie_checking.set(false);
+        }
     }
 
     pub fn progress(&self) -> Progress {
@@ -448,7 +465,7 @@ impl SignInWindow {
         if self.closed.get() || !unsafe { IsWindow(Some(self.window)) }.as_bool() {
             return Progress::Closed;
         }
-        if self.said.get() {
+        if self.said.get() || self.cookie_found.get() {
             return Progress::SignedIn;
         }
         if let Some(cookie_name) = self.site.cookie {
@@ -458,10 +475,7 @@ impl SignInWindow {
             };
             if check_now {
                 self.last_cookie_check.set(Some(Instant::now()));
-                if self.has_cookie(cookie_name) {
-                    self.said.set(true);
-                    return Progress::SignedIn;
-                }
+                self.start_cookie_check(cookie_name);
             }
         }
         if self.site.page_says.is_some() {
@@ -538,8 +552,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
         | WM_MBUTTONUP | WM_XBUTTONDOWN | WM_XBUTTONUP | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_MOUSELEAVE => {
-            // SAFETY: `window` is receiving this message, so it's alive, and `hosted` is its WebView.
-            unsafe { pass_mouse(window, &hosted, message, wparam, lparam) };
+            // SAFETY: `window` is receiving this message, so it's alive, and `hosted` is its WebView on this STA.
+            unsafe {
+                forward_mouse_input(window, &hosted.composition, &hosted.tracking, None, message, wparam, lparam);
+            }
             LRESULT(0)
         }
         // Closing it destroys it: the sign-in sees it gone.
@@ -548,10 +564,24 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
     }
 }
 
-/// A mouse message of the window, to the WebView: WebView2's mouse events are numbered as Windows' mouse
-/// messages, their keys as the messages' (the low word of `wparam`), and a wheel's turn or an X button is its
-/// high word. A button held keeps the mouse (a drag out of the window still ends in the page).
-unsafe fn pass_mouse(window: HWND, hosted: &Hosted, message: u32, wparam: WPARAM, lparam: LPARAM) {
+/// Forwards a Win32 mouse message from `window` to a WebView2 `composition` controller: WebView2's mouse
+/// events are numbered as Windows' mouse messages, their virtual keys as the low word of `wparam`, and wheel
+/// delta / X-button flags as its high word. A held button captures the mouse so drags ending outside the
+/// window still reach the page. When `scale_to` is `Some((page_w, page_h))`, client coordinates are scaled
+/// into un-squeezed page pixels.
+///
+/// # Safety
+/// `window` must be a live Win32 window on the current STA thread and `composition` must be a live
+/// `ICoreWebView2CompositionController` belonging to the same thread.
+pub(crate) unsafe fn forward_mouse_input(
+    window: HWND,
+    composition: &ICoreWebView2CompositionController,
+    tracking: &Cell<bool>,
+    scale_to: Option<(u32, u32)>,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) {
     let mut point = POINT { x: (lparam.0 & 0xffff) as i16 as i32, y: ((lparam.0 >> 16) & 0xffff) as i16 as i32 };
     let keys = COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS((wparam.0 & 0xffff) as i32);
     let data = match message {
@@ -560,10 +590,11 @@ unsafe fn pass_mouse(window: HWND, hosted: &Hosted, message: u32, wparam: WPARAM
         }
         _ => 0,
     };
-    // SAFETY: the caller passes a live window and its WebView (see `pass_mouse`); `point` is a local.
+    // SAFETY: caller guarantees `window` and `composition` are live on this STA thread; `point`, `bounds`, and
+    // `leave` are local stack structs.
     unsafe {
         match message {
-            // A wheel's position is the screen's.
+            // A wheel's position is in screen coordinates.
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 let _ = ScreenToClient(window, &mut point);
             }
@@ -573,7 +604,7 @@ unsafe fn pass_mouse(window: HWND, hosted: &Hosted, message: u32, wparam: WPARAM
             WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => {
                 let _ = ReleaseCapture();
             }
-            WM_MOUSEMOVE if !hosted.tracking.get() => {
+            WM_MOUSEMOVE if !tracking.get() => {
                 let mut leave = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -581,13 +612,29 @@ unsafe fn pass_mouse(window: HWND, hosted: &Hosted, message: u32, wparam: WPARAM
                     dwHoverTime: 0,
                 };
                 if TrackMouseEvent(&mut leave).is_ok() {
-                    hosted.tracking.set(true);
+                    tracking.set(true);
                 }
             }
-            WM_MOUSELEAVE => hosted.tracking.set(false),
+            WM_MOUSELEAVE => tracking.set(false),
             _ => {}
         }
-        let _ = hosted.composition.SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND(message as i32), keys, data, point);
+        let target_point = if let Some((page_width, page_height)) = scale_to {
+            let mut bounds = RECT::default();
+            if GetClientRect(window, &mut bounds).is_err() {
+                return;
+            }
+            let client_width = (bounds.right - bounds.left).max(1);
+            let client_height = (bounds.bottom - bounds.top).max(1);
+            let page_x = (point.x * page_width as i32) / client_width;
+            let page_y = (point.y * page_height as i32) / client_height;
+            POINT {
+                x: page_x.clamp(0, (page_width as i32 - 1).max(0)),
+                y: page_y.clamp(0, (page_height as i32 - 1).max(0)),
+            }
+        } else {
+            point
+        };
+        let _ = composition.SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND(message as i32), keys, data, target_point);
     }
 }
 

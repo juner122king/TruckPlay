@@ -11,8 +11,8 @@
 
 use std::cell::Cell;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use westplay_setup::game::Kind;
@@ -21,109 +21,27 @@ use westplay_shared::cluster::{
     CLUSTER_HEIGHT, CLUSTER_WIDTH, ClusterLayoutMeta, SafeInsets, clamp_mobile_aspect, cluster_layouts_file,
     cluster_page_place, cluster_texture_name, quirks_for_vehicle,
 };
-use windows::Foundation::TypedEventHandler;
-use windows::Graphics::Capture::{
-    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
-};
-use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureSession};
 use windows::UI::Composition::Visual;
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11DeviceContext,
-    ID3D11Texture2D,
-};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
-use windows::core::{IInspectable, Interface, Result as WinResult};
+use windows::Win32::Graphics::Direct3D11::{ID3D11DeviceContext, ID3D11Texture2D};
+use windows::core::Result as WinResult;
 
 use crate::Content;
 use crate::brightness::{self, Dimmer};
-use crate::capture::{LITE_FPS, MAX_FPS};
+use crate::capture::{
+    LITE_FPS, MAX_FPS, Mailbox, clean_texture, copy_frame_to_clean, flush_mailbox, frame_texture, start_wgc_session,
+};
 use crate::dev_window::{DevWindow, DevWindowOptions};
 use crate::gpu::{Gpu, Lock, SharedFrame};
 use crate::webview::{Error, Failure, OffscreenWebView, Stage};
 
-const POOL_FRAMES: i32 = 3;
-const FRAME_JITTER: Duration = Duration::from_micros(1_500);
 const HIBERNATE_AFTER: Duration = Duration::from_secs(5);
 const LAYOUTS_RETRY_AFTER: Duration = Duration::from_secs(30);
-
-struct ClusterMailbox {
-    has_frame: AtomicBool,
-    slot: Mutex<Slot>,
-}
-
-struct Slot {
-    frame: Option<Direct3D11CaptureFrame>,
-    due: Instant,
-    interval: Duration,
-}
-
-impl ClusterMailbox {
-    fn new(now: Instant, fps: u32) -> Self {
-        Self {
-            has_frame: AtomicBool::new(false),
-            slot: Mutex::new(Slot {
-                frame: None,
-                due: now,
-                interval: Duration::from_micros(1_000_000 / u64::from(fps.clamp(15, MAX_FPS))),
-            }),
-        }
-    }
-
-    fn set_fps(&self, fps: u32) {
-        let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        s.interval = Duration::from_micros(1_000_000 / u64::from(fps.clamp(15, MAX_FPS)));
-    }
-
-    fn put(&self, frame: Direct3D11CaptureFrame) -> Option<Direct3D11CaptureFrame> {
-        let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        let old = s.frame.replace(frame);
-        self.has_frame.store(true, Ordering::Release);
-        old
-    }
-
-    fn next_due(&self) -> Option<Instant> {
-        if !self.has_frame.load(Ordering::Acquire) {
-            return None;
-        }
-        let s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        s.frame.is_some().then_some(s.due)
-    }
-
-    fn take_due(&self, now: Instant) -> Option<Direct3D11CaptureFrame> {
-        if !self.has_frame.load(Ordering::Acquire) {
-            return None;
-        }
-        let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        if now + FRAME_JITTER < s.due {
-            return None;
-        }
-        let frame = s.frame.take();
-        self.has_frame.store(false, Ordering::Release);
-        frame
-    }
-
-    fn published(&self, now: Instant) {
-        let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        let interval = s.interval;
-        s.due = if now >= s.due + interval { now + interval } else { s.due + interval };
-    }
-
-    fn put_back(&self, frame: Direct3D11CaptureFrame) -> Option<Direct3D11CaptureFrame> {
-        let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        if s.frame.is_some() {
-            return Some(frame);
-        }
-        s.frame = Some(frame);
-        self.has_frame.store(true, Ordering::Release);
-        None
-    }
-}
 
 struct ClusterCapture {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
-    mailbox: Arc<ClusterMailbox>,
+    mailbox: Arc<Mailbox<Direct3D11CaptureFrame>>,
     context: ID3D11DeviceContext,
     shared: Arc<SharedFrame>,
     bridge: Arc<BridgeMapping>,
@@ -146,29 +64,9 @@ impl ClusterCapture {
         bridge: Arc<BridgeMapping>,
         fps: u32,
     ) -> WinResult<Self> {
-        let item = GraphicsCaptureItem::CreateFromVisual(visual)?;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-            &gpu.winrt_device,
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            POOL_FRAMES,
-            item.Size()?,
-        )?;
-        let session = pool.CreateCaptureSession(&item)?;
-        let _ = session.SetIsCursorCaptureEnabled(false);
-
-        let mailbox = Arc::new(ClusterMailbox::new(Instant::now(), fps));
-        pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new({
-            let mailbox = mailbox.clone();
-            move |pool, _| {
-                let Some(pool) = pool.as_ref() else { return Ok(()) };
-                let frame = pool.TryGetNextFrame()?;
-                drop(mailbox.put(frame));
-                Ok(())
-            }
-        }))?;
-        session.StartCapture()?;
-
-        let clean = create_clean_texture(gpu, shared.width, shared.height)?;
+        let mailbox = Arc::new(Mailbox::new_with_fps(Instant::now(), fps));
+        let (pool, session) = start_wgc_session(gpu, visual, mailbox.clone(), None)?;
+        let clean = clean_texture(gpu, shared.width, shared.height)?;
         let dimmer = Dimmer::new(gpu, &clean, &shared.texture).ok();
         Ok(Self {
             pool,
@@ -213,31 +111,20 @@ impl ClusterCapture {
         if self.broken() {
             return;
         }
-        let mut sent_fresh = false;
-        if let Some(frame) = self.mailbox.take_due(now) {
-            let texture: WinResult<ID3D11Texture2D> = frame
-                .Surface()
-                // SAFETY: `frame` is a live WGC capture frame whose surface backs a D3D11 texture.
-                .and_then(|surface| unsafe { surface.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface() });
-            let sent = match texture {
-                Ok(tex) => match self.publish(&tex) {
-                    Lock::Held => true,
-                    Lock::Busy => false,
-                    Lock::Abandoned => {
-                        self.abandoned.store(true, Ordering::Relaxed);
-                        true
-                    }
-                },
-                Err(_) => true,
-            };
-            if sent {
-                self.mailbox.published(now);
-                drop(frame);
-                sent_fresh = true;
-                self.mark_sent();
-            } else {
-                drop(self.mailbox.put_back(frame));
+        let sent = flush_mailbox(&self.mailbox, now, |frame| {
+            let Ok(tex) = frame_texture(frame) else { return true };
+            match self.publish(&tex) {
+                Lock::Held => true,
+                Lock::Busy => false,
+                Lock::Abandoned => {
+                    self.abandoned.store(true, Ordering::Relaxed);
+                    true
+                }
             }
+        });
+        let sent_fresh = sent == Some(true);
+        if sent_fresh {
+            self.mark_sent();
         }
         if !sent_fresh && self.has_clean.get() && (self.light.get() - self.drawn_light.get()).abs() > 0.005 {
             match self.compose() {
@@ -267,20 +154,7 @@ impl ClusterCapture {
         if lock != Lock::Held {
             return lock;
         }
-        // SAFETY: `frame` and `self.clean` are live textures on the same device; `region` is clamped to both.
-        unsafe {
-            let mut desc = D3D11_TEXTURE2D_DESC::default();
-            frame.GetDesc(&mut desc);
-            let region = D3D11_BOX {
-                left: 0,
-                top: 0,
-                front: 0,
-                right: desc.Width.min(self.shared.width),
-                bottom: desc.Height.min(self.shared.height),
-                back: 1,
-            };
-            self.context.CopySubresourceRegion(&self.clean, 0, 0, 0, 0, frame, 0, Some(&region));
-        }
+        copy_frame_to_clean(&self.context, &self.clean, frame, self.shared.width, self.shared.height);
         self.has_clean.set(true);
         self.clean_seq.set(self.clean_seq.get().wrapping_add(1));
         self.compose_locked()
@@ -320,25 +194,6 @@ impl Drop for ClusterCapture {
         let _ = self.session.Close();
         let _ = self.pool.Close();
     }
-}
-
-fn create_clean_texture(gpu: &Gpu, width: u32, height: u32) -> WinResult<ID3D11Texture2D> {
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-    };
-    let mut texture = None;
-    // SAFETY: `gpu.device` is live; `desc` is a local struct.
-    unsafe { gpu.device.CreateTexture2D(&desc, None, Some(&mut texture))? };
-    texture.ok_or_else(windows::core::Error::empty)
 }
 
 struct RunningCluster {

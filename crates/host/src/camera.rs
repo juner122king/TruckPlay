@@ -59,7 +59,7 @@ impl Camera {
     /// With the camera outside, how far it is from the driver's head (metres); `None` with it inside, or the
     /// camera not known (the plugin couldn't find it in the game).
     pub fn distance(telemetry: &westplay_shared::Telemetry, outside: bool) -> Option<f64> {
-        if !outside || !telemetry.camera_known {
+        if !outside || !telemetry.camera_known.get() {
             return None;
         }
         let truck = Pose::of(telemetry);
@@ -208,7 +208,7 @@ mod tests {
             x: 1000.0,
             z: 2000.0,
             heading: 0.687,
-            camera_known: true,
+            camera_known: westplay_shared::PlainBool::TRUE,
             cabin_y: 1.02,
             cabin_z: -2.59,
             head_x: -0.72,
@@ -235,7 +235,7 @@ mod tests {
         assert!((front - 7.1).abs() < 0.1, "{front}");
         // The camera in the cab, or not known: no distance.
         assert_eq!(Camera::distance(&telemetry, false), None);
-        telemetry.camera_known = false;
+        telemetry.camera_known = westplay_shared::PlainBool::FALSE;
         assert_eq!(Camera::distance(&telemetry, true), None);
     }
 

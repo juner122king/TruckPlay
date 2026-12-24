@@ -982,6 +982,10 @@
       metaDirty = true;
       return;
     }
+    if (command.action === "cab") {
+      cab.apply(command);
+      return;
+    }
     if (command.action === "speakers") {
       cab.speakers(command.speakers);
       return;
@@ -1156,6 +1160,8 @@
   let lastPictureAt = 0;
   let lastPictureKey = "";
   let lastState = null;
+  let lastVolume = -1;
+  let lastAd = false;
   setInterval(() => {
     // What waited and can be carried out now (in order: what still can't waits on).
     for (const command of waiting.splice(0)) run(command);
@@ -1171,6 +1177,17 @@
     // Nothing to tell before the player has a video.
     if (!data.video_id) return;
     if (state === 1) played = data.video_id;
+    const videoChanged = data.video_id !== cachedMetaVideo;
+    const stateChanged = state !== lastState;
+    const pausedSteady =
+      (state === 2 || state === 0) && !videoChanged && !stateChanged && !metaDirty;
+    if (pausedSteady && last !== "") {
+      const vol = p.isMuted?.() ? 0 : (p.getVolume?.() ?? 100);
+      const ad = !!document
+        .getElementById("movie_player")
+        ?.classList.contains("ad-showing");
+      if (vol === lastVolume && ad === lastAd) return;
+    }
     // YouTube's warning standing in for the video (it came with YouTube's own move to it, asked before this
     // page could say continue): asked for again, once a video, this time saying so (the request's
     // contentCheckOk, above).
@@ -1204,10 +1221,6 @@
       plainAfter = null;
     }
     const now = Date.now();
-    const videoChanged = data.video_id !== cachedMetaVideo;
-    const stateChanged = state !== lastState;
-    const pausedSteady =
-      state === 2 && !videoChanged && !stateChanged && !metaDirty;
     if (videoChanged) {
       cachedMetaVideo = data.video_id;
       cachedTracks = [];
@@ -1338,6 +1351,8 @@
     ) {
       last = text;
       lastAt = now;
+      lastVolume = report.volume;
+      lastAd = report.ad;
       report.cabLevel = state === 1 && window.__WESTPLAY_AUDIO_DIAG__ ? cab.level() : null;
       window.chrome?.webview?.postMessage(report);
     }

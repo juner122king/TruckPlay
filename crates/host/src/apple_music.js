@@ -1697,6 +1697,7 @@
     }, 250);
   }
   const CAB = {
+    cab: (data) => cab?.apply(data),
     speakers: (data) => cab?.speakers(data.speakers),
     head: (data) => cab?.head(data),
     outside: (data) => cab?.outside(data.on, data.distance),

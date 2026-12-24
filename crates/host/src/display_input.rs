@@ -11,9 +11,9 @@ use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Devices::HumanInterfaceDevice::{
-    DI8DEVCLASS_GAMECTRL, DIDATAFORMAT, DIDEVICEINSTANCEW, DIDFT_ANYINSTANCE, DIDFT_BUTTON, DIDFT_POV, DIDF_ABSAXIS,
-    DIEDFL_ATTACHEDONLY, DIENUM_CONTINUE, DIOBJECTDATAFORMAT, DIRECTINPUT_VERSION, DISCL_BACKGROUND, DISCL_NONEXCLUSIVE,
-    DirectInput8Create, GUID_Button, GUID_POV, IDirectInput8W, IDirectInputDevice8W,
+    DI8DEVCLASS_GAMECTRL, DIDATAFORMAT, DIDEVICEINSTANCEW, DIDF_ABSAXIS, DIDFT_ANYINSTANCE, DIDFT_BUTTON, DIDFT_POV,
+    DIEDFL_ATTACHEDONLY, DIENUM_CONTINUE, DIOBJECTDATAFORMAT, DIRECTINPUT_VERSION, DISCL_BACKGROUND,
+    DISCL_NONEXCLUSIVE, DirectInput8Create, GUID_Button, GUID_POV, IDirectInput8W, IDirectInputDevice8W,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -93,9 +93,7 @@ impl BranchTracker {
                     self.pressed_at = Some(now);
                     false
                 } else if !down && was_down {
-                    self.pressed_at
-                        .take()
-                        .is_some_and(|at| now.saturating_duration_since(at) < LONG_PRESS_DURATION)
+                    self.pressed_at.take().is_some_and(|at| now.saturating_duration_since(at) < LONG_PRESS_DURATION)
                 } else {
                     if !down {
                         self.pressed_at = None;
@@ -204,7 +202,12 @@ impl DirectInputBackend {
         }
     }
 
-    fn ensure_devices(&mut self, specs: &[JoyDeviceSpec; MAX_JOY_SLOTS], needed_slots: [bool; MAX_JOY_SLOTS], now: Instant) {
+    fn ensure_devices(
+        &mut self,
+        specs: &[JoyDeviceSpec; MAX_JOY_SLOTS],
+        needed_slots: [bool; MAX_JOY_SLOTS],
+        now: Instant,
+    ) {
         let specs_changed = self.devices_signature != *specs;
         let missing_needed = needed_slots.iter().enumerate().any(|(i, &need)| need && self.slots[i].is_none());
         if !specs_changed && !missing_needed {
@@ -244,12 +247,8 @@ impl DirectInputBackend {
         }
         // SAFETY: `callback` only pushes to `found` during synchronous `EnumDevices`.
         unsafe {
-            let _ = self.di.EnumDevices(
-                DI8DEVCLASS_GAMECTRL,
-                Some(callback),
-                (&raw mut found).cast(),
-                DIEDFL_ATTACHEDONLY,
-            );
+            let _ =
+                self.di.EnumDevices(DI8DEVCLASS_GAMECTRL, Some(callback), (&raw mut found).cast(), DIEDFL_ATTACHEDONLY);
         }
         found
     }
@@ -273,11 +272,7 @@ impl DirectInputBackend {
                 })
             })
             .or_else(|| {
-                if spec.di8_instance.is_none() && spec.di8_product.is_none() {
-                    enumerated.get(slot_idx)
-                } else {
-                    None
-                }
+                if spec.di8_instance.is_none() && spec.di8_product.is_none() { enumerated.get(slot_idx) } else { None }
             })?;
 
         // SAFETY: creates and configures a non-exclusive background DirectInput device for polling.
@@ -536,12 +531,13 @@ impl DisplayInputWatcher {
     }
 
     fn uses_xinput_slot(&self, target: u8) -> bool {
-        let matches_slot = |input: DisplayInput| {
-            matches!(input, DisplayInput::XInputButton { slot, .. } if slot == target)
-        };
-        self.bindings.branches.iter().any(|b| {
-            matches_slot(b.input) || matches!(b.modifier, ModifierCond::Input(m) if matches_slot(m))
-        }) || self.bindings.custom_modifiers.iter().flatten().any(|&i| matches_slot(i))
+        let matches_slot =
+            |input: DisplayInput| matches!(input, DisplayInput::XInputButton { slot, .. } if slot == target);
+        self.bindings
+            .branches
+            .iter()
+            .any(|b| matches_slot(b.input) || matches!(b.modifier, ModifierCond::Input(m) if matches_slot(m)))
+            || self.bindings.custom_modifiers.iter().flatten().any(|&i| matches_slot(i))
     }
 }
 

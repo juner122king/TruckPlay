@@ -1088,16 +1088,18 @@ impl CaptureSchedule {
 /// overlap GPU readback (`westplay-lan-read`) with CPU RGB conversion + JPEG encoding (`westplay-lan-jpeg`).
 pub struct Tap {
     shared: Arc<Shared>,
+    dropped: Arc<AtomicBool>,
     free: Receiver<ID3D11Texture2D>,
     free_sender: SyncSender<ID3D11Texture2D>,
-    frames: SyncSender<ID3D11Texture2D>,
+    frames: Option<SyncSender<ID3D11Texture2D>>,
     schedule: Cell<CaptureSchedule>,
-    read_worker: std::thread::JoinHandle<()>,
-    jpeg_worker: std::thread::JoinHandle<()>,
+    read_worker: Option<std::thread::JoinHandle<()>>,
+    jpeg_worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Tap {
     pub fn new(gpu: &Gpu, width: u32, height: u32, config: TapConfig, shared: Arc<Shared>) -> WinResult<Self> {
+        let dropped = Arc::new(AtomicBool::new(false));
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -1129,15 +1131,20 @@ impl Tap {
         }
         let context = gpu.context.clone();
         let read_hub = shared.clone();
+        let read_dropped = dropped.clone();
         let read_recycle_tx = bgra_free_tx.clone();
         let read_label = config.label;
         let read_worker = std::thread::Builder::new()
             .name(format!("westplay-lan-read-{read_label}"))
             .spawn(move || {
                 while let Ok(texture) = frame_rx.recv() {
+                    if read_dropped.load(Ordering::Acquire) {
+                        break;
+                    }
                     let mut bgra = bgra_free_rx.try_recv().unwrap_or_default();
-                    let pixels = readback(&context, &texture, width, height, &read_hub, &mut bgra, buf_len);
-                    if worker_free_tx.send(texture).is_err() {
+                    let pixels =
+                        readback(&context, &texture, (width, height), &read_hub, &read_dropped, &mut bgra, buf_len);
+                    if worker_free_tx.send(texture).is_err() || read_dropped.load(Ordering::Acquire) {
                         break;
                     }
                     match pixels {
@@ -1159,6 +1166,7 @@ impl Tap {
             })
             .map_err(|_| windows::core::Error::empty())?;
         let encode_hub = shared.clone();
+        let encode_dropped = dropped.clone();
         let jpeg_label = config.label;
         let target_width = config.target_width;
         let target_height = config.target_height;
@@ -1181,6 +1189,9 @@ impl Tap {
                 let mut stat_frames = 0u64;
                 let mut stat_encode = Duration::ZERO;
                 while let Ok(bgra) = raw_rx.recv() {
+                    if encode_dropped.load(Ordering::Acquire) {
+                        break;
+                    }
                     if !encode_hub.has_viewers() || encode_hub.closed.load(Ordering::Acquire) {
                         let _ = bgra_free_tx.try_send(bgra);
                         stat_start = Instant::now();
@@ -1247,12 +1258,13 @@ impl Tap {
             .map_err(|_| windows::core::Error::empty())?;
         Ok(Self {
             shared,
+            dropped,
             free,
             free_sender: free_tx,
-            frames,
+            frames: Some(frames),
             schedule: Cell::new(CaptureSchedule::new_with_interval(Instant::now(), config.frame_interval)),
-            read_worker,
-            jpeg_worker,
+            read_worker: Some(read_worker),
+            jpeg_worker: Some(jpeg_worker),
         })
     }
 
@@ -1264,7 +1276,8 @@ impl Tap {
     }
 
     pub fn failed(&self) -> bool {
-        self.read_worker.is_finished() || self.jpeg_worker.is_finished()
+        self.read_worker.as_ref().is_none_or(std::thread::JoinHandle::is_finished)
+            || self.jpeg_worker.as_ref().is_none_or(std::thread::JoinHandle::is_finished)
     }
 
     /// Copies directly from `Capture::clean` into a staging texture (no DXGI KeyedMutex contention with the game).
@@ -1276,6 +1289,7 @@ impl Tap {
         if !ready {
             return;
         }
+        let Some(frames) = self.frames.as_ref() else { return };
         let Ok(staging) = self.free.try_recv() else { return };
         // SAFETY: `source` (`Capture::clean`) and `staging` are live same-size textures on this device; `staging` is not
         // mapped until returned by the readback worker.
@@ -1283,7 +1297,7 @@ impl Tap {
             context.CopyResource(&staging, source);
             context.Flush(); // enqueue work only; never wait for GPU completion on the STA
         }
-        match self.frames.try_send(staging) {
+        match frames.try_send(staging) {
             Ok(()) => {
                 schedule.sent(frame_seq, now);
                 self.schedule.set(schedule);
@@ -1295,12 +1309,27 @@ impl Tap {
     }
 }
 
+impl Drop for Tap {
+    fn drop(&mut self) {
+        // Signal workers to stop polling, close the input channel so `read_worker` exits (which drops `raw_tx`
+        // so `jpeg_worker` exits), and join both threads before releasing GPU/staging references.
+        self.dropped.store(true, Ordering::Release);
+        self.frames.take();
+        if let Some(handle) = self.read_worker.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.jpeg_worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 fn readback(
     context: &ID3D11DeviceContext,
     staging: &ID3D11Texture2D,
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
     shared: &Shared,
+    dropped: &AtomicBool,
     bgra: &mut Vec<u8>,
     buf_len: usize,
 ) -> WinResult<bool> {
@@ -1308,7 +1337,7 @@ fn readback(
     let mut retries = 0;
     // Keep this staging copy while the GPU completes it. Replacing it after only a few polls can
     // discard every frame on a busy GPU. Only the worker sleeps between nonblocking Map calls.
-    while shared.has_viewers() && !shared.closed.load(Ordering::Acquire) {
+    while shared.has_viewers() && !shared.closed.load(Ordering::Acquire) && !dropped.load(Ordering::Acquire) {
         // SAFETY: The GPU context is multithread protected by `Gpu::new`; DO_NOT_WAIT prevents a GPU wait.
         unsafe {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -1830,5 +1859,35 @@ mod tests {
         assert!(out.starts_with(&[0xFF, 0xD8]));
         let decoded = image::load_from_memory(&out).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (1280, 720));
+    }
+
+    #[test]
+    fn shared_disconnect_releases_viewers_and_close_wakes_waiters() {
+        let shared = Arc::new(Shared {
+            viewers: AtomicUsize::new(0),
+            closed: AtomicBool::new(false),
+            picture: Mutex::new(Picture::default()),
+            picture_ready: Condvar::new(),
+        });
+        assert!(!shared.has_viewers());
+        shared.viewers.fetch_add(1, Ordering::AcqRel);
+        assert!(shared.has_viewers());
+
+        // A waiter blocked on `picture_ready` wakes cleanly when `close()` fires.
+        let waiter = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                let mut guard = shared.picture.lock().unwrap();
+                while !shared.closed.load(Ordering::Acquire) && guard.sequence == 0 {
+                    guard = shared.picture_ready.wait(guard).unwrap();
+                }
+                shared.viewers.fetch_sub(1, Ordering::AcqRel);
+                shared.closed.load(Ordering::Acquire)
+            })
+        };
+        std::thread::sleep(Duration::from_millis(10));
+        shared.close();
+        assert!(waiter.join().unwrap());
+        assert!(!shared.has_viewers());
     }
 }

@@ -7,83 +7,16 @@ use std::rc::Rc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 
-use crate::signin::{self, Progress, SignInWindow};
+use crate::media_common::{
+    SignInController, VideoPlacement, de_f64_non_neg_lenient as de_f64_lenient, de_opt_u32_lenient, de_opt_u64_lenient,
+    place_video_view,
+};
+use crate::signin::{self, Progress};
 use crate::speakers::{self, CabCache, Equalizer, Head, Speaker};
 use crate::webview::{self, OffscreenWebView, PageSize, Stage};
 
 pub const HOME: &str = "https://www.douyin.com/?recommend=1";
 pub const COOKIE_URL: &str = "https://www.douyin.com/";
-
-fn de_f64_lenient<'de, D>(deserializer: D) -> Result<f64, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    struct Visitor;
-    impl<'de> serde::de::Visitor<'de> for Visitor {
-        type Value = f64;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a number or null")
-        }
-        fn visit_none<E>(self) -> Result<f64, E> {
-            Ok(0.0)
-        }
-        fn visit_unit<E>(self) -> Result<f64, E> {
-            Ok(0.0)
-        }
-        fn visit_i64<E>(self, v: i64) -> Result<f64, E> {
-            Ok(if v > 0 { v as f64 } else { 0.0 })
-        }
-        fn visit_u64<E>(self, v: u64) -> Result<f64, E> {
-            Ok(v as f64)
-        }
-        fn visit_f64<E>(self, v: f64) -> Result<f64, E> {
-            Ok(if v.is_finite() && v >= 0.0 { v } else { 0.0 })
-        }
-    }
-    deserializer.deserialize_any(Visitor)
-}
-
-fn de_opt_u64_lenient<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    struct Visitor;
-    impl<'de> serde::de::Visitor<'de> for Visitor {
-        type Value = Option<u64>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("an optional non-negative number")
-        }
-        fn visit_none<E>(self) -> Result<Option<u64>, E> {
-            Ok(None)
-        }
-        fn visit_unit<E>(self) -> Result<Option<u64>, E> {
-            Ok(None)
-        }
-        fn visit_some<D2>(self, deserializer: D2) -> Result<Option<u64>, D2::Error>
-        where
-            D2: serde::Deserializer<'de>,
-        {
-            deserializer.deserialize_any(self)
-        }
-        fn visit_i64<E>(self, v: i64) -> Result<Option<u64>, E> {
-            Ok(if v >= 0 { Some(v as u64) } else { None })
-        }
-        fn visit_u64<E>(self, v: u64) -> Result<Option<u64>, E> {
-            Ok(Some(v))
-        }
-        fn visit_f64<E>(self, v: f64) -> Result<Option<u64>, E> {
-            Ok(if v.is_finite() && v >= 0.0 { Some(v.round() as u64) } else { None })
-        }
-    }
-    deserializer.deserialize_any(Visitor)
-}
-
-fn de_opt_u32_lenient<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(de_opt_u64_lenient(deserializer)?.and_then(|v| u32::try_from(v).ok()))
-}
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(tag = "action", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -96,7 +29,7 @@ pub enum Command {
     SignOut,
     Play {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        video: Option<Video>,
+        video: Option<Box<Video>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -290,7 +223,7 @@ pub struct Answer {
 pub enum Report {
     State(State),
     SignInWindow(bool),
-    Playback(Option<Playback>),
+    Playback(Option<Box<Playback>>),
     Answer(Answer),
     Spectrum(Vec<u8>),
 }
@@ -391,7 +324,7 @@ impl Outbox {
 pub struct Douyin {
     view: OffscreenWebView,
     frame: PageSize,
-    sign_in: RefCell<Option<SignInWindow>>,
+    sign_in: SignInController,
     pending: Rc<RefCell<Vec<Report>>>,
     outbox: RefCell<Outbox>,
     checked_initial_cookie: Cell<bool>,
@@ -424,7 +357,7 @@ impl Douyin {
         Ok(Self {
             view,
             frame,
-            sign_in: RefCell::new(None),
+            sign_in: SignInController::new(&signin::DOUYIN, "douyin"),
             pending: Rc::new(RefCell::new(Vec::new())),
             outbox: RefCell::new(Outbox::default()),
             checked_initial_cookie: Cell::new(false),
@@ -449,15 +382,12 @@ impl Douyin {
         match command {
             Command::Show { x, y, width, height, crop } => {
                 let _ = self.pass(&Command::Crop { on: *crop });
-                let page = self.frame.get();
-                let (x, y, width, height) = crate::youtube::within(page, *x, *y, *width, *height);
-                crate::log!("[douyin] show: {x}, {y}, {width}x{height}, crop={crop}");
-                if width * 2 < page.0 {
-                    self.view.fit(page, x, y, width, height)?;
-                } else {
-                    self.view.place(x, y, width, height)?;
-                }
-                self.view.show(true)
+                place_video_view(
+                    &self.view,
+                    &self.frame,
+                    VideoPlacement { x: *x, y: *y, width: *width, height: *height, crop: *crop },
+                    Some("douyin"),
+                )
             }
             Command::Hide => {
                 crate::log!("[douyin] hide");
@@ -468,7 +398,11 @@ impl Douyin {
                 Ok(())
             }
             Command::SignOut => {
-                let _ = self.view.delete_cookies();
+                let _ = self.view.delete_cookies_for_origins(&[
+                    "https://www.douyin.com/",
+                    "https://sso.douyin.com/",
+                    "https://live.douyin.com/",
+                ]);
                 self.cookie_signed_in.set(false);
                 self.told.borrow_mut().reset();
                 self.outbox.borrow_mut().reset_navigation(false);
@@ -493,20 +427,8 @@ impl Douyin {
     }
 
     pub fn sign_in(&self) {
-        if self.sign_in.borrow().as_ref().is_some_and(|w| w.progress() == Progress::Signing) {
-            if let Some(window) = self.sign_in.borrow().as_ref() {
-                window.bring_forward();
-            }
-            return;
-        }
-        match SignInWindow::open(self.view.environment(), &signin::DOUYIN) {
-            Ok(window) => {
-                *self.sign_in.borrow_mut() = Some(window);
-                self.pending.borrow_mut().push(Report::SignInWindow(true));
-            }
-            Err(e) => {
-                crate::log!("[douyin] sign-in window failed: {e}");
-            }
+        if self.sign_in.open(self.view.environment()) {
+            self.pending.borrow_mut().push(Report::SignInWindow(true));
         }
     }
 
@@ -530,9 +452,7 @@ impl Douyin {
             });
         }
 
-        let progress = self.sign_in.borrow().as_ref().map(SignInWindow::progress);
-        if let Some(p @ (Progress::SignedIn | Progress::Closed)) = progress {
-            self.sign_in.borrow_mut().take();
+        if let Some(p) = self.sign_in.take_finished() {
             reports.push(Report::SignInWindow(false));
             self.told.borrow_mut().reset();
             self.outbox.borrow_mut().reset_navigation(false);
@@ -596,7 +516,7 @@ impl Douyin {
                                 reports.push(Report::Playback(None));
                             } else {
                                 match serde_json::from_value::<Playback>(pb_val.clone()) {
-                                    Ok(pb) => reports.push(Report::Playback(Some(pb))),
+                                    Ok(pb) => reports.push(Report::Playback(Some(Box::new(pb)))),
                                     Err(e) => crate::log!("[douyin] playback decode error: {e}"),
                                 }
                             }
@@ -621,6 +541,7 @@ impl Douyin {
         reports
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn cab(
         &self,
         speakers: Option<&[Speaker]>,
@@ -629,9 +550,10 @@ impl Douyin {
         distance: f32,
         equalizer: Equalizer,
         spectrum: bool,
+        lite: bool,
     ) -> windows::core::Result<()> {
         if let Some(message) =
-            self.told.borrow_mut().message_if_changed(speakers, head, outside, distance, equalizer, spectrum)
+            self.told.borrow_mut().message_if_changed(speakers, head, outside, distance, equalizer, spectrum, lite)
         {
             self.view.post_raw(&message)?;
         }

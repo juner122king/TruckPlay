@@ -278,11 +278,6 @@
   const hookAudio = (el) => {
     if (!el || el === currentAudio) return;
     currentAudio = el;
-    if (window.westplayCabSound) {
-      sound = window.westplayCabSound(el, (bars) => {
-        post({ type: "spectrum", bars });
-      });
-    }
     el.addEventListener("play", () => {
       clearEndedFallback();
       endedReportedSeq = 0;

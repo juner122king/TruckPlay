@@ -24,7 +24,7 @@ use std::path::Path;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 
 use crate::signin::{self, Confirming, Progress, SignInWindow};
-use crate::speakers::{self, Equalizer, Head, Speaker};
+use crate::speakers::{self, CabCache, Equalizer, Head, Speaker};
 use crate::webview::{self, OffscreenWebView, PageSize, Stage};
 
 /// What the cabin page asks of YouTube's player, or of YouTube (`youtube` in ui/src/shared/host.ts).
@@ -679,10 +679,6 @@ impl Account {
     }
 }
 
-/// What the page was told last of the cab: the truck (whose speakers it has), the head, whether the camera is
-/// outside and how far, and the tone.
-type Told = (Option<Option<Vec<Speaker>>>, Option<Head>, Option<(bool, f32)>, Option<Equalizer>, Option<bool>);
-
 pub struct YouTube {
     view: OffscreenWebView,
     /// The page's size, the picture kept within it.
@@ -694,8 +690,8 @@ pub struct YouTube {
     confirming: Confirming,
     /// Reports of the host's own, for the next `take_reports`.
     pending: RefCell<Vec<Report>>,
-    /// The speakers the page has, and the head and camera it was told last ([`YouTube::cab`]).
-    cab: RefCell<Told>,
+    /// The speakers, head, camera, tone, spectrum, and Lite flag last told to the page ([`YouTube::cab`]).
+    cab: RefCell<CabCache>,
 }
 
 impl YouTube {
@@ -736,7 +732,7 @@ impl YouTube {
             sign_in: RefCell::new(None),
             confirming: Confirming::default(),
             pending: RefCell::new(Vec::new()),
-            cab: RefCell::new((None, None, None, None, None)),
+            cab: RefCell::default(),
         })
     }
 
@@ -774,7 +770,12 @@ impl YouTube {
                 Ok(())
             }
             Command::SignOut => {
-                self.view.delete_cookies()?;
+                self.view.delete_cookies_for_origins(&[
+                    "https://www.youtube.com/",
+                    "https://music.youtube.com/",
+                    "https://accounts.google.com/",
+                    "https://www.google.com/",
+                ])?;
                 self.reload()
             }
             command if !command.is_sound() => Ok(()),
@@ -783,8 +784,9 @@ impl YouTube {
     }
 
     /// The truck's speakers (none: its sound plays as it is), the driver's head and whether the camera is outside
-    /// the cab, and how far (metres; 0: not known): the page is told the speakers when they change, the head when it
-    /// moves, the camera when it goes in or out or a quarter metre further, the tone when it's set, the spectrum when it's wanted.
+    /// the cab, and how far (metres; 0: not known), tone, spectrum, and Lite mode: emitted as a single merged
+    /// incremental `{"action":"cab", ...}` delta when changed, and replayed in full when the page signals ready.
+    #[allow(clippy::too_many_arguments)]
     pub fn cab(
         &self,
         speakers: Option<&[Speaker]>,
@@ -793,30 +795,13 @@ impl YouTube {
         distance: f32,
         equalizer: Equalizer,
         spectrum: bool,
+        lite: bool,
     ) -> windows::core::Result<()> {
-        let mut cab = self.cab.borrow_mut();
-        // The head first: the speakers' loudness is set from where it is as they're placed.
-        if cab.1 != Some(head) && head.is_sound() {
-            cab.1 = Some(head);
-            self.pass(&Command::Head { head })?;
-        }
-        if cab.0.as_ref().map(Option::as_deref) != Some(speakers) {
-            let speakers = speakers.map(<[_]>::to_vec);
-            cab.0 = Some(speakers.clone());
-            self.pass(&Command::Speakers { speakers })?;
-        }
-        let camera = (outside, if outside { (distance * 4.0).round() / 4.0 } else { 0.0 });
-        if cab.2 != Some(camera) {
-            cab.2 = Some(camera);
-            self.pass(&Command::Outside { on: camera.0, distance: camera.1 })?;
-        }
-        if cab.3 != Some(equalizer) {
-            cab.3 = Some(equalizer);
-            self.pass(&Command::Equalizer { equalizer })?;
-        }
-        if cab.4 != Some(spectrum) {
-            cab.4 = Some(spectrum);
-            self.pass(&Command::Spectrum { on: spectrum })?;
+        if let Some(message) =
+            self.cab.borrow_mut().message_if_changed(speakers, head, outside, distance, equalizer, spectrum, lite)
+            && self.outbox.borrow().ready
+        {
+            self.view.post_raw(&message)?;
         }
         Ok(())
     }
@@ -851,6 +836,9 @@ impl YouTube {
         }
         for message in self.view.take_page_messages() {
             if message == r#"{"ready":true}"# {
+                if let Some(cab_msg) = self.cab.borrow().full_message() {
+                    let _ = self.view.post_raw(&cab_msg);
+                }
                 for owed in self.outbox.borrow_mut().ready() {
                     let _ = self.view.post_raw(&owed);
                 }
@@ -1627,7 +1615,7 @@ mod tests {
         // The S's driver, as the game has it.
         let head = Head { x: -0.683, y: 1.41, z: 0.384, heading: 0.0, pitch: 0.0 };
         youtube
-            .cab(speakers::in_truck("vehicle.scania.s_2016"), head, false, 0.0, Equalizer::default(), false)
+            .cab(speakers::in_truck("vehicle.scania.s_2016"), head, false, 0.0, Equalizer::default(), false, false)
             .unwrap();
         youtube.command(&Command::Volume { percent: 100 }).unwrap();
         youtube.command(&Command::Load { video: VIDEO.into(), start: Some(40.0) }).unwrap();
@@ -1672,6 +1660,7 @@ mod tests {
                 0.0,
                 Equalizer::default(),
                 false,
+                false,
             )
             .unwrap();
         listen(1);
@@ -1684,6 +1673,7 @@ mod tests {
                 false,
                 0.0,
                 Equalizer::default(),
+                false,
                 false,
             )
             .unwrap();
@@ -1699,6 +1689,7 @@ mod tests {
                 0.0,
                 Equalizer::default(),
                 false,
+                false,
             )
             .unwrap();
         listen(1);
@@ -1713,6 +1704,7 @@ mod tests {
                 20.0,
                 Equalizer::default(),
                 false,
+                false,
             )
             .unwrap();
         listen(1);
@@ -1726,6 +1718,7 @@ mod tests {
                 0.0,
                 Equalizer::default(),
                 false,
+                false,
             )
             .unwrap();
         listen(1);
@@ -1735,7 +1728,9 @@ mod tests {
         let quiet = listen(4).unwrap();
         assert!(quiet[0] + quiet[1] < (left[0] + left[1]) * 0.4, "at 10 %: {quiet:?} after {left:?}");
         // A truck whose speakers aren't known: the sound as it is (no speakers' meter).
-        youtube.cab(speakers::in_truck("vehicle.man.tgx_2020"), head, false, 0.0, Equalizer::default(), false).unwrap();
+        youtube
+            .cab(speakers::in_truck("vehicle.man.tgx_2020"), head, false, 0.0, Equalizer::default(), false, false)
+            .unwrap();
         listen(1);
         assert_eq!(listen(3), None);
         youtube.close(&stage);

@@ -7,7 +7,8 @@ use std::rc::Rc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 
-use crate::signin::{self, Progress, SignInWindow};
+use crate::media_common::{SignInController, SimpleOutbox, VideoPlacement, de_f64_lenient, place_video_view};
+use crate::signin::{self, Progress};
 use crate::speakers::{self, CabCache, Equalizer, Head, Speaker};
 use crate::webview::{self, OffscreenWebView, PageSize, Stage};
 
@@ -22,7 +23,7 @@ pub enum Command {
     SignOut,
     Play {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        drama: Option<Drama>,
+        drama: Option<Box<Drama>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         episode: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -227,47 +228,6 @@ pub struct Episode {
     pub accessible: Option<bool>,
 }
 
-fn de_f64_lenient<'de, D>(deserializer: D) -> Result<f64, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    struct LenientF64Visitor;
-
-    impl<'de> serde::de::Visitor<'de> for LenientF64Visitor {
-        type Value = f64;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-            formatter.write_str("a number or null")
-        }
-
-        fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok(0.0)
-        }
-
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(0.0)
-        }
-
-        fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
-            Ok(if v.is_finite() { v } else { 0.0 })
-        }
-
-        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
-            Ok(v as f64)
-        }
-
-        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
-            Ok(v as f64)
-        }
-
-        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
-            Ok(v.parse::<f64>().unwrap_or(0.0))
-        }
-    }
-
-    deserializer.deserialize_any(LenientF64Visitor)
-}
-
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Playback {
@@ -358,18 +318,21 @@ pub struct Answer {
 pub enum Report {
     State(State),
     SignInWindow(bool),
-    Playback(Option<Playback>),
-    Answer(Answer),
+    Playback(Option<Box<Playback>>),
+    Answer(Box<Answer>),
     Spectrum(Vec<u8>),
 }
+
+const SIGN_OUT_ORIGINS: &[&str] = &["https://hongguoduanju.com/", "https://www.hongguoduanju.com/"];
 
 pub struct Hongguo {
     view: OffscreenWebView,
     frame: PageSize,
-    sign_in: RefCell<Option<SignInWindow>>,
+    sign_in: SignInController,
     pending: Rc<RefCell<Vec<Report>>>,
     checked_initial_cookie: Cell<bool>,
     told: RefCell<CabCache>,
+    outbox: SimpleOutbox,
 }
 
 impl Hongguo {
@@ -397,10 +360,11 @@ impl Hongguo {
         Ok(Self {
             view,
             frame,
-            sign_in: RefCell::new(None),
+            sign_in: SignInController::new(&signin::HONGGUO, "hongguo"),
             pending: Rc::new(RefCell::new(Vec::new())),
             checked_initial_cookie: Cell::new(false),
             told: RefCell::default(),
+            outbox: SimpleOutbox::default(),
         })
     }
 
@@ -420,14 +384,12 @@ impl Hongguo {
         match command {
             Command::Show { x, y, width, height, crop } => {
                 let _ = self.pass(&Command::Crop { on: *crop });
-                let page = self.frame.get();
-                let (x, y, width, height) = crate::youtube::within(page, *x, *y, *width, *height);
-                if width * 2 < page.0 {
-                    self.view.fit(page, x, y, width, height)?;
-                } else {
-                    self.view.place(x, y, width, height)?;
-                }
-                self.view.show(true)
+                place_video_view(
+                    &self.view,
+                    &self.frame,
+                    VideoPlacement { x: *x, y: *y, width: *width, height: *height, crop: *crop },
+                    None,
+                )
             }
             Command::Hide => self.view.show(false),
             Command::Stop => {
@@ -439,8 +401,9 @@ impl Hongguo {
                 Ok(())
             }
             Command::SignOut => {
-                let _ = self.view.delete_cookies();
+                let _ = self.view.delete_cookies_for_origins(SIGN_OUT_ORIGINS);
                 self.told.borrow_mut().reset();
+                self.outbox.reset();
                 let _ = self.view.navigate(HOME);
                 self.pending.borrow_mut().push(Report::State(State { signed_in: false, playing: false }));
                 Ok(())
@@ -451,26 +414,14 @@ impl Hongguo {
 
     fn pass(&self, command: &Command) -> windows::core::Result<()> {
         if let Ok(json) = serde_json::to_string(command) {
-            self.view.post_raw(&json)?;
+            self.outbox.send_or_queue(&self.view, json)?;
         }
         Ok(())
     }
 
     pub fn sign_in(&self) {
-        if self.sign_in.borrow().as_ref().is_some_and(|w| w.progress() == Progress::Signing) {
-            if let Some(window) = self.sign_in.borrow().as_ref() {
-                window.bring_forward();
-            }
-            return;
-        }
-        match SignInWindow::open(self.view.environment(), &signin::HONGGUO) {
-            Ok(window) => {
-                *self.sign_in.borrow_mut() = Some(window);
-                self.pending.borrow_mut().push(Report::SignInWindow(true));
-            }
-            Err(e) => {
-                crate::log!("[hongguo] sign-in window failed: {e}");
-            }
+        if self.sign_in.open(self.view.environment()) {
+            self.pending.borrow_mut().push(Report::SignInWindow(true));
         }
     }
 
@@ -487,11 +438,10 @@ impl Hongguo {
             });
         }
 
-        let progress = self.sign_in.borrow().as_ref().map(SignInWindow::progress);
-        if let Some(p @ (Progress::SignedIn | Progress::Closed)) = progress {
-            self.sign_in.borrow_mut().take();
+        if let Some(p) = self.sign_in.take_finished() {
             reports.push(Report::SignInWindow(false));
             self.told.borrow_mut().reset();
+            self.outbox.reset();
             let _ = self.view.navigate(HOME);
             if p == Progress::SignedIn {
                 reports.push(Report::State(State { signed_in: true, playing: false }));
@@ -509,6 +459,10 @@ impl Hongguo {
                 continue;
             }
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) {
+                if value.get("ready").and_then(serde_json::Value::as_bool) == Some(true) {
+                    self.outbox.mark_ready_and_flush(&self.view);
+                    continue;
+                }
                 let msg_type = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
                 match msg_type {
                     "state" => {
@@ -525,7 +479,7 @@ impl Hongguo {
                                 reports.push(Report::Playback(None));
                             } else {
                                 match serde_json::from_value::<Playback>(p.clone()) {
-                                    Ok(pb) => reports.push(Report::Playback(Some(pb))),
+                                    Ok(pb) => reports.push(Report::Playback(Some(Box::new(pb)))),
                                     Err(e) => crate::log!("[hongguo] playback parse error: {e}, payload: {p}"),
                                 }
                             }
@@ -534,7 +488,7 @@ impl Hongguo {
                     "answer" => {
                         if let Some(ans_val) = value.get("answer") {
                             match serde_json::from_value::<Answer>(ans_val.clone()) {
-                                Ok(a) => reports.push(Report::Answer(a)),
+                                Ok(a) => reports.push(Report::Answer(Box::new(a))),
                                 Err(e) => crate::log!("[hongguo] answer parse error: {e}, payload: {ans_val}"),
                             }
                         }
@@ -547,6 +501,7 @@ impl Hongguo {
         reports
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn cab(
         &self,
         speakers: Option<&[Speaker]>,
@@ -555,9 +510,10 @@ impl Hongguo {
         distance: f32,
         equalizer: Equalizer,
         spectrum: bool,
+        lite: bool,
     ) -> windows::core::Result<()> {
         if let Some(message) =
-            self.told.borrow_mut().message_if_changed(speakers, head, outside, distance, equalizer, spectrum)
+            self.told.borrow_mut().message_if_changed(speakers, head, outside, distance, equalizer, spectrum, lite)
         {
             self.view.post_raw(&message)?;
         }
@@ -686,6 +642,7 @@ mod tests {
     #[ignore = "manual WebView2 and WASAPI audio-focus diagnostic"]
     fn diag_hongguo_focus_audio() {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        // SAFETY: Diagnostic test initializes single-threaded COM once on the test thread for WebView2.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
 
         let stage = Stage::new(1280, 720).unwrap();
@@ -768,14 +725,16 @@ mod tests {
                         let _ = cabin.post_json(&state_message(Some(&st), false));
                     }
                     Report::Playback(pb) => {
-                        if let Some(p) = &pb {
-                            if p.status == "playing" && !*sent_cab_on_player && p.position > 0.2 {
-                                *sent_cab_on_player = true;
-                                println!("[test] sending cab() now that player is playing!");
-                                let _ = hg.cab(truck_speakers, head, false, 0.0, eq, true);
-                            }
+                        if let Some(p) = &pb
+                            && p.status == "playing"
+                            && !*sent_cab_on_player
+                            && p.position > 0.2
+                        {
+                            *sent_cab_on_player = true;
+                            println!("[test] sending cab() now that player is playing!");
+                            let _ = hg.cab(truck_speakers, head, false, 0.0, eq, true, false);
                         }
-                        let _ = cabin.post_json(&playback_message(pb.as_ref()));
+                        let _ = cabin.post_json(&playback_message(pb.as_deref()));
                     }
                     Report::Spectrum(bars) => {
                         let _ = cabin.post_json(&crate::speakers::spectrum_message(&bars));

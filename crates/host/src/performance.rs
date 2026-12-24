@@ -104,6 +104,11 @@ enum WorkerCommand {
         ours: u32,
         collect_gpu: bool,
     },
+    /// Lightweight 10 s GPU-only sample for Auto Lite mode hysteresis; skips ToolHelp, memory, and formatting.
+    SampleGpu {
+        game_fps: f64,
+        collect_gpu: bool,
+    },
     Finish {
         seconds: f64,
         game: f64,
@@ -117,12 +122,13 @@ enum WorkerCommand {
         renderer: String,
         resource_summary: String,
         collect_gpu: bool,
+        snapshot_game_fps: f64,
     },
     Reset,
 }
 
 struct CompletedLine {
-    line: String,
+    line: Option<String>,
     seconds: f64,
     game_fps: f64,
     gpu_busy_percent: Option<f64>,
@@ -151,8 +157,11 @@ pub struct Meter {
     finishing: bool,
     /// Latest measured metrics from the last completed window.
     latest: Option<PerformanceSnapshot>,
-    /// Count of completed 10s windows since the last log line was emitted.
+    /// Count of completed 10 s windows since the last full 30 s log line was emitted.
     windows_since_log: u32,
+    /// Cumulative baseline across the full 30 s log window so CPU, frame counts, and `westplayReport()`
+    /// page FPS all divide by the true ~30 s duration rather than a single 10 s sub-window.
+    log_window: Option<Window>,
 }
 
 /// A window being measured on the STA thread (counters only; OS snapshots live on the worker thread).
@@ -185,6 +194,7 @@ impl Meter {
             finishing: false,
             latest: None,
             windows_since_log: 0,
+            log_window: None,
         }
     }
 
@@ -207,21 +217,15 @@ impl Meter {
         cab: &OffscreenWebView,
         profiles: &[(Profile, &ICoreWebView2Environment)],
     ) {
-        // Drain any completed off-thread performance lines and pair them with the page's frame report.
+        // Drain any completed off-thread performance results and pair 30 s full logs with the page's frame report.
         while let Ok(done) = self.worker_rx.try_recv() {
             self.finishing = false;
             self.latest =
                 Some(PerformanceSnapshot { game_fps: done.game_fps, gpu_busy_percent: done.gpu_busy_percent });
-            self.windows_since_log = self.windows_since_log.saturating_add(1);
-            let emit_log = self.windows_since_log >= LOG_EVERY_WINDOWS;
-            if emit_log {
-                self.windows_since_log = 0;
-            }
-            if !emit_log {
+            let Some(line) = done.line else {
                 continue;
-            }
+            };
             let seconds = done.seconds;
-            let line = done.line;
             if done.ask_page_report {
                 let asked = cab.run_script("window.westplayReport?.() ?? null", {
                     let line = line.clone();
@@ -240,6 +244,8 @@ impl Meter {
 
         let Some(sample) = sample else {
             if self.window.take().is_some() {
+                self.log_window = None;
+                self.windows_since_log = 0;
                 self.finishing = false;
                 let _ = self.worker_tx.send(WorkerCommand::Reset);
             }
@@ -251,41 +257,59 @@ impl Meter {
             crate::log!("this PC: Windows {}; displays {}", windows_build(), displays());
         }
         let Some(window) = self.window.as_mut() else {
-            self.begin(now, &sample, profiles, true);
+            self.begin(now, &sample, profiles, true, true);
             return;
         };
         window.seconds += 1;
         window.in_view += u32::from(sample.in_view);
         window.had_game |= sample.game_connected;
+        if let Some(lw) = self.log_window.as_mut() {
+            lw.seconds += 1;
+            lw.in_view += u32::from(sample.in_view);
+            lw.had_game |= sample.game_connected;
+        }
         if now.duration_since(window.started) >= WINDOW && !self.finishing {
-            let seconds = now.duration_since(window.started).as_secs_f64().max(1e-3);
-            let game = sample.game_frames.saturating_sub(window.game_frames) as f64 / seconds;
-            let sent = sample.sent.saturating_sub(window.sent) as f64 / seconds;
-            let captured = sample.captured.saturating_sub(window.captured) as f64 / seconds;
-            let waited = sample.waited.saturating_sub(window.waited) as f64 / seconds;
-            let in_view = 100 * window.in_view / window.seconds.max(1);
+            let sub_seconds = now.duration_since(window.started).as_secs_f64().max(1e-3);
+            let sub_game_fps = sample.game_frames.saturating_sub(window.game_frames) as f64 / sub_seconds;
             let collect_gpu = window.had_game;
-            let parts = self.parts.borrow().clone();
-            let browsers = crate::webview::host_browsers();
-            let renderer = self.renderer.borrow().clone().unwrap_or_else(|| "not known yet".into());
-            let resource_summary = cab.resource_summary(now);
+            self.windows_since_log = self.windows_since_log.saturating_add(1);
+            let emit_log = self.windows_since_log >= LOG_EVERY_WINDOWS;
             self.finishing = true;
-            let _ = self.worker_tx.send(WorkerCommand::Finish {
-                seconds,
-                game,
-                sent,
-                captured,
-                waited,
-                in_view,
-                ours: std::process::id(),
-                parts,
-                browsers,
-                renderer,
-                resource_summary,
-                collect_gpu,
-            });
-            // Worker rolls its fresh snapshot directly into the next baseline, so no separate `Begin` command.
-            self.begin(now, &sample, profiles, false);
+            if emit_log {
+                self.windows_since_log = 0;
+                let lw = self.log_window.as_ref().unwrap_or(window);
+                let log_seconds = now.duration_since(lw.started).as_secs_f64().max(1e-3);
+                let game = sample.game_frames.saturating_sub(lw.game_frames) as f64 / log_seconds;
+                let sent = sample.sent.saturating_sub(lw.sent) as f64 / log_seconds;
+                let captured = sample.captured.saturating_sub(lw.captured) as f64 / log_seconds;
+                let waited = sample.waited.saturating_sub(lw.waited) as f64 / log_seconds;
+                let in_view = 100 * lw.in_view / lw.seconds.max(1);
+                let log_collect_gpu = lw.had_game;
+                let parts = self.parts.borrow().clone();
+                let browsers = crate::webview::host_browsers();
+                let renderer = self.renderer.borrow().clone().unwrap_or_else(|| "not known yet".into());
+                let resource_summary = cab.resource_summary(now);
+                let _ = self.worker_tx.send(WorkerCommand::Finish {
+                    seconds: log_seconds,
+                    game,
+                    sent,
+                    captured,
+                    waited,
+                    in_view,
+                    ours: std::process::id(),
+                    parts,
+                    browsers,
+                    renderer,
+                    resource_summary,
+                    collect_gpu: log_collect_gpu,
+                    snapshot_game_fps: sub_game_fps,
+                });
+                // Worker rolls its fresh 30 s snapshot directly into the next 30 s baseline.
+                self.begin(now, &sample, profiles, false, true);
+            } else {
+                let _ = self.worker_tx.send(WorkerCommand::SampleGpu { game_fps: sub_game_fps, collect_gpu });
+                self.begin(now, &sample, profiles, false, false);
+            }
         }
     }
 
@@ -295,13 +319,14 @@ impl Meter {
         sample: &Sample,
         profiles: &[(Profile, &ICoreWebView2Environment)],
         notify_worker: bool,
+        reset_log_window: bool,
     ) {
         if notify_worker {
             let _ = self
                 .worker_tx
                 .send(WorkerCommand::Begin { ours: std::process::id(), collect_gpu: sample.game_connected });
         }
-        self.window = Some(Window {
+        let make_window = || Window {
             started: now,
             game_frames: sample.game_frames,
             sent: sample.sent,
@@ -310,17 +335,24 @@ impl Meter {
             seconds: 0,
             in_view: 0,
             had_game: sample.game_connected,
-        });
-        self.parts.borrow_mut().clear();
-        // Deduplicate profiles sharing the same `ICoreWebView2Environment` COM object so we query each environment once.
-        let mut seen_envs: Vec<*mut core::ffi::c_void> = Vec::with_capacity(profiles.len());
-        for &(profile, environment) in profiles {
-            let raw = environment.as_raw();
-            if seen_envs.contains(&raw) {
-                continue;
+        };
+        self.window = Some(make_window());
+        if reset_log_window || self.log_window.is_none() {
+            self.log_window = Some(make_window());
+        }
+        // Only query WebView2 process lists right before the final window of a 30 s log cycle.
+        if reset_log_window || self.windows_since_log + 1 >= LOG_EVERY_WINDOWS {
+            self.parts.borrow_mut().clear();
+            // Deduplicate profiles sharing the same `ICoreWebView2Environment` COM object so we query each once.
+            let mut seen_envs: Vec<*mut core::ffi::c_void> = Vec::with_capacity(profiles.len());
+            for &(profile, environment) in profiles {
+                let raw = environment.as_raw();
+                if seen_envs.contains(&raw) {
+                    continue;
+                }
+                seen_envs.push(raw);
+                self.ask_parts(profile, environment);
             }
-            seen_envs.push(raw);
-            self.ask_parts(profile, environment);
         }
     }
 
@@ -391,6 +423,33 @@ fn run_worker(commands: Receiver<WorkerCommand>, results: Sender<CompletedLine>)
                     game_cpu: processor_times(&snap.game_pids),
                 });
             }
+            WorkerCommand::SampleGpu { game_fps, collect_gpu } => {
+                let mut gpu_busy_percent = None;
+                if collect_gpu {
+                    if !gpu_tried {
+                        gpu_tried = true;
+                        gpu = GpuUse::open();
+                        if gpu.is_none() {
+                            crate::log!("the graphics card's use can't be read here (Windows' GPU counters)");
+                        }
+                    }
+                    if let Some(used) = gpu.as_ref().and_then(|gpu| gpu.read()) {
+                        gpu_busy_percent = Some(used.values().sum::<f64>().min(100.0));
+                    }
+                }
+                if results
+                    .send(CompletedLine {
+                        line: None,
+                        seconds: 0.0,
+                        game_fps,
+                        gpu_busy_percent,
+                        ask_page_report: false,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
             WorkerCommand::Finish {
                 seconds,
                 game,
@@ -404,6 +463,7 @@ fn run_worker(commands: Receiver<WorkerCommand>, results: Sender<CompletedLine>)
                 renderer,
                 resource_summary,
                 collect_gpu,
+                snapshot_game_fps,
             } => {
                 let snap = snapshot_processes(ours);
                 let system_now = system_times();
@@ -411,10 +471,11 @@ fn run_worker(commands: Receiver<WorkerCommand>, results: Sender<CompletedLine>)
                 let memory = memory_usage(&snap.our_pids);
                 let prev = baseline.as_ref();
 
+                let parent_map: HashMap<u32, u32> = snap.tree.iter().copied().collect();
                 let empty = HashMap::new();
                 let prev_cpu = prev.map_or(&empty, |b| &b.cpu);
                 let used = cores_by_part(prev_cpu, &snap.our_cpu, seconds, |pid| {
-                    part_of(pid, ours, &snap.tree, &parts, &browsers)
+                    part_of_map(pid, ours, &parent_map, &parts, &browsers)
                 });
                 let total: f64 = used.iter().map(|(_, cores)| cores).sum();
                 let threads = std::thread::available_parallelism().map_or(0, |n| n.get());
@@ -475,9 +536,9 @@ fn run_worker(commands: Receiver<WorkerCommand>, results: Sender<CompletedLine>)
 
                 if results
                     .send(CompletedLine {
-                        line,
+                        line: Some(line),
                         seconds,
-                        game_fps: game,
+                        game_fps: snapshot_game_fps,
                         gpu_busy_percent,
                         ask_page_report: collect_gpu,
                     })
@@ -617,10 +678,30 @@ fn page_part_from_urls(urls: &[String], cab_host: &str) -> &'static str {
 /// What a renderer of the cab's profile draws, from the hosts of its pages.
 #[cfg_attr(not(test), allow(dead_code))]
 fn page_part(hosts: &[String], cab_host: &str) -> &'static str {
+    let matches_domain = |domain: &str| {
+        hosts.iter().any(|host| {
+            host == domain
+                || (host.len() > domain.len()
+                    && host.ends_with(domain)
+                    && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+        })
+    };
     if hosts.iter().any(|host| host == cab_host) {
         "cab page"
-    } else if hosts.iter().any(|host| host == "youtube.com" || host.ends_with(".youtube.com")) {
+    } else if matches_domain("youtube.com") {
         "YouTube"
+    } else if matches_domain("bilibili.com") {
+        "Bilibili"
+    } else if matches_domain("ximalaya.com") {
+        "Ximalaya"
+    } else if matches_domain("douyin.com") {
+        "Douyin"
+    } else if matches_domain("hongguoduanju.com") {
+        "Hongguo"
+    } else if matches_domain("music.163.com") {
+        "NetEase"
+    } else if matches_domain("qq.com") {
+        "QQ Music"
     } else {
         "other pages"
     }
@@ -899,10 +980,22 @@ fn pid_of_engine(instance: &str) -> Option<u32> {
 /// under. A WebView2 browser WestPlay started that isn't one of the host's (`browsers`) is the companion
 /// window's own (Tauri's), and so is everything under it; the rest is "other" (a process WebView2 hasn't
 /// named yet, or can't: older runtimes).
+#[cfg(test)]
 fn part_of(
     pid: u32,
     ours: u32,
     parents: &[(u32, u32)],
+    named: &HashMap<u32, &'static str>,
+    browsers: &[u32],
+) -> &'static str {
+    let parent_map: HashMap<u32, u32> = parents.iter().copied().collect();
+    part_of_map(pid, ours, &parent_map, named, browsers)
+}
+
+fn part_of_map(
+    pid: u32,
+    ours: u32,
+    parent_of: &HashMap<u32, u32>,
     named: &HashMap<u32, &'static str>,
     browsers: &[u32],
 ) -> &'static str {
@@ -915,7 +1008,7 @@ fn part_of(
     // Up to the process WestPlay started itself: a browser (the tree is shallow; a loop isn't followed).
     let mut at = pid;
     for _ in 0..16 {
-        let Some(&(_, parent)) = parents.iter().find(|(each, _)| *each == at) else { break };
+        let Some(&parent) = parent_of.get(&at) else { break };
         if parent == ours {
             return if browsers.contains(&at) { "other" } else { "companion" };
         }
@@ -940,15 +1033,25 @@ fn processes() -> Vec<u32> {
     snapshot_processes(std::process::id()).our_pids
 }
 
-/// `root` and every process below it in `parents` (each process's id and its parent's).
+/// `root` and every process below it in `parents` (each process's id and its parent's), in O(N) time.
 fn descendants(root: u32, parents: &[(u32, u32)]) -> Vec<u32> {
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::with_capacity(parents.len());
+    for &(pid, parent) in parents {
+        if pid != parent {
+            children.entry(parent).or_default().push(pid);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(root);
     let mut found = vec![root];
     let mut at = 0;
     while at < found.len() {
         let parent = found[at];
-        for &(pid, of) in parents {
-            if of == parent && pid != parent && !found.contains(&pid) {
-                found.push(pid);
+        if let Some(kids) = children.get(&parent) {
+            for &kid in kids {
+                if seen.insert(kid) {
+                    found.push(kid);
+                }
             }
         }
         at += 1;
@@ -1074,6 +1177,12 @@ mod tests {
         assert_eq!(page_part(&hosts(&["westplay.cabin"]), "westplay.cabin"), "cab page");
         assert_eq!(page_part(&hosts(&["www.youtube.com"]), "westplay.cabin"), "YouTube");
         assert_eq!(page_part(&hosts(&["music.youtube.com"]), "westplay.cabin"), "YouTube");
+        assert_eq!(page_part(&hosts(&["www.bilibili.com"]), "westplay.cabin"), "Bilibili");
+        assert_eq!(page_part(&hosts(&["www.ximalaya.com"]), "westplay.cabin"), "Ximalaya");
+        assert_eq!(page_part(&hosts(&["www.douyin.com"]), "westplay.cabin"), "Douyin");
+        assert_eq!(page_part(&hosts(&["hongguoduanju.com"]), "westplay.cabin"), "Hongguo");
+        assert_eq!(page_part(&hosts(&["music.163.com"]), "westplay.cabin"), "NetEase");
+        assert_eq!(page_part(&hosts(&["y.qq.com"]), "westplay.cabin"), "QQ Music");
         assert_eq!(page_part(&hosts(&["accounts.google.com"]), "westplay.cabin"), "other pages");
     }
 
@@ -1154,5 +1263,18 @@ mod tests {
         assert!(is_low_end_renderer("ANGLE (NVIDIA, NVIDIA GeForce GTX 1050 Ti Direct3D11)"));
         assert!(!is_low_end_renderer("ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11)"));
         assert!(!is_low_end_renderer("ANGLE (AMD, AMD Radeon RX 7800 XT Direct3D11)"));
+    }
+
+    #[test]
+    fn thirty_second_log_cadence_scales_page_fps_across_full_window() {
+        assert_eq!(WINDOW, Duration::from_secs(10));
+        assert_eq!(LOG_EVERY_WINDOWS, 3);
+        let full_window_secs = WINDOW.as_secs_f64() * f64::from(LOG_EVERY_WINDOWS);
+        assert!((full_window_secs - 30.0).abs() < 1e-9);
+        // 900 page frames over 30 s must report 30 fps (not 90 fps from a 10 s sub-window denominator).
+        let line = format!("sample: {PAGE}30 frames a second sent");
+        let report: PageReport = serde_json::from_str(r#"{"frames":900,"slow":3,"screens":{"dashboard":30}}"#).unwrap();
+        let formatted = with_page(&line, Some(&report), full_window_secs);
+        assert!(formatted.contains("the page drew 30 frames a second (3 of them late"), "{formatted}");
     }
 }
