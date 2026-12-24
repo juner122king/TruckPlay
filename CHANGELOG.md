@@ -3,6 +3,12 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.7.0 (2026-12-24)
+- **全链路资源占用与运行效率优化**：全面精简内置图标体积并优化车机、数字仪表盘、地图构建与贴图加载的资源占用，改善后台闲置时的休眠表现，整体运行更轻快、更稳定。
+- **音乐与视频播放体验统一升级**：统一整理国内音乐服务与视频小组件、播放器的交互与状态管理，切换更顺滑，并修复「已观看」记录清空异常。
+- **插件重载与安全稳定性提升**：强化游戏重载时的清理恢复机制与画面捕获可靠性，进一步提升长时间游玩与切屏时的稳定性。
+- Delivered a broad runtime efficiency and memory optimization pass across the in-cabin UI, digital instrument cluster, map preparation, icon assets, and idle suspend behavior; unified the experience across domestic music services, video widgets, and players while fixing clearing watched history; and strengthened game reload cleanup, capture reliability, and overall stability during long sessions.
+
 ## 1.6.2 (2026-12-23)
 - **Bilibili 播放体验大幅优化与纯音频模式**：全面升级轻量播放体验，新增真正省资源的「纯音频模式」，支持播放进度云端同步、线路自动重试、播放地址过期自动续期、直播间下播提示及更清晰的错误反馈；修复视频起播时偶发左上角闪帧与纯音频切回视频的画面异常。
 - **Bilibili 车载界面打磨**：优化单行顶部导航栏、影视与「我的」页面紧凑布局，新增多收藏夹切换、「我的追番」书架及更实用的搜索筛选，浏览加载更流畅。
