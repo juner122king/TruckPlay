@@ -22,11 +22,7 @@ export function PhoneFeedbackBar({
     >
       <span className="phone-feedback-text">{feedback.text}</span>
       {feedback.showMapJump && (
-        <button
-          type="button"
-          className="phone-inline-map-btn"
-          onClick={() => go({ type: 'openApp', app: 'maps' })}
-        >
+        <button type="button" className="phone-inline-map-btn" onClick={() => go({ type: 'openApp', app: 'maps' })}>
           <MapPinGlyph size={14} />
           <span>{strings.phone.feedback.viewOnMap}</span>
         </button>

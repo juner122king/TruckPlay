@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react'
+import { lazy, memo, Suspense, useMemo } from 'react'
 import { resolveEffectiveAccent } from '../clusterMeta'
 import { ClusterManeuverGlyph, MusicNoteGlyph } from '../components/ClusterGlyphs'
 import { DialGauge, SpeedLimitSign } from '../components/DialGauge'
@@ -18,7 +18,7 @@ import {
   speedUnit,
   speedValue,
 } from '../state/clusterStore'
-import { ClusterMiniMap } from './ClusterMiniMap'
+const ClusterMiniMap = lazy(() => import('./ClusterMiniMap').then((m) => ({ default: m.ClusterMiniMap })))
 
 interface Props {
   state: ClusterState
@@ -77,7 +77,9 @@ export const DialsView = memo(function DialsView({ state, preview = false, sweep
       case 'map':
         return (
           <div className="cl-center-map-wrap">
-            <ClusterMiniMap state={state} preview={preview} compact />
+            <Suspense fallback={null}>
+              <ClusterMiniMap state={state} preview={preview} compact />
+            </Suspense>
             {nav?.active && nav.distanceToTurn != null && (
               <div className="cl-center-map-badge">
                 <ClusterManeuverGlyph

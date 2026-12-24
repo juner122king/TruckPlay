@@ -222,7 +222,18 @@ export function MarketView({ job, telemetry, mph, isZh, preview, labels }: Marke
     return () => {
       cancelled = true
     }
-  }, [isQuick, pickupNodesKey, pickupNodes, places, roadQueryX, roadQueryZ, roadHeadingBucket, preview, liveJobMarket])
+  }, [
+    isQuick,
+    pickupNodesKey,
+    pickupNodes,
+    places,
+    roadQueryX,
+    roadQueryZ,
+    roadHeadingBucket,
+    preview,
+    liveJobMarket,
+    mapScale,
+  ])
 
   const computed = useMemo(() => {
     if (!snapshot) return null

@@ -145,9 +145,7 @@ describe('usePhone state machine and incoming alerts', () => {
   })
 
   it('triggers receiver call when active job is overdue', () => {
-    usePhone
-      .getState()
-      .evaluateIncomingCalls(baseTelemetry(), sampleJob, sampleTruck, 0, false, false, zhStrings, 1000)
+    usePhone.getState().evaluateIncomingCalls(baseTelemetry(), sampleJob, sampleTruck, 0, false, false, zhStrings, 1000)
     const inc = usePhone.getState().incomingCall
     expect(inc?.contact.kind).toBe('receiver')
     expect(inc?.contact.name).toBe('EuroGoodies')

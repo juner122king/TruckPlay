@@ -1,11 +1,11 @@
-import { useEffect, useMemo } from 'react'
+import { useLayoutEffect, useMemo } from 'react'
 import { create } from 'zustand'
 import { fileUrl } from '../../shared/customize'
 import { type AppIconRole, appIcon } from '../../shared/icons'
 import { findWallpaper, pickVariant } from '../wallpapers'
 import { type Appearance, resolveAppearance } from './appearance'
 import { animateAppearance } from './launch'
-import { useLooks, useWallpapers } from './looks'
+import { useLooks, useWallpapers, wallpapersFor } from './looks'
 import { type OemStripId, resolveOemStrip } from './oem'
 import { type ScreenProfile, screenProfile } from './screen'
 import { useCabin, useLive } from './store'
@@ -31,13 +31,25 @@ export interface ResolvedLook {
 /** The look on the screen, which follows the wanted one (`useLookChanges`); `null` until the shell is up. */
 const useShownLook = create<{ look: ResolvedLook | null }>()(() => ({ look: null }))
 
+/** Computes the wanted look synchronously without creating a 20 Hz telemetry hook subscription. */
+function currentWantedLook(): ResolvedLook {
+  const { appearanceMode: mode, wallpaperId } = useCabin.getState()
+  const { custom, base } = useLooks.getState()
+  const live = useLive.getState()
+  const wanted = resolveAppearance(mode, {
+    gameTime: live.telemetry ? cabClock(live.telemetry, live.clockShift) : null,
+    lowBeam: live.telemetry?.lowBeam ?? false,
+  })
+  const { appearance, src } = pickVariant(findWallpaper(wallpaperId, wallpapersFor(custom.wallpapers, base)), wanted)
+  return { appearance, wallpaperSrc: src }
+}
+
 /** Appearance and wallpaper image, from the appearance mode, the truck (time, headlights) and the wallpaper. */
 function useWantedLook(): ResolvedLook {
   const mode = useCabin((state) => state.appearanceMode)
   const wallpaperId = useCabin((state) => state.wallpaperId)
   const wallpapers = useWallpapers()
-  // Resolve to 'dark' | 'light' inside the selector so components only re-render on actual day/night flips,
-  // not every ~3s when gameTime advances by a game minute.
+  // Resolve to 'dark' | 'light' inside the selector so only Shell's `useLookChanges` evaluates telemetry.
   const wanted = useLive((state) =>
     resolveAppearance(mode, {
       gameTime: state.telemetry ? cabClock(state.telemetry, state.clockShift) : null,
@@ -51,10 +63,14 @@ function useWantedLook(): ResolvedLook {
   }, [wallpaperId, wallpapers, wanted])
 }
 
-/** The appearance and wallpaper image on the screen: everything draws in this one, so it changes as one. */
+/**
+ * The appearance and wallpaper image on the screen: everything draws in this one, so it changes as one.
+ * Subscribes only to `useShownLook` (driven solely by `Shell`'s `useLookChanges`), avoiding 20 Hz telemetry
+ * selector fan-out across every sidebar/home icon and app view.
+ */
 export function useLook(): ResolvedLook {
-  const wanted = useWantedLook()
-  return useShownLook((state) => state.look) ?? wanted
+  const shown = useShownLook((state) => state.look)
+  return shown ?? currentWantedLook()
 }
 
 /**
@@ -63,7 +79,7 @@ export function useLook(): ResolvedLook {
  */
 export function useLookChanges(): void {
   const wanted = useWantedLook()
-  useEffect(() => {
+  useLayoutEffect(() => {
     const shown = useShownLook.getState().look
     if (shown?.appearance === wanted.appearance && shown.wallpaperSrc === wanted.wallpaperSrc) return
     const show = () => useShownLook.setState({ look: wanted })

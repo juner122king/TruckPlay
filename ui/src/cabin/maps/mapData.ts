@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import { isInHost } from '../../shared/host'
 import { loadSeaTiles, seaTilesUrl } from './seaTiles'
+import { ensureSpeedCameras } from './speedCameraData'
 
 /**
  * The map the Maps app draws, built from the player's own game files (crates/mapdata, built by the app for the
@@ -114,6 +115,7 @@ export function showMapAt(base: string | null, built: number | null): void {
 }
 
 const loading = new MapResourceCache<MapData>()
+const loadedByKey = new Map<string, MapData | null>()
 
 /** The map at `base`, each build of it loaded once. */
 function load(base: string, built: number | null): Promise<MapData | null> {
@@ -132,7 +134,7 @@ function load(base: string, built: number | null): Promise<MapData | null> {
       .then((read) => {
         if (!read) return null
         const { manifest, folder } = read
-        return {
+        const data: MapData = {
           tiles: manifest.seaTiles ? seaTilesUrl(folder) : `${folder}/{z}/{x}/{y}.pbf`,
           surfaces: manifest.surfaces ? `${base}/${manifest.surfaces}/{z}/{x}/{y}.pbf` : null,
           raised: manifest.surfaces ? `${base}/${manifest.surfaces}/raised` : null,
@@ -155,9 +157,22 @@ function load(base: string, built: number | null): Promise<MapData | null> {
           countries: manifest.countries ? `${base}/${manifest.countries}` : null,
           scale: manifest.scale ?? ETS2_SCALE,
         }
+        loadedByKey.set(key, data)
+        if (data.speedCameras) ensureSpeedCameras(data.speedCameras)
+        return data
       })
-      .catch(() => null),
+      .catch(() => {
+        loadedByKey.set(key, null)
+        return null
+      }),
   )
+}
+
+/** Synchronous access to the active map's manifest once loaded (`null` if none or not yet loaded). */
+export function getLoadedMapData(): MapData | null {
+  const { base, built } = useMapFolder.getState()
+  if (!base) return null
+  return loadedByKey.get(`${base}#${built ?? ''}`) ?? null
 }
 
 /** The map shown now: `null` if there is none, `undefined` until it's known. */

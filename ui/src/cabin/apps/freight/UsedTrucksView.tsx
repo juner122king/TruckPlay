@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { cabClock, type CompanySnapshot, type Telemetry, type TruckWearBreakdown, type UsedTruckOffer } from '../../../shared/host'
+import {
+  cabClock,
+  type CompanySnapshot,
+  type Telemetry,
+  type TruckWearBreakdown,
+  type UsedTruckOffer,
+} from '../../../shared/host'
 import { usePlaces } from '../../maps/places'
 import { toLngLat } from '../../maps/projection'
 import { changeRoute } from '../../maps/routeChange'
@@ -147,13 +153,19 @@ export function UsedTrucksView({
   )
 
   // Consume deep-link offer selection arriving from Messages.
+  const [prevFocusedOfferId, setPrevFocusedOfferId] = useState<string | null | undefined>(undefined)
+  if (focusedOfferId !== prevFocusedOfferId) {
+    setPrevFocusedOfferId(focusedOfferId)
+    if (focusedOfferId) {
+      setSelectedId(focusedOfferId)
+      setCompareOpen(false)
+      if (isNarrow) setNarrowDetailOpen(true)
+    }
+  }
   useEffect(() => {
     if (!focusedOfferId) return
-    setSelectedId(focusedOfferId)
-    setCompareOpen(false)
-    if (isNarrow) setNarrowDetailOpen(true)
     onConsumeFocusedOffer?.()
-  }, [focusedOfferId, isNarrow, onConsumeFocusedOffer])
+  }, [focusedOfferId, onConsumeFocusedOffer])
 
   // Keep a valid offer selected when filters change or offers refresh.
   const activeOffer = useMemo(() => {
@@ -171,9 +183,7 @@ export function UsedTrucksView({
 
   const comparedOffers = useMemo(
     () =>
-      compareIds
-        .map((id) => offers.find((o) => o.id === id))
-        .filter((item): item is UsedTruckOffer => Boolean(item)),
+      compareIds.map((id) => offers.find((o) => o.id === id)).filter((item): item is UsedTruckOffer => Boolean(item)),
     [compareIds, offers],
   )
 
@@ -306,7 +316,9 @@ export function UsedTrucksView({
             </span>
           </div>
           {marketRefreshMinutes !== null && (
-            <span className="fr-used-meta-pill">{u.nextRefreshIn(formatCompactDuration(marketRefreshMinutes, isZh))}</span>
+            <span className="fr-used-meta-pill">
+              {u.nextRefreshIn(formatCompactDuration(marketRefreshMinutes, isZh))}
+            </span>
           )}
         </div>
 
@@ -410,7 +422,11 @@ export function UsedTrucksView({
         <div className={`fr-used-feedback tone-${feedback.tone}`} role="status">
           <span>{feedback.text}</span>
           {feedback.showMapJump && (
-            <button type="button" className="fr-used-feedback-link" onClick={() => go({ type: 'openApp', app: 'maps' })}>
+            <button
+              type="button"
+              className="fr-used-feedback-link"
+              onClick={() => go({ type: 'openApp', app: 'maps' })}
+            >
               {text.messages.actions.viewOnMap}
             </button>
           )}

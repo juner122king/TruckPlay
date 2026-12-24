@@ -1194,3 +1194,25 @@ button {
   color: var(--text-dim);
   text-align: center;
 }
+
+/* Lite mode: disable costly backdrop-filter passes and give translucent companion chrome solid fallbacks. */
+.cp-window[data-lite] *,
+.cp-window[data-lite] *::before,
+.cp-window[data-lite] *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+.cp-window[data-lite] .cp-sheet,
+.cp-window[data-lite] .cp-tour,
+.cp-window[data-lite] .cp-win-btn {
+  background: rgb(28 28 32 / 0.96);
+}
+
+.cp-window[data-lite] .cp-veil {
+  background: rgb(6 7 10 / 0.78);
+}
+
+.cp-window[data-lite] .cp-state[data-state='notInCab'] i {
+  animation: none;
+}

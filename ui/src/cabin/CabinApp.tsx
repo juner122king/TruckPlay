@@ -1,16 +1,7 @@
 import { Suspense, lazy, useEffect, useState } from 'react'
 import { IS_DEMO, isInHost, postToHost } from '../shared/host'
-import { appleMusicPlayer } from './apps/music/pauseWithGame'
 import { BRIGHTNESS_STEP, createMediaCoordinator, type MediaCoordinator, stepped } from './apps/media/coordinator'
-import { bilibiliPlayer } from './apps/bilibili/pauseWithGame'
-import { ximalayaPlayer } from './apps/ximalaya/pauseWithGame'
-import { douyinPlayer } from './apps/douyin/pauseWithGame'
-import { hongguoPlayer } from './apps/hongguo/pauseWithGame'
-import { neteasePlayer } from './apps/netease/pauseWithGame'
-import { qqmusicPlayer } from './apps/qqmusic/pauseWithGame'
-import { youtubePlayer } from './apps/youtube/pauseWithGame'
-import { playerAppPlayer } from './apps/player/pauseWithGame'
-import { safariPlayer } from './apps/safari/pauseWithGame'
+import { ALL_CABIN_PLAYERS } from './apps/media/players'
 import { AppScreen } from './apps/AppScreen'
 import { startClusterBridgeSync } from './apps/cluster/useClusterBridgeSync'
 import { BootScreen } from './boot/BootScreen'
@@ -39,20 +30,6 @@ import { followTimeZone } from './state/timeZone'
 const FORCE_POWER = new URLSearchParams(location.search).has('power')
 const FOLLOW_POWER = isInHost() || FORCE_POWER
 
-/** The cab's music players. */
-const PLAYERS = [
-  youtubePlayer,
-  neteasePlayer,
-  qqmusicPlayer,
-  bilibiliPlayer,
-  ximalayaPlayer,
-  douyinPlayer,
-  hongguoPlayer,
-  appleMusicPlayer,
-  playerAppPlayer,
-  safariPlayer,
-]
-
 /** The in-cabin screen: the shell around the screen for the current route, after the boot sequence. */
 export function CabinApp() {
   const route = useCabin((state) => state.navigation.route)
@@ -78,7 +55,7 @@ export function CabinApp() {
   // Centralized media arbitration: one player at a time, game pause/return fades, truck power-off hard stop,
   // and in-game media keybinds (apps/media/coordinator.ts).
   useEffect(() => {
-    const coordinator = createMediaCoordinator(PLAYERS)
+    const coordinator = createMediaCoordinator(ALL_CABIN_PLAYERS)
     const stopKeys = followKeybinds(coordinator)
     return () => {
       stopKeys()

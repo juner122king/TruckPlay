@@ -12,8 +12,8 @@ import { type MapLabel, useMapData } from './mapData'
 import { nextStop } from './nextStop'
 import { type Destination, type DestinationKind, usePlaces } from './places'
 import { indexPlacesByNode, rawTargetsOf, resolveTargetPlaceMeta } from './routeTargets'
-import { nearestSpeedCameraAhead, type NearestSpeedCamera, type SpeedCamera } from './speedCameras'
-import { nearestTrafficLightAhead, type NearestTrafficLight } from './trafficLights'
+import { nearestSpeedCameraAhead, type NearestSpeedCamera, type SpeedCamera } from './speedCameraData'
+import { nearestTrafficLightAhead, type NearestTrafficLight } from './trafficLightData'
 
 interface UpcomingCache {
   telemetry: Telemetry | null
@@ -366,8 +366,8 @@ export function navWaypointsOf(
 }
 
 /**
- * Quantized hook for active navigation waypoints: subscribes only to flat formatted primitives and
- * integer progress-bar percentages so `NavGuidancePanel` does not re-render at 20 Hz telemetry cadence.
+ * Quantized hook for active navigation waypoints: pre-quantizes raw telemetry inside the 20 Hz selector
+ * so `navWaypointsOf` and its progress-bar formatting only run when displayed values can actually change.
  */
 export function useNavWaypoints(): NavWaypointsSnapshot | null {
   const text = useText()
@@ -376,54 +376,32 @@ export function useNavWaypoints(): NavWaypointsSnapshot | null {
   const mapData = useMapData()
   const labels = mapData?.labels ?? EMPTY_LABELS
 
-  const flat = useLive(
+  const key = useLive(
     useShallow((state) => {
-      const snap = navWaypointsOf(state, places, labels, text, clock)
-      if (!snap) return null
+      const { route, telemetry } = state
+      const distanceLeft = effectiveNavigationDistance(state)
+      if (!route || !telemetry || distanceLeft <= 0) return null
+      if (state.routeTargets.length <= 1 && state.routeStops.length === 0) return null
+      const distBucket = distanceLeft < 1000 ? Math.round(distanceLeft / 25) : Math.round(distanceLeft / 50)
+      const timeBucket = Math.round((telemetry.navigationTime ?? 0) / 30)
+      const clockMinute = Math.floor(cabClock(telemetry, state.clockShift))
       return {
-        routeId: snap.routeId,
-        number: snap.next.number,
-        nodeIndex: snap.next.nodeIndex,
-        uid: snap.next.uid,
-        title: snap.next.title,
-        placeKind: snap.next.placeKind,
-        distance: snap.next.distance,
-        distanceMeters: snap.next.distanceMeters,
-        time: snap.next.time,
-        eta: snap.next.eta,
-        etaDayDelta: snap.next.etaDayDelta,
-        approaching: snap.next.approaching,
-        remainingCount: snap.remainingCount,
-        progressKey: snap.progressStops.map((s) => `${s.number}:${s.percent}`).join(','),
+        route,
+        routeNext: state.routeNext,
+        routeStops: state.routeStops,
+        routeTargets: state.routeTargets,
+        job: state.job,
+        clockShift: state.clockShift,
+        mph: state.mph,
+        distBucket,
+        timeBucket,
+        clockMinute,
       }
     }),
   )
 
   return useMemo<NavWaypointsSnapshot | null>(() => {
-    if (!flat) return null
-    const progressStops: ProgressStopMarker[] = flat.progressKey
-      ? flat.progressKey.split(',').map((entry, idx) => {
-          const [num, pct] = entry.split(':')
-          return { number: Number(num), percent: Number(pct), isNext: idx === 0 }
-        })
-      : []
-    return {
-      routeId: flat.routeId,
-      next: {
-        number: flat.number,
-        nodeIndex: flat.nodeIndex,
-        uid: flat.uid,
-        title: flat.title,
-        placeKind: flat.placeKind,
-        distance: flat.distance,
-        distanceMeters: flat.distanceMeters,
-        time: flat.time,
-        eta: flat.eta,
-        etaDayDelta: flat.etaDayDelta,
-        approaching: flat.approaching,
-      },
-      remainingCount: flat.remainingCount,
-      progressStops,
-    }
-  }, [flat])
+    if (!key) return null
+    return navWaypointsOf(useLive.getState(), places, labels, text, clock)
+  }, [key, places, labels, text, clock])
 }

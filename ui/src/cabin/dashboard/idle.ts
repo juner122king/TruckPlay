@@ -29,11 +29,11 @@ if (typeof window !== 'undefined') {
 export function useMapGrown(on: boolean): boolean {
   const fast = useLive((state) => Math.abs(state.telemetry?.speed ?? 0) * 3.6 >= GROWS_FROM_KMH)
   const [grown, setGrown] = useState(false)
+  if ((!on || !fast) && grown) {
+    setGrown(false)
+  }
   useEffect(() => {
-    if (!on || !fast) {
-      setGrown(false)
-      return
-    }
+    if (!on || !fast) return
     let timer: ReturnType<typeof setTimeout> | undefined
     const check = () => {
       clearTimeout(timer)
@@ -41,7 +41,8 @@ export function useMapGrown(on: boolean): boolean {
       setGrown(mapGrows(true, GROWS_FROM_KMH, untouched))
       if (untouched < UNTOUCHED_MS) timer = setTimeout(check, UNTOUCHED_MS - untouched)
     }
-    check()
+    const untouched = performance.now() - lastUse
+    timer = setTimeout(check, Math.max(0, UNTOUCHED_MS - untouched))
     usedListeners.add(check)
     return () => {
       clearTimeout(timer)

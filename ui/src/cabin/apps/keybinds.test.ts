@@ -176,39 +176,17 @@ describe('global previous/next keybinds across all built-in multimedia apps', ()
     vi.stubGlobal('window', { chrome: { webview: { postMessage: (message: PageMessage) => posted.push(message) } } })
 
     const { keybinds: makeKeybinds } = await import('./keybinds')
-    const { appleMusicPlayer } = await import('./music/pauseWithGame')
+    const { ALL_CABIN_PLAYERS: allPlayers } = await import('./media/players')
     const { useAppleMusic } = await import('./music/appleMusic')
-    const { playerAppPlayer } = await import('./player/pauseWithGame')
     const { usePlayer } = await import('./player/player')
-    const { neteasePlayer } = await import('./netease/pauseWithGame')
     const { useNetease } = await import('./netease/netease')
-    const { qqmusicPlayer } = await import('./qqmusic/pauseWithGame')
     const { useQqmusic } = await import('./qqmusic/qqmusic')
-    const { ximalayaPlayer } = await import('./ximalaya/pauseWithGame')
     const { useXimalaya } = await import('./ximalaya/ximalaya')
-    const { bilibiliPlayer } = await import('./bilibili/pauseWithGame')
     const { useBilibili } = await import('./bilibili/bilibili')
-    const { douyinPlayer } = await import('./douyin/pauseWithGame')
     const { useDouyin } = await import('./douyin/douyin')
-    const { hongguoPlayer } = await import('./hongguo/pauseWithGame')
     const { useHongguo } = await import('./hongguo/hongguo')
-    const { youtubePlayer } = await import('./youtube/pauseWithGame')
     const { useYouTube } = await import('./youtube/youtube')
-    const { safariPlayer } = await import('./safari/pauseWithGame')
     const { receivePlaying: receiveSafariPlaying } = await import('./safari/safari')
-
-    const allPlayers = [
-      youtubePlayer,
-      neteasePlayer,
-      qqmusicPlayer,
-      bilibiliPlayer,
-      ximalayaPlayer,
-      douyinPlayer,
-      hongguoPlayer,
-      appleMusicPlayer,
-      playerAppPlayer,
-      safariPlayer,
-    ]
     const binds = makeKeybinds(allPlayers)
 
     const clearAll = () => {

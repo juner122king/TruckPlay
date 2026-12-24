@@ -1,4 +1,4 @@
-import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { type CSSProperties, lazy, type ReactNode, Suspense, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { isInHost, postToHost } from '../../shared/host'
 import { cursorArea } from './cursorArea'
 import { useLook, useLookChanges, useOemStrip, useScreenProfile } from '../state/hooks'
@@ -6,16 +6,17 @@ import { usePreparedIcons } from '../state/looks'
 import { frameInsets, NO_INSETS, OEM_STRIPS } from '../state/oem'
 import { RETURN_BUTTON_SIZE, returnButtonCentre } from '../state/screen'
 import { textScale } from '../state/textSize'
-import { Player } from '../apps/youtube/Player'
-import { BilibiliPlayer } from '../apps/bilibili/Player'
-import { DouyinPlayer } from '../apps/douyin/Player'
-import { HongguoPlayer } from '../apps/hongguo/Player'
-import { PlayerVideo } from '../apps/player/VideoPlayer'
 import { useYouTube } from '../apps/youtube/youtube'
 import { useDouyin } from '../apps/douyin/douyin'
 import { useHongguo } from '../apps/hongguo/hongguo'
 import { useBilibili } from '../apps/bilibili/bilibili'
 import { usePlayer } from '../apps/player/player'
+
+const Player = lazy(() => import('../apps/youtube/Player').then((m) => ({ default: m.Player })))
+const BilibiliPlayer = lazy(() => import('../apps/bilibili/Player').then((m) => ({ default: m.BilibiliPlayer })))
+const DouyinPlayer = lazy(() => import('../apps/douyin/Player').then((m) => ({ default: m.DouyinPlayer })))
+const HongguoPlayer = lazy(() => import('../apps/hongguo/Player').then((m) => ({ default: m.HongguoPlayer })))
+const PlayerVideo = lazy(() => import('../apps/player/VideoPlayer').then((m) => ({ default: m.PlayerVideo })))
 import { holeMask, onlyHole, usePageHole } from '../apps/safari/hole'
 import { Keyboard } from '../keyboard/Keyboard'
 import { useCabin, useLive } from '../state/store'
@@ -77,6 +78,9 @@ export function Shell({ children, overlay, entering = false }: ShellProps) {
   useLayoutEffect(() => {
     document.documentElement.style.setProperty('--text-scale', String(textScale(textSize)))
   }, [textSize])
+  useLayoutEffect(() => {
+    document.documentElement.toggleAttribute('data-lite', liteMode)
+  }, [liteMode])
 
   // Handed to the truck (the sidebar's truck button, or the W shortcut): CarPlay shrinks into WestPlay's
   // button and the truck's own screen shows; the button grows it back.
@@ -100,6 +104,15 @@ export function Shell({ children, overlay, entering = false }: ShellProps) {
   const pageCovers = usePageHole((state) => state.covers)
   const hole = ytHole ?? dyHole ?? hgHole ?? biliHole ?? playerHole ?? pageHole
   const covers = useMemo(() => (pageHole ? Object.values(pageCovers) : []), [pageHole, pageCovers])
+  const inHost = isInHost()
+  const carplayMask = useMemo(
+    () => (hole && !watching && inHost ? holeMask(hole, covers) : undefined),
+    [hole, watching, inHost, covers],
+  )
+  const pageShadowMask = useMemo(
+    () => (pageHole && hole === pageHole && !watching && !truckScreen && inHost ? onlyHole(pageHole) : undefined),
+    [pageHole, hole, watching, truckScreen, inHost],
+  )
   // Over a video full screen, pointing at the left edge brings the sidebar back (shell/sidebarPeek.ts).
   const carplay = useRef<HTMLDivElement>(null)
   const peek = useSidebarPeek(watching, carplay)
@@ -146,7 +159,7 @@ export function Shell({ children, overlay, entering = false }: ShellProps) {
         className={`carplay${truckScreen ? ' handed-over' : ''}${watching ? ' watching' : ''}${watching && holdSidebar ? ' hold-sidebar' : ''}${peek ? ' peek-sidebar' : ''}`}
         style={{
           transformOrigin: `${button.x - insets.left}px ${button.y}px`,
-          ...(hole && !watching && isInHost() ? holeMask(hole, covers) : {}),
+          ...carplayMask,
         }}
         aria-hidden={truckScreen}
       >
@@ -154,11 +167,15 @@ export function Shell({ children, overlay, entering = false }: ShellProps) {
         <div className={entering ? 'carplay-content entering' : 'carplay-content'}>
           <Sidebar />
           {children}
-          <Player />
-          <BilibiliPlayer />
-          <DouyinPlayer />
-          <HongguoPlayer />
-          <PlayerVideo />
+          {watching && (
+            <Suspense fallback={null}>
+              {ytWatching && <Player />}
+              {biliWatching && <BilibiliPlayer />}
+              {dyWatching && <DouyinPlayer />}
+              {hgWatching && <HongguoPlayer />}
+              {playerWatching && <PlayerVideo />}
+            </Suspense>
+          )}
           <Keyboard />
           <NotificationBanner />
           <IncomingCallBanner />
@@ -168,8 +185,8 @@ export function Shell({ children, overlay, entering = false }: ShellProps) {
       </div>
       {/* The shadows of what's drawn over Safari's page (the keyboard, a menu), falling on the page where it shows
           through: the cab is cut away there, its own shadows with it (apps/safari/hole.ts). */}
-      {pageHole && hole === pageHole && !watching && !truckScreen && isInHost() && (
-        <div className="page-shadows" style={onlyHole(pageHole)} aria-hidden>
+      {pageShadowMask && (
+        <div className="page-shadows" style={pageShadowMask} aria-hidden>
           {Object.entries(pageCovers).map(
             ([key, cover]) =>
               cover.shadow && (

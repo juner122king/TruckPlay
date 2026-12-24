@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   type BottomBarTone,
   type ClusterState,
@@ -9,6 +10,7 @@ import {
   resolveBottomBarTones,
   speedUnit,
   speedValue,
+  useClusterStore,
 } from '../state/clusterStore'
 import {
   AdBlueGlyph,
@@ -60,13 +62,17 @@ function readBottomBarValues(state: ClusterState) {
     clockMin,
     cruiseVal,
     airTenths,
-    airRaw,
     waterRounded,
     adbluePct,
-    tones,
+    toneFuel: tones.fuel,
+    toneAdblue: tones.adblue,
+    toneAir: tones.air,
+    toneWater: tones.water,
     weatherKind,
   }
 }
+
+type BottomBarValues = ReturnType<typeof readBottomBarValues>
 
 function areBottomBarPropsEqual(prev: Props, next: Props): boolean {
   const a = readBottomBarValues(prev.state)
@@ -83,25 +89,25 @@ function areBottomBarPropsEqual(prev: Props, next: Props): boolean {
     a.airTenths === b.airTenths &&
     a.waterRounded === b.waterRounded &&
     a.adbluePct === b.adbluePct &&
-    a.tones.fuel === b.tones.fuel &&
-    a.tones.adblue === b.tones.adblue &&
-    a.tones.air === b.tones.air &&
-    a.tones.water === b.tones.water &&
+    a.toneFuel === b.toneFuel &&
+    a.toneAdblue === b.toneAdblue &&
+    a.toneAir === b.toneAir &&
+    a.toneWater === b.toneWater &&
     a.weatherKind === b.weatherKind
   )
 }
 
-export const BottomBar = memo(function BottomBar({ state }: Props) {
-  const v = readBottomBarValues(state)
+function BottomBarContent({ v }: { v: BottomBarValues }) {
   const odoVal =
     v.odoRounded >= 0 ? (v.mph ? `${v.odoRounded.toLocaleString()} mi` : `${v.odoRounded.toLocaleString()} km`) : '—'
   const clock = formatClock(v.clockMin, 0)
   const cruise = v.cruiseVal >= 0 ? `${v.cruiseVal} ${speedUnit(v.mph)}` : null
-  const airFormatted = v.airTenths >= 0 ? formatPressure(v.airRaw, v.mph) : null
+  const airFormatted =
+    v.airTenths >= 0 ? formatPressure(v.mph ? v.airTenths / 10 : v.airTenths / 0.689476, v.mph) : null
   const waterFormatted = v.waterRounded !== -999 ? formatTemperature(v.waterRounded, v.mph) : null
 
-  const fuelSvgClass = `cl-bar-svg cl-bar-svg-${v.tones.fuel}`
-  const fuelValClass = valueToneClass('cl-bar-strong', v.tones.fuel)
+  const fuelSvgClass = `cl-bar-svg cl-bar-svg-${v.toneFuel}`
+  const fuelValClass = valueToneClass('cl-bar-strong', v.toneFuel)
 
   if (v.barStyle === 'minimal') {
     return (
@@ -140,7 +146,7 @@ export const BottomBar = memo(function BottomBar({ state }: Props) {
             aria-valuemax={100}
           >
             <div
-              className={`cl-bar-meter-fill cl-fill-${v.tones.fuel}`}
+              className={`cl-bar-meter-fill cl-fill-${v.toneFuel}`}
               style={{
                 transform: `scaleX(${(v.fuelPct / 100).toFixed(4)})`,
               }}
@@ -153,8 +159,8 @@ export const BottomBar = memo(function BottomBar({ state }: Props) {
           <>
             <span className="cl-bar-sep cl-bar-secondary" aria-hidden="true" />
             <span className="cl-bar-item cl-bar-secondary" title="AdBlue">
-              <AdBlueGlyph className={`cl-bar-svg cl-bar-svg-${v.tones.adblue}`} />
-              <span className={valueToneClass('cl-bar-val', v.tones.adblue)}>{v.adbluePct}%</span>
+              <AdBlueGlyph className={`cl-bar-svg cl-bar-svg-${v.toneAdblue}`} />
+              <span className={valueToneClass('cl-bar-val', v.toneAdblue)}>{v.adbluePct}%</span>
             </span>
           </>
         )}
@@ -163,8 +169,8 @@ export const BottomBar = memo(function BottomBar({ state }: Props) {
           <>
             <span className="cl-bar-sep cl-bar-secondary" aria-hidden="true" />
             <span className="cl-bar-item cl-bar-secondary" title={v.zh ? '制动气压' : 'Brake Air Pressure'}>
-              <AirPressureGlyph className={`cl-bar-svg cl-bar-svg-${v.tones.air}`} />
-              <span className={valueToneClass('cl-bar-val', v.tones.air)}>
+              <AirPressureGlyph className={`cl-bar-svg cl-bar-svg-${v.toneAir}`} />
+              <span className={valueToneClass('cl-bar-val', v.toneAir)}>
                 {airFormatted.value} {airFormatted.unit}
               </span>
             </span>
@@ -175,8 +181,8 @@ export const BottomBar = memo(function BottomBar({ state }: Props) {
           <>
             <span className="cl-bar-sep cl-bar-secondary" aria-hidden="true" />
             <span className="cl-bar-item cl-bar-secondary" title={v.zh ? '冷却液温度' : 'Coolant Temperature'}>
-              <CoolantTempGlyph className={`cl-bar-svg cl-bar-svg-${v.tones.water}`} />
-              <span className={valueToneClass('cl-bar-val', v.tones.water)}>
+              <CoolantTempGlyph className={`cl-bar-svg cl-bar-svg-${v.toneWater}`} />
+              <span className={valueToneClass('cl-bar-val', v.toneWater)}>
                 {waterFormatted.value}
                 {waterFormatted.unit}
               </span>
@@ -201,4 +207,14 @@ export const BottomBar = memo(function BottomBar({ state }: Props) {
       </div>
     </footer>
   )
+}
+
+export const BottomBar = memo(function BottomBar({ state }: Props) {
+  return <BottomBarContent v={readBottomBarValues(state)} />
 }, areBottomBarPropsEqual)
+
+/** Store-connected bottom bar that only re-renders when quantized fuel/clock/pressure/temp values change. */
+export const LiveBottomBar = memo(function LiveBottomBar() {
+  const v = useClusterStore(useShallow(readBottomBarValues))
+  return <BottomBarContent v={v} />
+})

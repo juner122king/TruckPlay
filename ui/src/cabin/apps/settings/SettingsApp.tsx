@@ -16,10 +16,10 @@ import {
   setEngine,
   setPageColour,
   setTabBar,
+  timeframeName,
   timeframeStart,
   useSafari,
 } from '../safari/safari'
-import { timeframeName } from '../safari/SafariApp'
 import { DASHBOARD_WIDGETS, type DashboardWidget, useCabin, useLive } from '../../state/store'
 import { useSimulation } from '../../state/simulation'
 import { MAP_UI_SIZES, MAP_ZOOM_INTENSITIES } from '../../maps/camera'

@@ -53,13 +53,15 @@ export function Dashboard() {
  * has been on the screen; shrunk back, it's made just what shows again.
  */
 function useGrowth(grown: boolean): Growth {
+  const [prevGrown, setPrevGrown] = useState(grown)
   const [growth, setGrowth] = useState<Growth>('rest')
-  useEffect(() => {
+  if (grown !== prevGrown) {
+    setPrevGrown(grown)
     setGrowth((now) => {
       if (grown) return now === 'rest' ? 'wide' : now === 'shrinking' ? 'grown' : now
       return now === 'grown' ? 'shrinking' : now === 'wide' ? 'rest' : now
     })
-  }, [grown])
+  }
   useEffect(() => {
     if (growth === 'wide') {
       // Two frames: the whole width laid out, the map drawn at it and shown, before the move starts from there.

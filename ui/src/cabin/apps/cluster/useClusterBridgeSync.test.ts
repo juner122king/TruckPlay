@@ -523,4 +523,64 @@ describe('cluster audio-only media sync and timeline anchoring', () => {
     expect(clusterMediaEquivalent(base, { ...base, loading: true })).toBe(false)
     expect(clusterMediaEquivalent(base, { ...base, rate: 1.5 })).toBe(false)
   })
+
+  it('populates roadName, nextSpeedLimit, speedCameraDistance, and speedCameraLimit on clusterNav', () => {
+    let clock = 1_000
+    const posted: Array<{ type: string; data?: unknown }> = []
+    const cameras = [{ x: 0, y: 0, z: -180, heading: 0, reverse: false }]
+    const stop = startClusterBridgeSync({
+      inHost: () => true,
+      post: (msg) => posted.push(msg as { type: string; data?: unknown }),
+      now: () => clock,
+      getSpeedCameras: () => cameras,
+    })
+
+    useLive.setState({
+      mph: false,
+      chosenLanguage: 'en_us',
+      telemetry: makeTelemetry({
+        x: 0,
+        y: 0,
+        z: 0,
+        heading: 0,
+        speed: 25, // 90 km/h
+        navigationSpeedLimit: 25, // 90 km/h
+        navigationDistance: 1000,
+        navigationTime: 60,
+        localScale: 1,
+      }),
+      route: {
+        id: 7,
+        nodes: [
+          { position: [0, 0], forward: [0, -1] },
+          { position: [0, -500], forward: [0, -1] },
+          { position: [0, -1000], forward: [0, -1] },
+        ],
+        distances: [1000, 500, 0],
+        heights: [0, 0, 0],
+        paths: new Map(),
+        shifts: new Map(),
+        maneuvers: [{ node: 1, turn: 'right', angle: 90, exit: null }],
+        laneHints: [],
+        speedLimits: [{ span: 0, t: 0.4, x: 0, z: -200, limitMps: 13.89, nativeValue: 50, nativeMph: false }],
+      },
+      routeNext: 0,
+    })
+    useCabin.setState({ clusterSettings: { ...DEFAULT_CLUSTER_SETTINGS, enabled: true } })
+
+    const navPosts = posted.filter((m) => m.type === 'clusterNav')
+    expect(navPosts.length).toBeGreaterThanOrEqual(1)
+    const snap = navPosts.at(-1)?.data as Record<string, unknown>
+    expect(snap).toMatchObject({
+      active: true,
+      turn: 'right',
+      speedCameraDistance: 180,
+      speedCameraLimit: 25,
+    })
+    expect(typeof snap.roadName).toBe('string')
+    expect((snap.roadName as string).length).toBeGreaterThan(0)
+    expect(snap.nextSpeedLimit).toBeCloseTo(13.89, 2)
+
+    stop()
+  })
 })

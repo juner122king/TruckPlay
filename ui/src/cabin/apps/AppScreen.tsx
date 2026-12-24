@@ -1,12 +1,12 @@
 import { lazy, startTransition, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useAppIcon } from '../state/hooks'
-import { MapView } from '../dashboard/MapView'
 import { type AppId, APPS } from '../state/apps'
 import { useLaunchStyle, whenTransitionEnds } from '../state/launch'
 import { useLanguage, useText } from '../state/text'
 import { isCopied, noteOpened, openedBefore, saveCopy, savedCopy } from './launchCopies'
 import './apps.css'
 
+const MapView = lazy(() => import('../dashboard/MapView').then((m) => ({ default: m.MapView })))
 const MusicApp = lazy(() => import('./music/MusicApp').then((m) => ({ default: m.MusicApp })))
 const PlayerApp = lazy(() => import('./player/PlayerApp').then((m) => ({ default: m.PlayerApp })))
 const SafariApp = lazy(() => import('./safari/SafariApp').then((m) => ({ default: m.SafariApp })))

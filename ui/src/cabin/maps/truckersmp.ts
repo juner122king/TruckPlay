@@ -120,16 +120,30 @@ function union(a: Area, b: Area): Area {
   return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]
 }
 
-async function read(url: string): Promise<unknown> {
-  const answer = await fetch(url, { cache: 'no-store' })
-  if (!answer.ok) throw new Error(`${answer.status}`)
-  return answer.json()
+const FETCH_TIMEOUT_MS = 10_000
+
+async function read(url: string, signal?: AbortSignal): Promise<unknown> {
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  if (signal) {
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  }
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
+  try {
+    const answer = await fetch(url, { cache: 'no-store', signal: controller.signal })
+    if (!answer.ok) throw new Error(`${answer.status}`)
+    return await answer.json()
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
 }
 
 /** The servers up for the game `game` (`null`: either's): each one's id (as TruckersMP's SDK names it) and its
  * map number in the feed. ETS2's ProMods servers are ETS2's (the list calls their game `promods`). */
-async function servers(game: 'ets2' | 'ats' | null): Promise<{ id: number; map: number }[]> {
-  const answer = (await read(SERVERS)) as {
+async function servers(game: 'ets2' | 'ats' | null, signal?: AbortSignal): Promise<{ id: number; map: number }[]> {
+  const answer = (await read(SERVERS, signal)) as {
     servers?: { id?: unknown; map?: unknown; status?: unknown; game?: unknown }[]
   }
   const games = game === 'ats' ? ['ats'] : game === 'ets2' ? ['ets2', 'promods'] : null
@@ -153,25 +167,44 @@ function keepPath() {
   while (path.length && at - path[0].at > PATH_KEPT_MS) path.shift()
 }
 
-const readArea = async (map: number, area: Area) => readFeed(await read(`${FEED}?${areaQuery(area)}&server=${map}`))
+const readArea = async (map: number, area: Area, signal?: AbortSignal) =>
+  readFeed(await read(`${FEED}?${areaQuery(area)}&server=${map}`, signal))
 
 function truckNow(): { x: number; z: number } | null {
   const telemetry = useLive.getState().telemetry
   return telemetry ? { x: telemetry.x, z: telemetry.z } : null
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 /** Reads TruckersMP's other players while the game runs under it, from now on. Returns the function that
  * stops it. */
 export function followTruckersMp(): () => void {
   let run = 0
+  let controller: AbortController | null = null
   const start = () => {
+    controller?.abort()
+    controller = new AbortController()
     const mine = ++run
-    void loop(() => mine === run)
+    void loop(() => mine === run, controller.signal)
   }
   const stop = () => {
     run++
+    controller?.abort()
+    controller = null
     useTruckersMp.setState({ server: null, self: null, tracks: new Map(), along: [], aheadAlong: [] })
   }
   if (useLive.getState().truckersmp) start()
@@ -194,11 +227,10 @@ function newestOf(read: readonly FeedPlayer[], fallback: number): number {
 }
 
 /** Finds the player's server, then reads what's shown every second, while `going()`. */
-async function loop(going: () => boolean) {
+async function loop(going: () => boolean, signal: AbortSignal) {
   let misses = 0
   let tick = 0
   let lastRead = performance.now()
-  const before = new Map<number, OtherPlayer>()
   const beforeAlong = new Map<number, OtherPlayer>()
   const beforeAhead = new Map<number, OtherPlayer>()
   const keep = (map: Map<number, OtherPlayer>, players: OtherPlayer[]) => {
@@ -221,7 +253,7 @@ async function loop(going: () => boolean) {
       if (server === null) {
         let found: { server: number; self: number | null } | null = null
         let ambiguous = false
-        const up = await servers(useLive.getState().truckersmpGame)
+        const up = await servers(useLive.getState().truckersmpGame, signal)
         if (!going()) return
         // Named by the SDK: no need to look for the player's truck.
         const match = sdk ? up.find((each) => each.id === sdk.server) : undefined
@@ -235,7 +267,7 @@ async function loop(going: () => boolean) {
           const fits: { server: number; self: number }[] = []
           for (const { map } of up) {
             if (!going()) return
-            const mine = selfOnPath(await readArea(map, around(truck, AROUND_TRUCK)), path)
+            const mine = selfOnPath(await readArea(map, around(truck, AROUND_TRUCK), signal), path)
             if (mine) fits.push({ server: map, self: mine.player.id })
           }
           if (fits.length === 1) found = fits[0]
@@ -243,7 +275,7 @@ async function loop(going: () => boolean) {
         }
         if (!going()) return
         if (!found) {
-          await sleep(ambiguous ? AMBIGUOUS_AGAIN_MS : LOOK_AGAIN_MS)
+          await sleep(ambiguous ? AMBIGUOUS_AGAIN_MS : LOOK_AGAIN_MS, signal)
           continue
         }
         useTruckersMp.setState(found)
@@ -255,7 +287,7 @@ async function loop(going: () => boolean) {
       // the surroundings, now and then.
       if (truck && (view || tick % ALONE_EVERY === 0)) {
         const area = view ? union(view, around(truck, AROUND_TRUCK)) : around(truck, AROUND_TRUCK)
-        const shown = await readArea(server, area)
+        const shown = await readArea(server, area, signal)
         if (!going()) return
         // The player's own number, from this read (it may change as they join again), left out of the others.
         const others = sdk ? { local: sdk.local, others: sdk.players.map(([id]) => id) } : null
@@ -267,7 +299,6 @@ async function loop(going: () => boolean) {
         const near = named !== null || (mine !== undefined && (path.length === 0 || pathDistance(mine, path) !== null))
         misses = near ? 0 : misses + 1
         if (misses >= SELF_MISSES) {
-          before.clear()
           beforeAlong.clear()
           beforeAhead.clear()
           useTruckersMp.setState({ server: null, self: null, tracks: new Map(), along: [], aheadAlong: [] })
@@ -284,24 +315,28 @@ async function loop(going: () => boolean) {
         lastRead = performance.now()
       }
       if (corridor && tick % CORRIDOR_EVERY === 0) {
-        const along = otherPlayers(await readArea(server, corridor), useTruckersMp.getState().self, beforeAlong)
+        const along = otherPlayers(await readArea(server, corridor, signal), useTruckersMp.getState().self, beforeAlong)
         if (!going()) return
         keep(beforeAlong, along)
         // Still the route offered (another may have been picked meanwhile).
         if (useTruckersMp.getState().corridor === corridor) useTruckersMp.setState({ along })
       } else if (!corridor && ahead && tick % CORRIDOR_EVERY === 0) {
-        const aheadAlong = otherPlayers(await readArea(server, ahead), useTruckersMp.getState().self, beforeAhead)
+        const aheadAlong = otherPlayers(
+          await readArea(server, ahead, signal),
+          useTruckersMp.getState().self,
+          beforeAhead,
+        )
         if (!going()) return
         keep(beforeAhead, aheadAlong)
         if (useTruckersMp.getState().ahead) useTruckersMp.setState({ aheadAlong })
       }
     } catch {
+      if (!going()) return
       // The feed unreachable for now: tried again next time, the last read kept a while meanwhile.
       if (performance.now() - lastRead > KEEP_LAST_READ_MS) {
-        before.clear()
         useTruckersMp.setState({ tracks: new Map() })
       }
     }
-    await sleep(READ_EVERY_MS)
+    await sleep(READ_EVERY_MS, signal)
   }
 }

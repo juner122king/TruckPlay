@@ -1275,3 +1275,12 @@ button.ob-row:active {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* Lite mode: pause decorative 3D screen float animation and disable banner backdrop blur. */
+.cp-window[data-lite] .ts-bezel {
+  animation: none;
+}
+
+.cp-window[data-lite] .ts-banner {
+  background: rgb(24 25 30 / 0.94);
+}

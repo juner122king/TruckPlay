@@ -1,14 +1,45 @@
-import { useEffect, useMemo, useRef } from 'react'
-import { useShallow } from 'zustand/react/shallow'
+import { useEffect, useMemo, useState } from 'react'
 import { roadSpeed } from '../../shared/format'
 import { useLive } from '../state/store'
 import { useText } from '../state/text'
 import {
   createSpeedLimitBaseline,
   resolveStableSpeedLimit,
+  type SpeedLimitBaselineState,
   type SpeedLimitSnapshot,
   upcomingSpeedLimitFor,
 } from './upcomingSpeedLimit'
+
+function sameSnapshot(a: SpeedLimitSnapshot | null, b: SpeedLimitSnapshot | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.key === b.key &&
+    a.limit === b.limit &&
+    a.direction === b.direction &&
+    a.distanceText === b.distanceText &&
+    a.overspeed === b.overspeed &&
+    a.urgent === b.urgent
+  )
+}
+
+function computeSnapshot(
+  enabled: boolean,
+  decimal: string,
+  state: ReturnType<typeof useLive.getState>,
+  baselineState: SpeedLimitBaselineState,
+  prevKey: string | null,
+  prevTargetLimit: number | null,
+  nowMs: number,
+): SpeedLimitSnapshot | null {
+  if (!enabled || !state.route?.speedLimits?.length || !state.telemetry) {
+    resolveStableSpeedLimit(baselineState, null, 0, null, nowMs)
+    return null
+  }
+  const rawLimit = roadSpeed(state.telemetry.navigationSpeedLimit, state.mph)
+  const baseline = resolveStableSpeedLimit(baselineState, state.route.id, rawLimit, prevTargetLimit, nowMs)
+  return upcomingSpeedLimitFor(state.route, state.routeNext, state.telemetry, decimal, state.mph, prevKey, baseline)
+}
 
 /** Quantized hook returning the active upcoming speed limit pill state (drops and increases) with hysteresis. */
 export function useUpcomingSpeedLimit(enabled = true): {
@@ -16,42 +47,49 @@ export function useUpcomingSpeedLimit(enabled = true): {
   american: boolean
 } {
   const { decimal } = useText()
-  const prevKeyRef = useRef<string | null>(null)
-  const prevTargetLimitRef = useRef<number | null>(null)
-  const baselineRef = useRef(createSpeedLimitBaseline())
+  const american = useLive((state) => (state.game ?? state.truckersmpGame) === 'ats')
 
-  const { american, route, routeNext, telemetry, mph } = useLive(
-    useShallow((state) => ({
-      american: (state.game ?? state.truckersmpGame) === 'ats',
-      route: enabled ? state.route : null,
-      routeNext: enabled ? state.routeNext : 0,
-      telemetry: enabled ? state.telemetry : null,
-      mph: state.mph,
-    })),
-  )
-
-  const snapshot = useMemo(() => {
-    if (!enabled || !route?.speedLimits?.length || !telemetry) {
-      return null
-    }
-    const rawLimit = roadSpeed(telemetry.navigationSpeedLimit, mph)
-    const baseline = resolveStableSpeedLimit(
-      baselineRef.current,
-      route.id,
-      rawLimit,
-      prevTargetLimitRef.current,
-      Date.now(),
-    )
-    return upcomingSpeedLimitFor(route, routeNext, telemetry, decimal, mph, prevKeyRef.current, baseline)
-  }, [enabled, route, routeNext, telemetry, decimal, mph])
+  const [snapshot, setSnapshot] = useState<SpeedLimitSnapshot | null>(() => {
+    const state = useLive.getState()
+    if (!enabled || !state.route?.speedLimits?.length || !state.telemetry) return null
+    const rawLimit = roadSpeed(state.telemetry.navigationSpeedLimit, state.mph)
+    return upcomingSpeedLimitFor(state.route, state.routeNext, state.telemetry, decimal, state.mph, null, rawLimit)
+  })
 
   useEffect(() => {
-    if (!enabled || !route?.speedLimits?.length || !telemetry) {
-      resolveStableSpeedLimit(baselineRef.current, null, 0, null, Date.now())
+    const baselineState = createSpeedLimitBaseline()
+    let prevKey: string | null = null
+    let prevTargetLimit: number | null = null
+    let cancelled = false
+
+    const sync = (state: ReturnType<typeof useLive.getState>) => {
+      const next = computeSnapshot(enabled, decimal, state, baselineState, prevKey, prevTargetLimit, Date.now())
+      prevKey = next?.key ?? null
+      prevTargetLimit = next?.limit ?? null
+      setSnapshot((cur) => (sameSnapshot(cur, next) ? cur : next))
     }
-    prevKeyRef.current = snapshot?.key ?? null
-    prevTargetLimitRef.current = snapshot?.limit ?? null
-  }, [enabled, route, telemetry, snapshot?.key, snapshot?.limit])
+
+    queueMicrotask(() => {
+      if (!cancelled) sync(useLive.getState())
+    })
+
+    const unsub = useLive.subscribe((state, prev) => {
+      if (
+        state.route === prev.route &&
+        state.routeNext === prev.routeNext &&
+        state.telemetry === prev.telemetry &&
+        state.mph === prev.mph
+      ) {
+        return
+      }
+      sync(state)
+    })
+
+    return () => {
+      cancelled = true
+      unsub()
+    }
+  }, [enabled, decimal])
 
   return useMemo(() => ({ snapshot, american }), [snapshot, american])
 }

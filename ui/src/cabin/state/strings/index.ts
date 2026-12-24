@@ -260,98 +260,6 @@ export interface Strings {
     /** Double-tapping a side of the player: "10 seconds". */
     seconds: (seconds: number) => string
   }
-  /** The Spotify app, in Spotify's own words: while its sign-in window is open on the PC; its tabs and the
-   * search pill's hint; Home's filters; what things are ("Playlist • Spotify"); the pages' words; Now
-   * Playing's; and the toasts of adding to Liked Songs or Your Library. */
-  spotify: {
-    finishOnPc: string
-    whatToPlay: string
-    home: string
-    library: string
-    browse: string
-    back: string
-    filters: { all: string; music: string; podcasts: string }
-    showAll: string
-    browseAll: string
-    recentSearches: string
-    clearRecent: string
-    forget: string
-    noResults: (query: string) => string
-    noResultsHint: string
-    topResult: string
-    songs: string
-    artists: string
-    playlists: string
-    albums: string
-    podcasts: string
-    kinds: { playlist: string; album: string; artist: string; show: string; liked: string; song: string }
-    songCount: (count: number) => string
-    /** A playlist's length: "2 hr 45 min", "38 min 12 sec". */
-    length: (seconds: number) => string
-    recents: string
-    gridView: string
-    listView: string
-    verified: string
-    follow: string
-    following: string
-    monthlyListeners: (count: string) => string
-    popular: string
-    discography: string
-    playingFrom: { playlist: string; album: string; artist: string; show: string; liked: string }
-    nowPlaying: string
-    queue: string
-    nextFrom: (name: string) => string
-    nextUp: string
-    /** Now Playing's words for the song (Spotify's Lyrics): none, not timed yet, and where they're from. */
-    lyrics: string
-    noLyrics: string
-    notSynced: string
-    lyricsFrom: (provider: string) => string
-    /** Now Playing's volume. */
-    volume: string
-    mute: string
-    unmute: string
-    /** Spotify didn't play what was asked for. */
-    cantPlay: string
-    /** Spotify didn't answer. */
-    failed: string
-    tryAgain: string
-    next: string
-    previous: string
-    shuffle: string
-    repeat: string
-    close: string
-    more: string
-    download: string
-    addToLiked: string
-    addToLibrary: string
-    added: string
-    removed: string
-    addedToLibrary: string
-    removedFromLibrary: string
-    /** Signing in (Spotify's "Log in"), up and out; the account's button. */
-    logIn: string
-    signUp: string
-    logOut: string
-    account: string
-    /** Signed out, at the foot: Spotify's banner for its preview. */
-    previewTitle: string
-    previewText: string
-    signUpFree: string
-    /** The log-in prompt, by what the player tried: to play, to save, to make a playlist. */
-    prompts: {
-      play: { title: string; text: string }
-      save: { title: string; text: string }
-      playlist: { title: string; text: string }
-    }
-    haveAccount: string
-    notNow: string
-    /** Your Library, signed out: Spotify's two first steps. */
-    firstPlaylist: { title: string; text: string; button: string }
-    firstPodcasts: { title: string; text: string; button: string }
-    /** The "E" of an explicit song. */
-    explicit: string
-  }
   /** The Music app (Apple Music), in Apple's own words: its tabs and search field; its pages' and sections'
    * words; what things are ("Album · Tarkan"); its buttons, Now Playing's and Up Next's; its sign-in, and the
    * toasts of favouriting and adding to the Library. */
@@ -446,76 +354,6 @@ export interface Strings {
     volume: string
     mute: string
     unmute: string
-  }
-  /** YouTube Music: WestPlay's own app, in the look of YouTube Music's tablet app. */
-  youtubeMusic: {
-    tabs: { home: string; explore: string; library: string; search: string }
-    searchHint: string
-    remove: string
-    more: string
-    play: string
-    shuffle: string
-    radio: string
-    save: string
-    saved: string
-    removed: string
-    inLibrary: string
-    like: string
-    dislike: string
-    /** The Song/Video switch. */
-    song: string
-    video: string
-    upNext: string
-    lyrics: string
-    related: string
-    playingFrom: string
-    noLyrics: string
-    shelves: {
-      playlists: string
-      songs: string
-      albums: string
-      artists: string
-      subscriptions: string
-      history: string
-    }
-    topResult: string
-    /** "1.2M subscribers" */
-    subscribers: (count: string) => string
-    signIn: string
-    signOut: string
-    account: string
-    /** While Google's sign-in window is open on the PC. */
-    finishOnPc: string
-    /** The Library, signed out. */
-    libraryPitch: { title: string; text: string }
-    /** The sign-in prompt, and why. */
-    promptTitle: string
-    promptFor: { library: string; like: string; save: string }
-    notNow: string
-    empty: string
-    noResults: string
-    cantPlay: string
-    failed: string
-    tryAgain: string
-    back: string
-    close: string
-    nowPlaying: string
-    pause: string
-    next: string
-    previous: string
-    repeat: string
-    /** An ad playing (YouTube Music's own, if one ever comes through). */
-    ad: string
-    /** A song's ⋮ and its choices, and what's said as they're made. */
-    moreActions: string
-    startRadio: string
-    playNext: string
-    addToQueue: string
-    goToAlbum: string
-    goToArtist: string
-    willPlayNext: string
-    addedToQueue: string
-    volume: string
   }
   /** The Weather app: where the truck is, the game's next change of weather and the roads. */
   weatherApp: {
@@ -1549,16 +1387,24 @@ const DEFAULT_APPS: Record<string, string> = {
   hongguo: '红果短剧',
 }
 
-/** The cabin's words in `language`. */
+const MERGED_STRINGS: Record<string, Strings> = Object.create(null)
+
+/** The cabin's words in `language` (cached per language for stable object references). */
 export function stringsFor(language: Language): Strings {
-  const base = STRINGS[language] ?? STRINGS[FALLBACK]
-  return {
-    ...base,
-    apps: {
-      ...DEFAULT_APPS,
-      ...base.apps,
-    },
+  const key = STRINGS[language] ? language : FALLBACK
+  let cached = MERGED_STRINGS[key]
+  if (!cached) {
+    const base = STRINGS[key]
+    cached = {
+      ...base,
+      apps: {
+        ...DEFAULT_APPS,
+        ...base.apps,
+      },
+    }
+    MERGED_STRINGS[key] = cached
   }
+  return cached
 }
 
 /** The languages there are words for. */

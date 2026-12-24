@@ -48,7 +48,13 @@ import './companion.css'
 import { defaultMapAddress, GAME_KINDS, GAME_SHORT_NAMES, type GameCheck, type SetupState, setupState } from './setup'
 import { FILES_BASE, useCustomizations } from './customize'
 import { type Offer, useUpdateOffer } from './update'
-import { type HostStatus, useHostStatus } from './useHostStatus'
+import {
+  type HostStatus,
+  useConnectHostStatus,
+  useHostStatus,
+  useHostStatusSelector,
+  useStableHostStatus,
+} from './useHostStatus'
 import { useKeyName } from './keys'
 import { DEFAULT_KEY, type SettingsState, useSettings } from './useSettings'
 
@@ -58,7 +64,7 @@ import { DEFAULT_KEY, type SettingsState, useSettings } from './useSettings'
  * management sections (`map`, `accounts`, `preferences`, `support`) expand into a wide two-column layout.
  */
 export function Companion() {
-  const status = useHostStatus()
+  useConnectHostStatus()
   const settings = useSettings()
   const [setup, setSetup] = useState<SetupState | null>(null)
   const [setupError, setSetupError] = useState<string | null>(null)
@@ -86,16 +92,14 @@ export function Companion() {
     }
   }, [])
   useShowWhenReady(setup !== null || setupError !== null)
-  const [gameStopped, closeGameStopped] = useGameStopped(status)
 
   const cw = companionWords(chosenLanguage(settings.settings?.language, setup?.language ?? null))
-  const over = gameStopped && <GameStoppedSheet cw={cw} close={closeGameStopped} />
+  const over = <GameStoppedOverlay cw={cw} />
   const content = !setup ? (
     <div className="cp-blank">{setupError ?? ''}</div>
   ) : !setup.finished && !tutorial ? (
-    <Onboarding
+    <OnboardingHost
       initial={setup}
-      status={status}
       settings={settings}
       onFinished={(start) => {
         setupState()
@@ -108,7 +112,6 @@ export function Companion() {
     <Room
       setup={setup}
       refreshSetup={() => setupState().then(setSetup, () => {})}
-      status={status}
       settings={settings}
       tutorial={tutorial}
       tutorialDone={() => {
@@ -119,7 +122,33 @@ export function Companion() {
     />
   )
 
-  return <WindowChrome labels={cw.window}>{content}</WindowChrome>
+  const lite = settings.settings?.graphics.performance === 'lite'
+  return (
+    <WindowChrome labels={cw.window} lite={lite}>
+      {content}
+    </WindowChrome>
+  )
+}
+
+function GameStoppedOverlay({ cw }: { cw: CompanionWords }) {
+  const status = useStableHostStatus()
+  const [gameStopped, closeGameStopped] = useGameStopped(status)
+  return gameStopped ? <GameStoppedSheet cw={cw} close={closeGameStopped} /> : null
+}
+
+function OnboardingHost({
+  initial,
+  settings,
+  onFinished,
+  over,
+}: {
+  initial: SetupState
+  settings: SettingsState
+  onFinished: (start: 'lesson' | 'launch' | null) => void
+  over: ReactNode
+}) {
+  const status = useHostStatus()
+  return <Onboarding initial={initial} status={status} settings={settings} onFinished={onFinished} over={over} />
 }
 
 const NON_DRAG_SELECTOR =
@@ -138,7 +167,15 @@ const RESIZE_HANDLES: { dir: ResizeDirection; className: string }[] = [
 
 /** Frameless rounded glass window shell: top-right glass minimize/close buttons, drag-anywhere on empty spots
  * or the top edge, and thin edge handles for resizing. */
-function WindowChrome({ labels, children }: { labels: CompanionWords['window']; children: ReactNode }) {
+function WindowChrome({
+  labels,
+  lite = false,
+  children,
+}: {
+  labels: CompanionWords['window']
+  lite?: boolean
+  children: ReactNode
+}) {
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || !event.isPrimary) return
     const target = event.target instanceof Element ? event.target : null
@@ -147,7 +184,7 @@ function WindowChrome({ labels, children }: { labels: CompanionWords['window']; 
   }
 
   return (
-    <div className="cp-window" onPointerDown={onPointerDown}>
+    <div className="cp-window" data-lite={lite ? '' : undefined} onPointerDown={onPointerDown}>
       {children}
       <div className="cp-win-controls">
         <button
@@ -218,7 +255,6 @@ const ARRIVE_MS = 1300
 function Room({
   setup,
   refreshSetup,
-  status,
   settings,
   tutorial = null,
   tutorialDone,
@@ -226,7 +262,6 @@ function Room({
 }: {
   setup: SetupState
   refreshSetup: () => void
-  status: HostStatus | null
   settings: SettingsState
   tutorial?: 'lesson' | 'launch' | null
   tutorialDone?: () => void
@@ -244,8 +279,9 @@ function Room({
   const showScreen = phase === 'lesson' || phase === 'launch' || section === 'overview' || section === 'cabin'
   const interactionKey = settings.settings?.interaction.key ?? DEFAULT_KEY
   const held = useHeldKey(interactionKey, settings.settings?.interaction.mode ?? 'hold', phase === 'lesson')
+  const gameRunning = useHostStatusSelector((s) => Boolean(s?.gameConnected))
   const demo = useDemo({
-    gameRunning: Boolean(status?.gameConnected),
+    gameRunning,
     canHibernate: phase === 'room',
     active: showScreen,
   })
@@ -256,7 +292,8 @@ function Room({
   const [cursor, setCursor] = useState<{ x: number; y: number; pressing: boolean } | null>(null)
   const [checks, setChecks] = useState<Record<string, GameCheck>>({})
   const checked = useCallback((dir: string, check: GameCheck) => setChecks((known) => ({ ...known, [dir]: check })), [])
-  const signedIn = useSignedIn(status)
+  const stableStatus = useStableHostStatus()
+  const signedIn = useSignedIn(stableStatus)
   const [uninstalling, setUninstalling] = useState(false)
   const [choosingLanguage, setChoosingLanguage] = useState(false)
   const [mobileWebUiOpen, setMobileWebUiOpen] = useState(false)
@@ -267,6 +304,15 @@ function Room({
   const offered = useRef<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const arrived = useRef(performance.now() + ARRIVE_MS)
+  const leaveTimerRef = useRef<number | null>(null)
+  const rebootTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (leaveTimerRef.current !== null) window.clearTimeout(leaveTimerRef.current)
+      if (rebootTimerRef.current !== null) window.clearTimeout(rebootTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => setArrivedPose(true))
@@ -307,7 +353,11 @@ function Room({
     cursor: setCursor,
     reboot: () => {
       send({ type: 'power', on: false })
-      window.setTimeout(() => send({ type: 'power', on: true }), 450)
+      if (rebootTimerRef.current !== null) window.clearTimeout(rebootTimerRef.current)
+      rebootTimerRef.current = window.setTimeout(() => {
+        rebootTimerRef.current = null
+        send({ type: 'power', on: true })
+      }, 450)
     },
     powered,
     leaving,
@@ -325,7 +375,7 @@ function Room({
   useEffect(() => {
     if (demo.ready) send({ type: 'language', code })
   }, [demo.ready, code, send])
-  const map = defaultMapAddress(status)
+  const map = defaultMapAddress(stableStatus)
   const mapKey = map ? `${map.base}#${map.built}` : ''
   useEffect(() => {
     if (map) send({ type: 'map', base: map.base, built: map.built })
@@ -335,7 +385,9 @@ function Room({
   const open = (next: SectionId) => {
     if (next === section || leaving) return
     setLeaving(true)
-    window.setTimeout(() => {
+    if (leaveTimerRef.current !== null) window.clearTimeout(leaveTimerRef.current)
+    leaveTimerRef.current = window.setTimeout(() => {
+      leaveTimerRef.current = null
       setSection(next)
       setLeaving(false)
     }, LEAVE_MS)
@@ -355,9 +407,8 @@ function Room({
     setUpdateShown(true)
   }, [update, phase])
 
-  const mapProgress = useMapProgress(status)
-  const page: PageProps = {
-    status,
+  const mapProgress = useMapProgress(stableStatus)
+  const basePage: Omit<PageProps, 'status'> = {
     settings,
     setup,
     refreshSetup,
@@ -438,7 +489,7 @@ function Room({
                 open={open}
                 cw={cw}
                 words={words}
-                status={status}
+                status={stableStatus}
                 signedIn={signedIn}
                 settings={settings}
                 setup={setup}
@@ -446,19 +497,25 @@ function Room({
                 mapProgress={mapProgress}
               />
             )}
-            {roomShown && section === 'overview' && <ScreenPage {...page} />}
-            {roomShown && section === 'cabin' && <CabinPage {...page} />}
-            {roomShown && section === 'map' && <MapPage {...page} />}
-            {roomShown && section === 'accounts' && <Accounts {...page} />}
-            {roomShown && section === 'preferences' && <Options {...page} />}
-            {roomShown && section === 'support' && (
-              <SupportPage {...page} tab={supportTab} onTabChange={setSupportTab} />
+            {roomShown && (
+              <ActiveSectionPage
+                section={section}
+                supportTab={supportTab}
+                onSupportTabChange={setSupportTab}
+                stableStatus={stableStatus}
+                basePage={basePage}
+              />
             )}
             {phase === 'tour' && (
               <TourCard cw={cw} section={section} last={section === TOUR[TOUR.length - 1]} next={nextInTour} />
             )}
             {mobileWebUiOpen && (
-              <MobileWebUiSheet status={status} settings={settings} cw={cw} close={() => setMobileWebUiOpen(false)} />
+              <MobileWebUiSheet
+                status={stableStatus}
+                settings={settings}
+                cw={cw}
+                close={() => setMobileWebUiOpen(false)}
+              />
             )}
             {choosingLanguage && (
               <LanguageSheet
@@ -481,6 +538,60 @@ function Room({
       </WordsContext.Provider>
     </div>
   )
+}
+
+/**
+ * Isolates live 1 Hz FPS/dropped-frame status subscriptions to the only views that display them
+ * (`overview` and `support` → `about`), keeping all other pages and the shell idle on 1 Hz heartbeats.
+ */
+function ActiveSectionPage({
+  section,
+  supportTab,
+  onSupportTabChange,
+  stableStatus,
+  basePage,
+}: {
+  section: SectionId
+  supportTab: SupportTab
+  onSupportTabChange: (tab: SupportTab) => void
+  stableStatus: HostStatus | null
+  basePage: Omit<PageProps, 'status'>
+}) {
+  if (section === 'overview') return <LiveScreenPage basePage={basePage} />
+  if (section === 'support' && supportTab === 'about') {
+    return <LiveSupportAboutPage basePage={basePage} tab={supportTab} onTabChange={onSupportTabChange} />
+  }
+  const page: PageProps = { ...basePage, status: stableStatus }
+  switch (section) {
+    case 'cabin':
+      return <CabinPage {...page} />
+    case 'map':
+      return <MapPage {...page} />
+    case 'accounts':
+      return <Accounts {...page} />
+    case 'preferences':
+      return <Options {...page} />
+    case 'support':
+      return <SupportPage {...page} tab={supportTab} onTabChange={onSupportTabChange} />
+  }
+}
+
+function LiveScreenPage({ basePage }: { basePage: Omit<PageProps, 'status'> }) {
+  const status = useHostStatus()
+  return <ScreenPage {...basePage} status={status} />
+}
+
+function LiveSupportAboutPage({
+  basePage,
+  tab,
+  onTabChange,
+}: {
+  basePage: Omit<PageProps, 'status'>
+  tab: SupportTab
+  onTabChange: (tab: SupportTab) => void
+}) {
+  const status = useHostStatus()
+  return <SupportPage {...basePage} status={status} tab={tab} onTabChange={onTabChange} />
 }
 
 function SectionList({

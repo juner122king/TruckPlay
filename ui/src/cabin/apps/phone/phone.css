@@ -100,7 +100,10 @@
   font-size: calc(14px * var(--text-scale, 1));
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 120ms ease;
 }
 
 .shell .phone-tab-btn:hover {
@@ -230,7 +233,10 @@
   color: var(--apple-label);
   text-align: left;
   cursor: pointer;
-  transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease;
+  transition:
+    transform 140ms ease,
+    border-color 140ms ease,
+    background-color 140ms ease;
 }
 
 .shell .phone-hotline-card:hover {
@@ -283,7 +289,9 @@
   color: var(--apple-label);
   text-align: left;
   cursor: pointer;
-  transition: background-color 130ms ease, border-color 130ms ease;
+  transition:
+    background-color 130ms ease,
+    border-color 130ms ease;
 }
 
 .shell .phone-contact-row:hover,
@@ -542,7 +550,9 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: transform 90ms ease, background-color 110ms ease;
+  transition:
+    transform 90ms ease,
+    background-color 110ms ease;
 }
 
 .shell .phone-key-btn:active {
@@ -865,7 +875,10 @@
   color: var(--apple-label);
   text-align: left;
   cursor: pointer;
-  transition: transform 120ms ease, border-color 140ms ease, background-color 140ms ease;
+  transition:
+    transform 120ms ease,
+    border-color 140ms ease,
+    background-color 140ms ease;
 }
 
 .shell .phone-service-card:hover:not(:disabled) {

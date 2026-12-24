@@ -1,4 +1,13 @@
-import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { IS_DEMO, isInHost } from '../../../shared/host'
 import { formatDeadline } from '../../dashboard/destination'
@@ -49,20 +58,29 @@ export function FreightApp() {
 
   const [activeTab, setActiveTab] = useState<FreightTab>('dispatch')
   const [focusedUsedOfferId, setFocusedUsedOfferId] = useState<string | null>(null)
-  const pendingTab = useUsedTrucks((s) => s.pendingTab)
-  const pendingOfferId = useUsedTrucks((s) => s.pendingOfferId)
-  const consumePendingNavigation = useUsedTrucks((s) => s.consumePendingNavigation)
 
   useEffect(() => {
-    if (!pendingTab && !pendingOfferId) return
-    const next = consumePendingNavigation()
-    if (next.tab) {
-      setActiveTab(next.tab)
+    let cancelled = false
+    const applyPending = () => {
+      const state = useUsedTrucks.getState()
+      if (!state.pendingTab && !state.pendingOfferId) return
+      const next = state.consumePendingNavigation()
+      if (next.tab) {
+        setActiveTab(next.tab)
+      }
+      if (next.offerId) {
+        setFocusedUsedOfferId(next.offerId)
+      }
     }
-    if (next.offerId) {
-      setFocusedUsedOfferId(next.offerId)
+    queueMicrotask(() => {
+      if (!cancelled) applyPending()
+    })
+    const unsub = useUsedTrucks.subscribe(applyPending)
+    return () => {
+      cancelled = true
+      unsub()
     }
-  }, [pendingTab, pendingOfferId, consumePendingNavigation])
+  }, [])
 
   const tabRefs = useRef<Record<FreightTab, HTMLButtonElement | null>>({
     dispatch: null,
@@ -84,7 +102,6 @@ export function FreightApp() {
         navTime: Math.round(t.navigationTime / 30) * 30,
         fuel: Math.round(t.fuel),
         fuelRange: Math.round(t.fuelRange / 5) * 5,
-        speed: Math.round(t.speed * 3.6),
         restMin: t.nextRestStop !== undefined ? Math.round(t.nextRestStop) : undefined,
         wearEng: Math.round((t.wearEngine ?? 0) * 100),
         wearTrn: Math.round((t.wearTransmission ?? 0) * 100),

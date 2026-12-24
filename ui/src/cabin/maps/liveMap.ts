@@ -272,7 +272,11 @@ interface LiveMap {
   progress: Progress | null
   /** The canopies the truck is under, left out of the raised buildings (their ids, joined), and when they
    * were last looked for. */
-  canopies: { hidden: string; at: number; lastX: number; lastZ: number }
+  canopies: { hidden: string; at: number; lastX: number; lastZ: number; tilesDirty: boolean }
+  /** Cached DOM overlay rectangles in overview mode so `showLabels` never forces layout inside rAF. */
+  uiObstacles: { boxes: LabelBox[]; dirty: boolean; timer: ReturnType<typeof setTimeout> | null }
+  /** True after one settled frame has been rendered while parked/paused, allowing rAF to stop completely. */
+  idleSettled: boolean
   /** Place names, most important first; text sizes and DOM markers are created lazily when in view. */
   labels: {
     kind: string
@@ -461,6 +465,7 @@ export function setLiveMapVisualInsets(left: number, right: number): void {
     left: Number.isFinite(left) ? Math.max(0, left) : 0,
     right: Number.isFinite(right) ? Math.max(0, right) : 0,
   }
+  wakeLoop()
 }
 const currentOverview = createOverviewSession(
   (routeOverview) => {
@@ -653,6 +658,11 @@ function create(data: MapData, appearance: Appearance): LiveMap {
         containerSize.width = box.width
         containerSize.height = box.height
       }
+      if (live === created) {
+        created.uiObstacles.dirty = true
+        if (currentOverview.active() || created.overview) scheduleUiObstaclesRefresh(created)
+        wakeLoop()
+      }
     })
     resizeObserver.observe(element)
   }
@@ -679,7 +689,9 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     stops: { key: '', stateKey: '', nodes: [], markers: [] },
     routeShown: null,
     progress: null,
-    canopies: { hidden: '', at: -Infinity, lastX: Number.NaN, lastZ: Number.NaN },
+    canopies: { hidden: '', at: -Infinity, lastX: Number.NaN, lastZ: Number.NaN, tilesDirty: true },
+    uiObstacles: { boxes: [], dirty: true, timer: null },
+    idleSettled: false,
     labels,
     labelGrid,
     activeLabels: new Set(),
@@ -763,12 +775,18 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     if (state.mapBuildings !== before.mapBuildings) {
       showBuildings(map)
       meshes?.setShown(state.mapBuildings)
+      created.canopies.tilesDirty = true
+      wakeLoop()
     }
-    if (state.mapRoads !== before.mapRoads) raised?.setShown(state.mapRoads)
+    if (state.mapRoads !== before.mapRoads) {
+      raised?.setShown(state.mapRoads)
+      wakeLoop()
+    }
     if (state.liteMode !== before.liteMode) {
       meshes?.setLite(state.liteMode)
       raised?.setLite(state.liteMode)
       map.setPixelRatio(Math.min(state.liteMode ? 1.0 : 1.5, window.devicePixelRatio || 1))
+      wakeLoop()
     }
     if (state.truckScreen !== before.truckScreen) syncLoopState()
     if (state.textSize === before.textSize) return
@@ -780,19 +798,61 @@ function create(data: MapData, appearance: Appearance): LiveMap {
       }
       created.labelsPlacedFor = null
       clearPlaceIcons(created)
+      wakeLoop()
     }, TEXT_SIZE_SETTLE_MS)
   })
-  const unsubscribeGameShown = useLive.subscribe((state, before) => {
-    if (state.gameShown !== before.gameShown) syncLoopState()
+  const unsubscribeLiveWake = useLive.subscribe((state, before) => {
+    if (state.gameShown !== before.gameShown) {
+      syncLoopState()
+      return
+    }
+    const tel = state.telemetry
+    const prevTel = before.telemetry
+    const telMoved =
+      tel !== prevTel &&
+      (!tel ||
+        !prevTel ||
+        tel.paused !== prevTel.paused ||
+        Math.abs(tel.speed) >= 0.05 ||
+        Math.abs(tel.x - prevTel.x) > 0.02 ||
+        Math.abs(tel.z - prevTel.z) > 0.02 ||
+        Math.abs(tel.heading - prevTel.heading) > 0.0005 ||
+        tel.navigationDistance !== prevTel.navigationDistance)
+    if (
+      telMoved ||
+      state.route !== before.route ||
+      state.routeNext !== before.routeNext ||
+      state.routeStops !== before.routeStops ||
+      state.routeTargets !== before.routeTargets ||
+      state.ownedGarages !== before.ownedGarages ||
+      state.nearby !== before.nearby ||
+      state.semaphores !== before.semaphores ||
+      state.job !== before.job ||
+      state.chosenLanguage !== before.chosenLanguage ||
+      state.gameLanguage !== before.gameLanguage
+    ) {
+      wakeLoop()
+    }
+  })
+  const unsubscribeTruckersMpWake = useTruckersMp.subscribe((state, before) => {
+    if (state.tracks !== before.tracks || state.aheadAlong !== before.aheadAlong) wakeLoop()
   })
   stopTextSize = () => {
     clearTimeout(resized)
     unsubscribeTextSize()
-    unsubscribeGameShown()
+    unsubscribeLiveWake()
+    unsubscribeTruckersMpWake()
   }
   map.once('style.load', () => {
     showBuildings(map)
     syncOverviewDeclutter(created)
+    wakeLoop()
+  })
+  map.on('sourcedata', (event: { sourceId?: string; isSourceLoaded?: boolean }) => {
+    if (event.sourceId === MAP_SOURCE && event.isSourceLoaded) {
+      created.canopies.tilesDirty = true
+      wakeLoop()
+    }
   })
   listen(created)
   restoreView(created)
@@ -837,6 +897,9 @@ function syncOverviewDeclutter(target: LiveMap) {
   }
   if (!currentOverview.active()) hideOverviewEndpoints(target)
   target.labelsPlacedFor = null
+  target.uiObstacles.dirty = true
+  if (declutter) scheduleUiObstaclesRefresh(target)
+  wakeLoop()
 }
 
 /** The map's buildings raised or flat, as the player has it (the companion's Map page). */
@@ -920,6 +983,7 @@ function listen(target: LiveMap) {
     target.pressed = true
     currentOverview.hold(true)
     target.touched = performance.now()
+    wakeLoop()
   })
   const release = () => {
     if (!target.pressed) return
@@ -968,6 +1032,7 @@ function listen(target: LiveMap) {
       target.touched = performance.now()
       currentOverview.touch()
     }
+    wakeLoop()
   })
   // The wheel, while following: closer or further, still following. (Browsing, MapLibre zooms.)
   canvas.addEventListener(
@@ -979,6 +1044,7 @@ function listen(target: LiveMap) {
       if (target.mode !== 'browse') {
         setZoomOffset(target, target.zoomOffset - (event.deltaY / 120) * WHEEL_ZOOM, true)
       }
+      wakeLoop()
     },
     { passive: true },
   )
@@ -1220,6 +1286,10 @@ function disposeLiveMap() {
   stopSamples = undefined
   samples.length = 0
   if (!live) return
+  if (live.uiObstacles.timer !== null) {
+    clearTimeout(live.uiObstacles.timer)
+    live.uiObstacles.timer = null
+  }
   live.resizeObserver?.disconnect()
   live.resizeObserver = null
   live.stops.markers.forEach((marker) => marker.remove())
@@ -1281,6 +1351,14 @@ export function showLiveMap(
   }
 }
 
+function wakeLoop() {
+  if (!live) return
+  live.idleSettled = false
+  if (frame === null && hosts.length > 0 && !isMapPaused()) {
+    syncLoopState()
+  }
+}
+
 function syncLoopState() {
   if (!live || hosts.length === 0 || isMapPaused()) {
     stopLoop()
@@ -1289,6 +1367,7 @@ function syncLoopState() {
   }
   if (frame !== null) return
   const current = live
+  current.idleSettled = false
   current.viewTold = 0
   let lastFrame = performance.now()
   const display = displayClock()
@@ -1298,7 +1377,6 @@ function syncLoopState() {
       if (isMapPaused()) setMapView(null)
       return
     }
-    frame = requestAnimationFrame(step)
     // On every display frame, or evenly every few on a fast one (frameCap.ts): each frame drawn here redraws every
     // 3D building in view (a player's log, 2026-10-27: the cab page's share up to 4x in towns), and the host hands
     // the game a new one in each of its 60 a second only if they come evenly and more often than that.
@@ -1315,8 +1393,23 @@ function syncLoopState() {
       now - current.touched > 1500 &&
       now - current.lastCameraMovedAt > 300 &&
       !current.map.isMoving()
-    const pace = mapIdle ? 4 : useCabin.getState().liteMode ? LITE_PACE : LEAST_PACE
-    if (mapIdle ? now - lastFrame < 250 : !mapFrameDue(now, lastFrame, frameMs, pace)) return
+    const hasRemotePlayers = useTruckersMp.getState().tracks.size > 0 || (liveState.nearby?.players.length ?? 0) > 0
+    const canSleep = mapIdle && !hasRemotePlayers && current.painted === current.wanted && !current.viewDirty
+    if (canSleep && current.idleSettled) {
+      // Truly stop rAF when parked/paused and settled; `wakeLoop()` resumes immediately on motion or interaction.
+      frame = null
+      return
+    }
+    if (!canSleep) {
+      current.idleSettled = false
+      frame = requestAnimationFrame(step)
+      const pace = mapIdle ? 4 : useCabin.getState().liteMode ? LITE_PACE : LEAST_PACE
+      if (mapIdle ? now - lastFrame < 250 : !mapFrameDue(now, lastFrame, frameMs, pace)) return
+    } else {
+      // Run one final settled pass before stopping rAF so labels, canopies, and saved view are fully flushed.
+      current.idleSettled = true
+      frame = null
+    }
     const dt = Math.min(now - lastFrame, 100)
     lastFrame = now
     syncAppearance(current)
@@ -1496,6 +1589,7 @@ export function showOfferedRoutes(lines: Point[][], picked: number | null, onPic
         geometry: { type: 'LineString', coordinates: line.map(([x, z]) => toLngLat(x, z)) },
       })),
   })
+  wakeLoop()
 }
 
 /** The route as the map draws it, and where the truck is along it this frame (`null`: no route, or the
@@ -1510,6 +1604,7 @@ export function setLiveMapAppearance(appearance: Appearance) {
   if (!live) return
   live.wanted = appearance
   syncAppearance(live)
+  wakeLoop()
 }
 
 /** Cycles the active route overview through [timed overview -> locked overview -> off]. */
@@ -1522,6 +1617,7 @@ export function overviewLiveRoute() {
   if (mode === 'timed') {
     currentOverview.lock()
     if (live?.overviewNeedsFit) frameCurrentRoute(live)
+    wakeLoop()
     return
   }
   if (!live || !live.interactive || live.overview || effectiveNavigationDistance(useLive.getState()) <= 0) return
@@ -1530,6 +1626,7 @@ export function overviewLiveRoute() {
   currentOverview.enter()
   live.map.stop()
   frameCurrentRoute(live)
+  wakeLoop()
 }
 
 /** How far the map's left edge is covered by the overview stops card (px, in the map's own units). */
@@ -1685,6 +1782,7 @@ export function setOverviewRoutePreview(preview: OverviewRoutePreview | null) {
   if (currentOverview.active() && !live.pressed) {
     frameCurrentRoute(live)
   }
+  wakeLoop()
 }
 
 /** Clears any active Overview waypoint draft preview and restores the live game route display. */
@@ -1695,7 +1793,10 @@ export function clearOverviewRoutePreview() {
 /** Reframes the active route overview once an overview HUD overlay mounts or resizes. */
 export function reframeLiveOverview() {
   if (!live || !currentOverview.active() || live.pressed) return
+  live.uiObstacles.dirty = true
+  scheduleUiObstaclesRefresh(live)
   frameCurrentRoute(live)
+  wakeLoop()
 }
 
 function frameCurrentRoute(target: LiveMap) {
@@ -1778,12 +1879,14 @@ export function recentreLiveMap() {
   if (!live || (!wasOverview && live.mode !== 'browse')) return
   glideToTruck(live)
   useMapBrowsing.setState({ browsing: false })
+  wakeLoop()
 }
 
 /** Resets any manual zoom offset back to automatic dynamic viewport zoom without altering camera mode. */
 export function resetZoomOffsetLiveMap() {
   if (!live) return
   setZoomOffset(live, 0, true)
+  wakeLoop()
 }
 
 /**
@@ -1837,9 +1940,11 @@ export function setCameraMode(mode: MapCameraMode) {
       pitch,
       duration: reducedMotion() ? 0 : 300,
     })
+    wakeLoop()
     return
   }
   glideToTruck(live)
+  wakeLoop()
 }
 
 /** Cycles the Maps app perspective through `3d-heading -> 2d-heading -> 2d-north -> 3d-heading`. */
@@ -1860,6 +1965,7 @@ export function resetCameraView() {
   live.browsedFrom = live.map.getZoom()
   glideToTruck(live)
   useMapBrowsing.setState({ browsing: false })
+  wakeLoop()
 }
 
 /** Toggles between heading-up 3D chase and top-down north-up while preserving follow vs browse centering. */
@@ -1932,6 +2038,7 @@ export function zoomLiveMap(direction: 1 | -1) {
   } else {
     setZoomOffset(live, live.zoomOffset + direction, true)
   }
+  wakeLoop()
 }
 
 /** Minimum interval (ms) between city-label layout passes while moving. */
@@ -1998,7 +2105,11 @@ function applyEndpointAnchor(
     anchor.shown = true
     layoutChanged = true
   }
-  if (layoutChanged) target.labelsPlacedFor = null
+  if (layoutChanged) {
+    target.labelsPlacedFor = null
+    target.uiObstacles.dirty = true
+    if (currentOverview.active() || target.overview) scheduleUiObstaclesRefresh(target)
+  }
 }
 
 /** Keeps the map-canvas origin and destination address pills synced while Route Overview is active. */
@@ -2151,6 +2262,37 @@ function overviewRouteSampleOf(target: LiveMap): readonly Point[] {
   return target.overviewRouteSample.points
 }
 
+/** Measures static DOM overlay obstacle boxes outside the rAF hot loop and caches them on `target`. */
+function scheduleUiObstaclesRefresh(target: LiveMap) {
+  if (target.uiObstacles.timer !== null) return
+  target.uiObstacles.timer = setTimeout(() => {
+    target.uiObstacles.timer = null
+    if (live !== target) return
+    const container = target.map.getContainer()
+    const box = container.getBoundingClientRect()
+    const boxes: LabelBox[] = []
+    if (box.width > 0 && box.height > 0) {
+      const scaleX = (target.containerSize.width || container.clientWidth) / box.width
+      const scaleY = (target.containerSize.height || container.clientHeight) / box.height
+      for (const selector of OVERVIEW_OBSTACLE_SELECTORS) {
+        for (const el of document.querySelectorAll(selector)) {
+          const rect = el.getBoundingClientRect()
+          if (rect.width <= 0 || rect.height <= 0) continue
+          const w = rect.width * scaleX
+          const h = rect.height * scaleY
+          const x = (rect.left - box.left) * scaleX + w / 2
+          const y = (rect.top - box.top) * scaleY + h / 2
+          boxes.push({ x, y, width: w, height: h })
+        }
+      }
+    }
+    target.uiObstacles.boxes = boxes
+    target.uiObstacles.dirty = false
+    target.labelsPlacedFor = null
+    wakeLoop()
+  }, 0)
+}
+
 function overviewObstacles(target: LiveMap): LabelBox[] {
   const { map, puck, destination, stops } = target
   const obstacles: LabelBox[] = []
@@ -2167,22 +2309,9 @@ function overviewObstacles(target: LiveMap): LabelBox[] {
     const s = map.project(marker.getLngLat())
     obstacles.push({ x: s.x, y: s.y, width: 42, height: 42 })
   }
-  const container = map.getContainer()
-  const box = container.getBoundingClientRect()
-  if (box.width > 0 && box.height > 0) {
-    const scaleX = (target.containerSize.width || container.clientWidth) / box.width
-    const scaleY = (target.containerSize.height || container.clientHeight) / box.height
-    for (const selector of OVERVIEW_OBSTACLE_SELECTORS) {
-      for (const el of document.querySelectorAll(selector)) {
-        const rect = el.getBoundingClientRect()
-        if (rect.width <= 0 || rect.height <= 0) continue
-        const w = rect.width * scaleX
-        const h = rect.height * scaleY
-        const x = (rect.left - box.left) * scaleX + w / 2
-        const y = (rect.top - box.top) * scaleY + h / 2
-        obstacles.push({ x, y, width: w, height: h })
-      }
-    }
+  if (target.uiObstacles.dirty) scheduleUiObstaclesRefresh(target)
+  for (let i = 0; i < target.uiObstacles.boxes.length; i++) {
+    obstacles.push(target.uiObstacles.boxes[i])
   }
   return obstacles
 }
@@ -2336,7 +2465,9 @@ function linesOf(lines: Point[][]): LineData {
 }
 
 /** How often the canopies over the truck are looked for, ms. */
-const CANOPIES_EVERY_MS = 400
+const CANOPIES_EVERY_MS = 800
+/** Minimum squared movement distance (4 m) before re-querying source features when tiles haven't changed. */
+const CANOPIES_MIN_DIST_SQ = 16
 
 /**
  * Leaves the canopies the truck is under out of the raised buildings, and every other one in (owner
@@ -2349,17 +2480,18 @@ function syncCanopies(target: LiveMap, now: number) {
   if (now - canopies.at < CANOPIES_EVERY_MS || !map.getLayer(BUILDING_LAYER)) return
   const truck = samples.at(-1)
   if (!truck) return
-  if (
-    Number.isFinite(canopies.lastX) &&
-    Number.isFinite(canopies.lastZ) &&
-    Math.hypot(truck.x - canopies.lastX, truck.z - canopies.lastZ) < 2
-  ) {
-    canopies.at = now
-    return
+  if (!canopies.tilesDirty && Number.isFinite(canopies.lastX) && Number.isFinite(canopies.lastZ)) {
+    const dx = truck.x - canopies.lastX
+    const dz = truck.z - canopies.lastZ
+    if (dx * dx + dz * dz < CANOPIES_MIN_DIST_SQ) {
+      canopies.at = now
+      return
+    }
   }
   canopies.at = now
   canopies.lastX = truck.x
   canopies.lastZ = truck.z
+  canopies.tilesDirty = false
   const found = map.querySourceFeatures(MAP_SOURCE, {
     sourceLayer: 'building',
     filter: ['==', ['get', 'kind'], 'canopy'],

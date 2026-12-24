@@ -1,6 +1,7 @@
 import { call, on } from './bridge'
 import type { GameKind } from './setup'
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
+import { create } from 'zustand'
 import { followRound } from './mapRound'
 
 /** Emitted by the Tauri backend about once per second (mirrors `westplay_host::Status`). */
@@ -164,21 +165,82 @@ export function createHostStatusBuffer(
   }
 }
 
-/** Latest host status, or `null` until the first update arrives. Buffers 1Hz updates while hidden. */
-export function useHostStatus(): HostStatus | null {
-  const [status, setStatus] = useState<HostStatus | null>(null)
-  useEffect(() => {
-    const buffer = createHostStatusBuffer(setStatus)
+interface HostStatusStore {
+  /** Live 1 Hz status from the host (including FPS/dropped counters). */
+  status: HostStatus | null
+  /** Reference-stable status that only updates when a non-FPS field changes. */
+  stable: HostStatus | null
+}
+
+function stableHostStatusEqual(a: HostStatus | null, b: HostStatus): boolean {
+  if (!a) return false
+  for (const key of Object.keys(b) as (keyof HostStatus)[]) {
+    if (key === 'framesPerSecond' || key === 'droppedTotal' || key === 'clusterFps') continue
+    const av = a[key]
+    const bv = b[key]
+    if (av === bv) continue
+    if (typeof av === 'object' && av !== null && typeof bv === 'object' && bv !== null) {
+      if (JSON.stringify(av) !== JSON.stringify(bv)) return false
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
+const useHostStatusStore = create<HostStatusStore>(() => ({ status: null, stable: null }))
+
+let hostStatusMountCount = 0
+let stopHostStatusListener: (() => void) | null = null
+
+function retainHostStatusConnection(): () => void {
+  hostStatusMountCount++
+  if (hostStatusMountCount === 1) {
+    const buffer = createHostStatusBuffer((next) => {
+      useHostStatusStore.setState((prev) => ({
+        status: next,
+        stable: stableHostStatusEqual(prev.stable, next) ? prev.stable : next,
+      }))
+    })
     const stop = on<HostStatus>('host-status', buffer.push)
     document.addEventListener('visibilitychange', buffer.flush)
     window.addEventListener('focus', buffer.flush)
-    return () => {
+    stopHostStatusListener = () => {
       stop()
       document.removeEventListener('visibilitychange', buffer.flush)
       window.removeEventListener('focus', buffer.flush)
     }
-  }, [])
-  return status
+  }
+  return () => {
+    hostStatusMountCount = Math.max(0, hostStatusMountCount - 1)
+    if (hostStatusMountCount === 0 && stopHostStatusListener) {
+      stopHostStatusListener()
+      stopHostStatusListener = null
+    }
+  }
+}
+
+/** Connects the shared host-status store without subscribing the caller to 1 Hz updates. */
+export function useConnectHostStatus(): void {
+  useEffect(() => retainHostStatusConnection(), [])
+}
+
+/** Subscribes to a fine-grained slice of the live host status. */
+export function useHostStatusSelector<T>(selector: (status: HostStatus | null) => T): T {
+  useEffect(() => retainHostStatusConnection(), [])
+  return useHostStatusStore((state) => selector(state.status))
+}
+
+/** Host status that ignores 1 Hz FPS/dropped-frame counter churn so non-FPS pages stay idle. */
+export function useStableHostStatus(): HostStatus | null {
+  useEffect(() => retainHostStatusConnection(), [])
+  return useHostStatusStore((state) => state.stable)
+}
+
+/** Latest host status, or `null` until the first update arrives. Buffers 1Hz updates while hidden. */
+export function useHostStatus(): HostStatus | null {
+  useEffect(() => retainHostStatusConnection(), [])
+  return useHostStatusStore((state) => state.status)
 }
 
 /** Opens Google's sign-in for YouTube in a window on the desktop. */

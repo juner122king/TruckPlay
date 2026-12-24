@@ -1,11 +1,6 @@
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
-import type {
-  CompanySnapshot,
-  PartWear,
-  TruckWearBreakdown,
-  UsedTruckOffer,
-} from '../../../shared/host'
+import type { CompanySnapshot, PartWear, TruckWearBreakdown, UsedTruckOffer } from '../../../shared/host'
 import { type Destination, nearestOfKind } from '../../maps/places'
 
 export type UsedTruckSortBy = 'stars' | 'price' | 'odometer' | 'permanentWear' | 'discount' | 'expiring'
@@ -120,8 +115,7 @@ export const useUsedTrucks = create<UsedTrucksState>()(
 
       clearCompare: () => set({ compareIds: [] }),
 
-      setPendingNavigation: (tab, offerId = null) =>
-        set({ pendingTab: tab, pendingOfferId: offerId ?? null }),
+      setPendingNavigation: (tab, offerId = null) => set({ pendingTab: tab, pendingOfferId: offerId ?? null }),
 
       consumePendingNavigation: () => {
         const { pendingTab, pendingOfferId } = get()

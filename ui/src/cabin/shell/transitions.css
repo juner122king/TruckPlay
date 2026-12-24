@@ -47,6 +47,11 @@ html[data-transition='appearance'] :not(.cursor) {
   backdrop-filter: blur(30px) saturate(170%);
 }
 
+:root[data-lite]::view-transition-group(sidebar) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 /* Layers are stacked as the page painted them before the change, so a window growing out of a sidebar icon
    would start above the sidebar and cover it. The order is set instead: screens and the app window, then
    the sidebar, its icons, and the cursor on top. (Closing into a sidebar icon, the window is over them all

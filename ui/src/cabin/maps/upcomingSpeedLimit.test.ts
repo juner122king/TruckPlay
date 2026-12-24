@@ -358,12 +358,11 @@ describe('SpeedLimitPill & HUD panel integration', () => {
           speedLimits: [change],
         },
       })
-      let captured: ReturnType<typeof useUpcomingSpeedLimit> | null = null
       function Probe() {
-        captured = useUpcomingSpeedLimit()
-        return null
+        return createElement('span', null, encodeURIComponent(JSON.stringify(useUpcomingSpeedLimit())))
       }
-      renderToStaticMarkup(createElement(Probe))
+      const html = renderToStaticMarkup(createElement(Probe))
+      const captured = JSON.parse(decodeURIComponent(html.slice('<span>'.length, -'</span>'.length)))
       expect(captured).toEqual({ snapshot: a, american: true })
     } finally {
       useLive.setState(prev, true)

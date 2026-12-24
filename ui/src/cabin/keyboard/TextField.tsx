@@ -43,10 +43,10 @@ export function TextField({
 
   // The newest props, for the keyboard to call; and the text as last written, so keys pressed faster than
   // the page redraws (the player's own keyboard) each build on the one before.
-  const latest = useRef({ onChange, onSubmit })
+  const latest = useRef({ onChange, onSubmit, language })
   const current = useRef(value)
   useLayoutEffect(() => {
-    latest.current = { onChange, onSubmit }
+    latest.current = { onChange, onSubmit, language }
     current.current = value
   })
   const field = useMemo<Typing>(
@@ -62,12 +62,16 @@ export function TextField({
     }),
     [id, returnKind],
   )
-  const select = () => useKeyboard.getState().attach(field, language)
+  const select = () => useKeyboard.getState().attach(field, latest.current.language)
 
   useEffect(() => () => useKeyboard.getState().detach(field.id), [field])
+  const autoSelected = useRef(false)
   useEffect(() => {
-    if (autoSelect) select()
-  }, [])
+    if (autoSelect && !autoSelected.current) {
+      autoSelected.current = true
+      useKeyboard.getState().attach(field, latest.current.language)
+    }
+  }, [autoSelect, field])
 
   // A long text shows its end, where the typing is.
   const shown = useRef<HTMLSpanElement>(null)

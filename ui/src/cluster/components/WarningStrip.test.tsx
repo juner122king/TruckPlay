@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { createDemoState } from '../state/clusterStore'
-import { WarningStrip, areWarningPropsEqual } from './WarningStrip'
+import { WarningStrip } from './WarningStrip'
+import { areWarningPropsEqual } from './warningFlags'
 
 describe('WarningStrip engine brake indicator', () => {
   it('shows stage number when motorBrake is active and engine has multiple positions', () => {

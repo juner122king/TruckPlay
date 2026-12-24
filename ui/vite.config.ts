@@ -86,7 +86,7 @@ export default defineConfig({
   plugins: [react(), noPlaceholders(), devMap()],
   clearScreen: false,
   test: {
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.{ts,tsx}'],
     environment: 'node',
   },
   server: {
@@ -137,7 +137,9 @@ export default defineConfig({
       },
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/maplibre-gl')) return 'maplibre-gl'
+          if (id.includes('node_modules/maplibre-gl') && !id.includes('csp-worker') && !id.includes('?url')) {
+            return 'maplibre-gl'
+          }
           if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) return 'react-vendor'
           if (id.includes('node_modules/zustand')) return 'zustand'
           if (id.includes('/src/shared/')) return 'shared'

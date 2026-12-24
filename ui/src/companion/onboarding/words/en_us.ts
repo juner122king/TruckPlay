@@ -168,12 +168,6 @@ export const words: Words = {
     notNow: 'Skip',
     signingIn: { title: 'Signing in to YouTube', text: 'Continue in the Google window' },
   },
-  spotify: {
-    title: 'Sign in to Spotify',
-    sub: 'Optional. Sign in to play Spotify on the truck’s screen, with your own playlists and library. You sign in to Spotify in a separate window, and TruckPlay never sees your account.',
-    finishInWindow: 'Finish signing in in the Spotify window',
-    signingIn: { title: 'Signing in to Spotify', text: 'Continue in the Spotify window' },
-  },
   appleMusic: {
     title: 'Sign in to Apple Music',
     sub: 'Optional. Sign in to play Apple Music on the truck’s screen, with your own playlists and library. You sign in to Apple Music in a separate window, and TruckPlay never sees your account.',

@@ -4,7 +4,7 @@ import type { SemaphoreInfo, Telemetry } from '../../shared/host'
 import { useLive } from '../state/store'
 import { useText } from '../state/text'
 import { nearestLightFor } from './navigationSnapshot'
-import { type TrafficLightRoute, trafficLightStateClass } from './trafficLights'
+import { type TrafficLightRoute, trafficLightStateClass } from './trafficLightData'
 
 export interface TrafficLightSnapshot {
   stateClass: string

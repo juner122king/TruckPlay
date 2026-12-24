@@ -98,14 +98,8 @@ export function TruckBlueprint({
             <g {...partProps('chassis')}>
               <rect x="28" y="114" width="160" height="26" fill="transparent" stroke="none" />
               {/* Main structural ladder rail */}
-              <path
-                className="fr-cad-fill"
-                d="M34 123 H180 V131 H174 L170 134 H44 L34 130 Z"
-              />
-              <path
-                className="fr-cad-stroke"
-                d="M34 123 H180 V131 H174 L170 134 H44 L34 130 Z"
-              />
+              <path className="fr-cad-fill" d="M34 123 H180 V131 H174 L170 134 H44 L34 130 Z" />
+              <path className="fr-cad-stroke" d="M34 123 H180 V131 H174 L170 134 H44 L34 130 Z" />
               {/* Side fuel tank bay */}
               <rect x="88" y="123" width="46" height="11" rx="2.5" className="fr-cad-stroke thin" />
               {/* Fifth wheel coupling saddle */}
@@ -118,14 +112,8 @@ export function TruckBlueprint({
             <g {...partProps('cabin')}>
               <rect x="30" y="28" width="96" height="94" fill="transparent" stroke="none" />
               {/* Aerodynamic high-roof cab silhouette */}
-              <path
-                className="fr-cad-fill"
-                d="M34 121 V78 L42 42 Q45 34 55 34 H114 Q122 34 122 42 V121 Z"
-              />
-              <path
-                className="fr-cad-stroke"
-                d="M34 121 V78 L42 42 Q45 34 55 34 H114 Q122 34 122 42 V121 Z"
-              />
+              <path className="fr-cad-fill" d="M34 121 V78 L42 42 Q45 34 55 34 H114 Q122 34 122 42 V121 Z" />
+              <path className="fr-cad-stroke" d="M34 121 V78 L42 42 Q45 34 55 34 H114 Q122 34 122 42 V121 Z" />
               {/* Roof aero deflector */}
               <path d="M84 34 Q106 25 122 25 V38" className="fr-cad-stroke thin" />
               {/* Slanted windshield & side window */}
@@ -182,14 +170,8 @@ export function TruckBlueprint({
               {/* 6. Trailer Body */}
               <g {...partProps('trailerBody')}>
                 <rect x="150" y="20" width="366" height="98" fill="transparent" stroke="none" />
-                <path
-                  className="fr-cad-fill"
-                  d="M154 27 Q154 23 158 23 H506 Q510 23 510 27 V114 H154 Z"
-                />
-                <path
-                  className="fr-cad-stroke"
-                  d="M154 27 Q154 23 158 23 H506 Q510 23 510 27 V114 H154 Z"
-                />
+                <path className="fr-cad-fill" d="M154 27 Q154 23 158 23 H506 Q510 23 510 27 V114 H154 Z" />
+                <path className="fr-cad-stroke" d="M154 27 Q154 23 158 23 H506 Q510 23 510 27 V114 H154 Z" />
                 {/* Vertical structural panel ribs */}
                 {[214, 274, 334, 394, 454].map((x) => (
                   <line key={x} x1={x} y1="26" x2={x} y2="112" className="fr-cad-detail" />

@@ -160,12 +160,6 @@ export const words: Words = {
     notNow: '跳过',
     signingIn: { title: '正在登录 YouTube', text: '请在 Google 窗口中继续' },
   },
-  spotify: {
-    title: '登录 Spotify',
-    sub: '可选。登录后，就能在卡车屏幕上用自己的歌单和音乐库收听 Spotify。登录在单独的 Spotify 窗口中进行，TruckPlay 看不到你的账号信息。',
-    finishInWindow: '请在 Spotify 窗口中完成登录',
-    signingIn: { title: '正在登录 Spotify', text: '请在 Spotify 窗口中继续' },
-  },
   appleMusic: {
     title: '登录 Apple Music',
     sub: '可选。登录后，就能在卡车屏幕上用自己的歌单和资料库收听 Apple Music。登录在单独的 Apple Music 窗口中进行，TruckPlay 看不到你的账号信息。',

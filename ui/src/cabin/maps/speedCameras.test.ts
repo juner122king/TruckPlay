@@ -5,12 +5,7 @@ import type { Telemetry } from '../../shared/host'
 import { useLive } from '../state/store'
 import { GuidanceFooterView } from './GuidanceCard'
 import { SpeedCameraPillView } from './SpeedCameraPill'
-import {
-  nearestSpeedCameraAhead,
-  type SpeedCamera,
-  type SpeedCameraPool,
-  syncSpeedCameras,
-} from './speedCameras'
+import { nearestSpeedCameraAhead, type SpeedCamera, type SpeedCameraPool, syncSpeedCameras } from './speedCameras'
 import { speedCameraSnapshotOf } from './useSpeedCamera'
 
 const baseTelemetry: Telemetry = {

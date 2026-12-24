@@ -5,7 +5,7 @@ import { useLive } from '../state/store'
 import { useText } from '../state/text'
 import type { CorridorRoute } from './corridor'
 import { nearestCameraFor } from './navigationSnapshot'
-import { type SpeedCamera, useSpeedCameras } from './speedCameras'
+import { type SpeedCamera, useSpeedCameras } from './speedCameraData'
 
 export interface SpeedCameraSnapshot {
   distanceText: string

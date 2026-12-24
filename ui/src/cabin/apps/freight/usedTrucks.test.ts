@@ -49,7 +49,9 @@ describe('usedTrucks helpers & store', () => {
     expect(evaluateAiDriverFit(scania)).toBe('suitable')
     expect(evaluateAiDriverFit(man)).toBe('caution')
     expect(evaluateAiDriverFit(iveco)).toBe('unsuitable')
-    expect(resolveOfferStars({ id: 'x', model: 'daf.2021', price: 80000, odometerKm: 50000, wear: 0.05 })).toBeGreaterThanOrEqual(4)
+    expect(
+      resolveOfferStars({ id: 'x', model: 'daf.2021', price: 80000, odometerKm: 50000, wear: 0.05 }),
+    ).toBeGreaterThanOrEqual(4)
   })
 
   it('filters and sorts offers by condition, affordability, brand, and watchlist', () => {

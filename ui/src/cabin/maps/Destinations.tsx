@@ -1,4 +1,4 @@
-import { type CSSProperties, useEffect, useMemo, useState } from 'react'
+import { type CSSProperties, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { formatTripDistance, formatTripTime } from '../../shared/format'
 import type { PlannedRoute, RouteAction, RouteAnswer } from '../../shared/host'
@@ -246,13 +246,18 @@ function useDetours(places: Destination[], onRoute: boolean): Map<Destination, n
     seconds: new Map(),
   })
   const key = onRoute ? places.map((place) => place.node).join(',') : ''
+  const placesRef = useRef(places)
+  useLayoutEffect(() => {
+    placesRef.current = places
+  }, [places])
   useEffect(() => {
     if (!key) return
     let current = true
-    askDetours(places.map((place) => place.node)).then((seconds) => {
+    const snapshot = placesRef.current
+    askDetours(snapshot.map((place) => place.node)).then((seconds) => {
       if (!current) return
       const byPlace = new Map<Destination, number>()
-      places.forEach((place, index) => {
+      snapshot.forEach((place, index) => {
         const added = seconds[index]
         if (added !== null && added !== undefined) byPlace.set(place, added)
       })

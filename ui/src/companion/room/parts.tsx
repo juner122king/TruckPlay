@@ -395,7 +395,7 @@ export function ProfileRow({
 }
 
 /** The map a profile plays, in words: the game's own (ETS2's or ATS's) or a standalone map's, with its map mods. */
-export function mapOf(words: Words, profile: ProfileCheck): string {
+function mapOf(words: Words, profile: ProfileCheck): string {
   const w = words.check
   const map = profile.map === 'europe' || profile.map === 'usa' ? w.baseMap : profile.map
   return profile.mapMods.length ? fill(w.withMods, { map, mods: list(words, profile.mapMods) }) : map

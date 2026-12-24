@@ -169,14 +169,7 @@ export interface Words {
     notNow: string
     signingIn: Note
   }
-  /** Spotify's sign-in step (its buttons and states are `accounts`'). */
-  spotify: {
-    title: string
-    sub: string
-    finishInWindow: string
-    signingIn: Note
-  }
-  /** Apple Music's sign-in step, as Spotify's. */
+  /** Apple Music's sign-in step. */
   appleMusic: {
     title: string
     sub: string

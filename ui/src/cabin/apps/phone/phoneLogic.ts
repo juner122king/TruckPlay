@@ -52,8 +52,7 @@ export async function routeNearestStopWithFeedback(
 ): Promise<PhoneFeedback> {
   const { places, rawTelemetry, route, routeNext, job, mph, usingPreview, strings } = ctx
   if (usingPreview && !rawTelemetry) {
-    const sampleName =
-      category === 'service' ? 'DAF Service' : category === 'rest' ? 'Autohof A2' : 'Shell Station'
+    const sampleName = category === 'service' ? 'DAF Service' : category === 'rest' ? 'Autohof A2' : 'Shell Station'
     return {
       status: 'ok',
       text: strings.phone.feedback.navAdded(sampleName, mph ? '14 mi' : '22 km'),
@@ -321,10 +320,11 @@ export interface CashflowSummary {
   net: number
 }
 
-export function summarizeLast7DaysCashflow(logbook: readonly LogbookEntry[], todayGameDay: number | null): CashflowSummary {
-  const maxDay =
-    todayGameDay ??
-    logbook.reduce((acc, entry) => (entry.gameDay > acc ? entry.gameDay : acc), 0)
+export function summarizeLast7DaysCashflow(
+  logbook: readonly LogbookEntry[],
+  todayGameDay: number | null,
+): CashflowSummary {
+  const maxDay = todayGameDay ?? logbook.reduce((acc, entry) => (entry.gameDay > acc ? entry.gameDay : acc), 0)
   const minDay = Math.max(0, maxDay - 6)
   let income = 0
   let expense = 0

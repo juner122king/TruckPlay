@@ -203,6 +203,7 @@ function useVisualCenterSync(
     }
 
     let frame = 0
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null
     const measure = () => {
       const box = tile.getBoundingClientRect()
       if (box.width <= 0 || box.height <= 0) return
@@ -254,19 +255,40 @@ function useVisualCenterSync(
       })
     }
 
-    measure()
-    schedule()
-
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null
     ro?.observe(tile)
     const guidanceLayer = tile.querySelector('.map-guidance-layer')
+    const observedCards = new Set<Element>()
+    const observeCards = () => {
+      if (!ro) return
+      for (const selector of ['.nav-main-card', '.nav-lane-card', '.speed-stack', '.map-right-dock']) {
+        const el = tile.querySelector(selector)
+        if (el && !observedCards.has(el)) {
+          observedCards.add(el)
+          ro.observe(el)
+        }
+      }
+    }
     if (guidanceLayer) ro?.observe(guidanceLayer)
+    observeCards()
+    measure()
 
-    const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null
-    if (guidanceLayer) mo?.observe(guidanceLayer, { childList: true, subtree: true })
+    // Watch only direct guidance overlay mount/unmount (not subtree text/countdown updates) and debounce
+    // re-measurement so 20 Hz telemetry strings inside guidance cards never trigger forced reflows.
+    const scheduleDebounced = () => {
+      observeCards()
+      if (debounceTimer !== null) clearTimeout(debounceTimer)
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null
+        schedule()
+      }, 80)
+    }
+    const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(scheduleDebounced) : null
+    if (guidanceLayer) mo?.observe(guidanceLayer, { childList: true })
 
     return () => {
       if (frame) cancelAnimationFrame(frame)
+      if (debounceTimer !== null) clearTimeout(debounceTimer)
       ro?.disconnect()
       mo?.disconnect()
     }

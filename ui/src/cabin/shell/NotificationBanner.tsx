@@ -5,7 +5,7 @@ import { type ActionExecutionFeedback, executeMessageAction, messageActionLabel 
 import { formatPayload } from '../apps/messages/formatMessage'
 import { CheckCircleGlyph, MessageActionGlyph, ThreadAvatarGlyph } from '../apps/messages/glyphs'
 import { useMapData } from '../maps/mapData'
-import { usePlaces } from '../maps/places'
+import { loadPlaces, usePlaces } from '../maps/places'
 import { useClockStyle } from '../state/hooks'
 import { usePhone } from '../state/phone'
 import { type MessageAction, useSimulation } from '../state/simulation'
@@ -56,8 +56,10 @@ export function NotificationBanner() {
   const setActiveThread = useSimulation((state) => state.setActiveThread)
   const incomingCall = usePhone((state) => state.incomingCall)
 
-  const places = usePlaces()
-  const labels = useMapData()?.labels
+  const inlineAction = banner && isInlineBannerAction(banner.action) ? banner.action : null
+  const map = useMapData()
+  const places = usePlaces(inlineAction?.kind === 'addStop')
+  const labels = map?.labels
   const mph = useLive((state) => state.mph)
   const clockStyle = useClockStyle()
   const text = useText()
@@ -89,7 +91,6 @@ export function NotificationBanner() {
     )
   }, [banner, text, mph, clockStyle, isZh, labels])
 
-  const inlineAction = banner && isInlineBannerAction(banner.action) ? banner.action : null
   const announcementText =
     shown && banner
       ? `${banner.title}: ${resolvedBody}${inlineAction ? `. ${text.messages.actionsAvailableHint}` : ''}`
@@ -160,8 +161,10 @@ export function NotificationBanner() {
       })
     }
     const usingPreview = isPreviewMode(isInHost(), IS_DEMO, typeof location !== 'undefined' ? location.search : '')
+    const resolvedPlaces =
+      inlineAction.kind === 'addStop' && places === undefined && map?.places ? await loadPlaces(map.places) : places
     const result = await executeMessageAction(inlineAction, {
-      places,
+      places: resolvedPlaces,
       labels,
       strings: text,
       mph,

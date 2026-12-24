@@ -268,6 +268,76 @@ body,
   opacity: 0.24;
 }
 
+/* Lite mode opaque surface fallbacks for translucent overlays across cabin apps (Standard mode untouched). */
+.shell[data-lite].appearance-dark
+  :is(
+    .volume-hud-pill,
+    .call-banner,
+    .keyboard,
+    .phone-head,
+    .phone-call-bar,
+    .trip-drawer,
+    .free-drive-bar,
+    .cnm-drawer,
+    .xm-drawer,
+    .dy-stage-pill:not(.primary):not(.on),
+    .dy-stage-center-play,
+    .dy-stage-rail-btn:not(.play),
+    .dy-pglass,
+    .hg-glass,
+    .yt-glass,
+    .rd-tile-btn
+  ) {
+  background: rgb(22 25 31 / 0.94);
+}
+
+.shell[data-lite].appearance-light
+  :is(
+    .volume-hud-pill,
+    .call-banner,
+    .keyboard,
+    .phone-head,
+    .phone-call-bar,
+    .trip-drawer,
+    .free-drive-bar,
+    .cnm-drawer,
+    .xm-drawer
+  ) {
+  background: rgb(246 247 250 / 0.96);
+}
+
+.shell[data-lite] :is(.hg-player-modal, .cnm-drawer-backdrop) {
+  background: rgb(6 8 14 / 0.84);
+}
+
+.shell[data-lite] .label {
+  background: rgb(20 22 28 / 0.88);
+}
+
+.shell[data-lite].appearance-light .label {
+  background: rgb(246 247 250 / 0.92);
+}
+
+/* Lite mode: pause purely decorative infinite CSS animations (vinyl rotation, bouncing EQ bars, ambient rain/rings)
+   so idle screens stop forcing 30–60 FPS compositor repaints. Standard mode preserves every animation verbatim. */
+.shell[data-lite]
+  :is(
+    .cnm-mini-vinyl,
+    .cnm-vinyl-disc,
+    .bili-now-eq span,
+    .dy-bars.playing i,
+    .am-bars.playing i,
+    .cnm-sound-bars i.anim,
+    .pl-bars.moving i,
+    .rd-bars.playing i,
+    .xm-bars.playing i,
+    .phone-pulse-ring
+  ),
+.shell[data-lite] .wx-rain-fall::before,
+.shell[data-lite] .wx-rain-fall::after {
+  animation: none !important;
+}
+
 /* Buttons carry no browser styling; each control styles itself. */
 .shell button {
   appearance: none;

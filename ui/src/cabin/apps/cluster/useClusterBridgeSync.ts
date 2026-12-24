@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { roadSpeed } from '../../../shared/format'
 import {
   type ClusterMediaSnapshot,
   type ClusterNavSnapshot,
@@ -6,6 +7,19 @@ import {
   isInHost,
   postToHost,
 } from '../../../shared/host'
+import { instructionFor } from '../../maps/guidanceStep'
+import { getLoadedMapData } from '../../maps/mapData'
+import { nearestCameraFor } from '../../maps/navigationSnapshot'
+import { getLoadedSpeedCameras, type SpeedCamera } from '../../maps/speedCameraData'
+import {
+  createSpeedLimitBaseline,
+  resolveStableSpeedLimit,
+  SPEED_LIMIT_MAX_LOOKAHEAD_M,
+  SPEED_LIMIT_MIN_LOOKAHEAD_M,
+  SPEED_LIMIT_TTC_SECONDS,
+  upcomingSpeedLimitsFor,
+} from '../../maps/upcomingSpeedLimit'
+import { languageOf, stringsFor } from '../../state/strings'
 import { currentTrack as currentAppleTrack, positionOf as applePositionOf, useAppleMusic } from '../music/appleMusic'
 import { positionOf as neteasePositionOf, useNetease } from '../netease/netease'
 import {
@@ -326,11 +340,14 @@ export function startClusterBridgeSync(options?: {
   post?: typeof postToHost
   now?: () => number
   epochNow?: () => number
+  getSpeedCameras?: () => readonly SpeedCamera[]
 }): () => void {
   const checkHost = options?.inHost ?? isInHost
   const send = options?.post ?? postToHost
   const now = options?.now ?? (() => performance.now())
   const epochNow = options?.epochNow ?? (() => Date.now())
+  const getSpeedCameras =
+    options?.getSpeedCameras ?? (() => getLoadedSpeedCameras(getLoadedMapData()?.speedCameras ?? null))
 
   if (!checkHost()) return () => {}
 
@@ -340,6 +357,9 @@ export function startClusterBridgeSync(options?: {
     let lastNav: ClusterNavSnapshot | null | undefined
     let lastNavPostedAt = -Infinity
     let pendingNavTimer: ReturnType<typeof setTimeout> | null = null
+    const speedLimitBaseline = createSpeedLimitBaseline()
+    let lastSpeedLimitKey: string | null = null
+    let lastSpeedLimitTarget: number | null = null
 
     const stopMedia = subscribeClusterMedia(
       (snapshot) => {
@@ -349,16 +369,36 @@ export function startClusterBridgeSync(options?: {
     )
 
     const buildNavSnapshot = (): ClusterNavSnapshot | null => {
-      const { telemetry, route, routeNext } = useLive.getState()
+      const { telemetry, route, routeNext, mph, job, chosenLanguage, gameLanguage } = useLive.getState()
       const navDist = telemetry?.navigationDistance ?? 0
       const navTime = telemetry?.navigationTime ?? 0
       const active = Boolean(route && route.nodes.length > 0) || navDist > 50
-      if (!active) return null
+
+      // Evaluate fixed speed cameras ahead in the driving corridor (works both with active route and free-roam).
+      const cameras = getSpeedCameras()
+      const nearestCamera =
+        telemetry && cameras.length > 0 ? nearestCameraFor(cameras, telemetry, route, routeNext) : null
+      const speedCameraDistance =
+        nearestCamera && nearestCamera.distance > 0 && nearestCamera.distance < 450
+          ? quantizeTurnDistance(Math.max(10, Math.round(nearestCamera.distance)))
+          : null
+      const speedCameraLimit =
+        speedCameraDistance !== null && telemetry && telemetry.navigationSpeedLimit > 0
+          ? telemetry.navigationSpeedLimit
+          : null
+
+      if (!active && speedCameraDistance === null) {
+        lastSpeedLimitKey = null
+        lastSpeedLimitTarget = null
+        return null
+      }
 
       let turn: string | null = null
       let angle = 0
       let roundaboutExit: number | null = null
       let distanceToTurn: number | null = null
+      let roadName: string | null = null
+      let nextSpeedLimit: number | null = null
       let lanes: ClusterNavSnapshot['lanes'] = []
 
       if (route && route.nodes.length > 0) {
@@ -374,6 +414,8 @@ export function startClusterBridgeSync(options?: {
             if (typeof curDist === 'number' && typeof manDist === 'number') {
               distanceToTurn = quantizeTurnDistance(Math.max(0, Math.round(curDist - manDist)))
             }
+            const words = stringsFor(languageOf(chosenLanguage ?? gameLanguage))
+            roadName = instructionFor({ kind: 'turn', maneuver: m }, words)
             break
           }
         }
@@ -387,20 +429,62 @@ export function startClusterBridgeSync(options?: {
             }
           }
         }
+        if (telemetry && route.speedLimits && route.speedLimits.length > 0) {
+          const rawCurrent = roadSpeed(telemetry.navigationSpeedLimit, mph)
+          const stableLimit = resolveStableSpeedLimit(
+            speedLimitBaseline,
+            route.id,
+            rawCurrent,
+            lastSpeedLimitTarget,
+            now(),
+          )
+          const windowM = Math.min(
+            SPEED_LIMIT_MAX_LOOKAHEAD_M,
+            Math.max(SPEED_LIMIT_MIN_LOOKAHEAD_M, Math.abs(telemetry.speed) * SPEED_LIMIT_TTC_SECONDS),
+          )
+          const [upcoming] = upcomingSpeedLimitsFor(
+            route,
+            routeNext,
+            telemetry,
+            mph,
+            windowM,
+            lastSpeedLimitKey,
+            1,
+            stableLimit,
+          )
+          if (upcoming) {
+            nextSpeedLimit = upcoming.change.limitMps
+            lastSpeedLimitKey = upcoming.key
+            lastSpeedLimitTarget = upcoming.limit
+          } else {
+            lastSpeedLimitKey = null
+            lastSpeedLimitTarget = null
+          }
+        } else {
+          lastSpeedLimitKey = null
+          lastSpeedLimitTarget = null
+        }
+      } else {
+        lastSpeedLimitKey = null
+        lastSpeedLimitTarget = null
+      }
+
+      if (!roadName && active && job?.active && job.destinationCity) {
+        roadName = job.destinationCity
       }
 
       return {
-        active: true,
+        active,
         turn,
         angle,
         roundaboutExit,
         distanceToTurn,
-        roadName: null,
-        remainingDistance: quantizeRemainingDistance(navDist),
-        remainingTime: quantizeRemainingTime(navTime),
-        nextSpeedLimit: null,
-        speedCameraDistance: null,
-        speedCameraLimit: null,
+        roadName,
+        remainingDistance: active ? quantizeRemainingDistance(navDist) : 0,
+        remainingTime: active ? quantizeRemainingTime(navTime) : 0,
+        nextSpeedLimit,
+        speedCameraDistance,
+        speedCameraLimit,
         lanes,
       }
     }
@@ -432,11 +516,17 @@ export function startClusterBridgeSync(options?: {
     flushNav()
 
     const unsubNav = useLive.subscribe((s, p) => {
-      const routeChanged = s.route !== p.route || s.routeNext !== p.routeNext
+      const routeChanged = s.route !== p.route || s.routeNext !== p.routeNext || s.job !== p.job
       const navChanged =
         s.telemetry?.navigationDistance !== p.telemetry?.navigationDistance ||
         s.telemetry?.navigationTime !== p.telemetry?.navigationTime
-      if (!routeChanged && !navChanged) return
+      const alertSourceActive = getSpeedCameras().length > 0 || (s.route?.speedLimits?.length ?? 0) > 0
+      const motionChanged =
+        alertSourceActive &&
+        (s.telemetry?.x !== p.telemetry?.x ||
+          s.telemetry?.z !== p.telemetry?.z ||
+          s.telemetry?.navigationSpeedLimit !== p.telemetry?.navigationSpeedLimit)
+      if (!routeChanged && !navChanged && !motionChanged) return
       scheduleNav(routeChanged)
     })
 

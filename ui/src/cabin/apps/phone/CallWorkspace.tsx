@@ -267,9 +267,7 @@ export function CallWorkspace({
             company={company}
             busyAction={busyAction}
             onRouteGarage={() => routeToPlaceKind('garage', contact.metaId)}
-            onOpenGarageManager={() =>
-              void runGameAction('openGarageManager', strings.phone.company.openGarageManager)
-            }
+            onOpenGarageManager={() => void runGameAction('openGarageManager', strings.phone.company.openGarageManager)}
             strings={strings}
           />
         )}
@@ -536,12 +534,7 @@ function GaragePanel({
           <MapPinGlyph size={16} />
           <span>{strings.phone.company.navGarage}</span>
         </button>
-        <button
-          type="button"
-          className="phone-helper-btn"
-          disabled={busyAction !== null}
-          onClick={onOpenGarageManager}
-        >
+        <button type="button" className="phone-helper-btn" disabled={busyAction !== null} onClick={onOpenGarageManager}>
           <ExternalMenuGlyph size={16} />
           <span>{strings.phone.company.openGarageManager}</span>
         </button>

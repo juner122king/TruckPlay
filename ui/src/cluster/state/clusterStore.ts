@@ -760,16 +760,12 @@ export function formatRoadGrade(gradePct: number): { dir: 'up' | 'down'; label: 
   return { dir: up ? 'up' : 'down', label: `${up ? '+' : '-'}${abs}%` }
 }
 
-/** Evaluates whether raw telemetry indicates optical night conditions (lowBeam + evening/night hours, or lowBeam alone). */
+/** Evaluates whether raw telemetry indicates optical night conditions (`nightDimming` enabled and `lowBeam` active). */
 export function isRawNightCondition(
   settings: Pick<ClusterSettings, 'nightDimming'>,
-  telemetry: Pick<Telemetry, 'lowBeam' | 'gameTime' | 'multiplayerTimeOffset'>,
+  telemetry: Pick<Telemetry, 'lowBeam'>,
 ): boolean {
-  if (!settings.nightDimming) return false
-  if (!telemetry.lowBeam) return false
-  const clockMin = ((Math.floor(telemetry.gameTime + telemetry.multiplayerTimeOffset) % 1440) + 1440) % 1440
-  const isEveningOrNight = clockMin >= 19 * 60 + 30 || clockMin < 6 * 60
-  return isEveningOrNight || telemetry.lowBeam
+  return Boolean(settings.nightDimming && telemetry.lowBeam)
 }
 
 export type GlobalClusterAlert = {

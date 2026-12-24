@@ -48,7 +48,7 @@ const loading = new MapResourceCache<Destination[]>()
 const loadedByUrl = new Map<string, Destination[] | null>()
 
 /** The places of a map, cached for the two most recently used versions. */
-function loadPlaces(url: string): Promise<Destination[] | null> {
+export function loadPlaces(url: string): Promise<Destination[] | null> {
   return loading.load(url, () =>
     fetch(url)
       .then((response) => (response.ok ? (response.json() as Promise<Destination[]>) : null))
@@ -71,10 +71,10 @@ export function getLoadedPlaces(url: string | null): readonly Destination[] {
 }
 
 /** The places of the map shown, `null` if there are none, `undefined` while they load (first asked for when
- * needed). */
-export function usePlaces(): Destination[] | null | undefined {
+ * needed). Pass `enabled = false` to defer fetching `places.json` until a place-lookup action is needed. */
+export function usePlaces(enabled = true): Destination[] | null | undefined {
   const map = useMapData()
-  const url = map?.places ?? null
+  const url = enabled ? (map?.places ?? null) : null
   const [loaded, setLoaded] = useState<{ url: string; places: Destination[] | null } | null>(null)
   useEffect(() => {
     if (!url) return
@@ -84,6 +84,7 @@ export function usePlaces(): Destination[] | null | undefined {
       current = false
     }
   }, [url])
+  if (!enabled) return undefined
   if (map === undefined) return undefined
   if (!url) return null
   return loaded?.url === url ? loaded.places : undefined

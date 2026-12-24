@@ -1,4 +1,3 @@
-import workerUrl from 'maplibre-gl/dist/maplibre-gl-csp-worker.js?url'
 import type { GeoJSONSource, Map as MapLibreMap, Marker } from 'maplibre-gl'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { bearingOf, zoomForSpeed } from '../../cabin/maps/camera'
@@ -310,12 +309,16 @@ export function ClusterMiniMap({ state, preview = false, compact = false }: Prop
         disposePooledMap()
         activeOwner = owner
 
-        const [maplibreMod] = await Promise.all([import('maplibre-gl'), import('maplibre-gl/dist/maplibre-gl.css')])
+        const [maplibreMod, , workerMod] = await Promise.all([
+          import('maplibre-gl'),
+          import('maplibre-gl/dist/maplibre-gl.css'),
+          import('maplibre-gl/dist/maplibre-gl-csp-worker.js?url'),
+        ])
         if (cancelled || activeOwner !== owner || !containerRef.current) return
         const maplibregl = maplibreMod.default
 
         if (!workerConfigured) {
-          maplibregl.setWorkerUrl(workerUrl)
+          maplibregl.setWorkerUrl(workerMod.default)
           workerConfigured = true
         }
         addSeaProtocol(maplibregl)

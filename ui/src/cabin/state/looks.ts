@@ -118,9 +118,14 @@ let settled = false
 /** The latest change of icons asked for. */
 let latest = 0
 
+/** Builds the full wallpaper list (built-in plus custom) from a looks snapshot. */
+export function wallpapersFor(custom: Customizations['wallpapers'], base: string): Wallpaper[] {
+  return [...BUILT_IN_WALLPAPERS, ...custom.map((w) => customWallpaper(w, base))]
+}
+
 /** Every wallpaper there is to choose: WestPlay's own, then the player's. */
 export function useWallpapers(): Wallpaper[] {
   const custom = useLooks((state) => state.custom.wallpapers)
   const base = useLooks((state) => state.base)
-  return useMemo(() => [...BUILT_IN_WALLPAPERS, ...custom.map((w) => customWallpaper(w, base))], [custom, base])
+  return useMemo(() => wallpapersFor(custom, base), [custom, base])
 }

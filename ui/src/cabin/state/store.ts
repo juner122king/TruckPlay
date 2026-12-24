@@ -647,6 +647,7 @@ export function connectHost(now: () => number = () => performance.now()): () => 
   const stopMessages = subscribeHostMessages(receiveHostMessage(now))
   const report = () => postToHost({ type: 'westplay', open: !useCabin.getState().truckScreen })
   report()
+  const lastForeground = new Map<(typeof MEDIA_APPS)[number], boolean>()
   const reportMedia = () => {
     const state = useCabin.getState()
     const route = state.navigation.route
@@ -654,12 +655,17 @@ export function connectHost(now: () => number = () => performance.now()): () => 
       !state.truckScreen && (!state.power.observed || state.power.phase === 'on') && route.kind === 'app'
         ? route.app
         : null
-    for (const app of MEDIA_APPS)
+    const normalized = active === 'radio' ? 'ximalaya' : active
+    for (const app of MEDIA_APPS) {
+      const foreground = normalized === (app === 'appleMusic' ? 'music' : app)
+      if (lastForeground.get(app) === foreground) continue
+      lastForeground.set(app, foreground)
       postToHost({
         type: 'mediaActivity',
         app,
-        foreground: (active === 'radio' ? 'ximalaya' : active) === (app === 'appleMusic' ? 'music' : app),
+        foreground,
       })
+    }
   }
   reportMedia()
   const reportBrightness = () => postToHost({ type: 'brightness', level: useCabin.getState().brightness })
