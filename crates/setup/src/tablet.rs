@@ -332,25 +332,33 @@ pub fn mod_trucks(mods: &[PathBuf]) -> Vec<Spot> {
     mod_trucks_and_marks(mods).0
 }
 
+/// Opens each readable mod archive or folder once so `tablet` and `cab_mark` can share the mounted handles
+/// without opening every installed mod archive twice.
+pub fn open_mods(mods: &[PathBuf]) -> Vec<(PathBuf, GameFiles)> {
+    mods.iter()
+        .filter_map(|files| {
+            let mount =
+                if files.is_dir() { Mount::Folder(files.clone()) } else { Mount::Archive(Archive::open(files).ok()?) };
+            Some((files.clone(), GameFiles::new(vec![mount])))
+        })
+        .collect()
+}
+
 /// [`mod_trucks`], and the marks of the vehicles the tablet shows nothing in ([`apart_marks`]), from one look at
 /// `mods`.
 pub fn mod_trucks_and_marks(mods: &[PathBuf]) -> (Vec<Spot>, Vec<u64>) {
+    mod_trucks_and_marks_from(&open_mods(mods))
+}
+
+/// [`mod_trucks_and_marks`] over already-opened mod mounts ([`open_mods`]).
+pub fn mod_trucks_and_marks_from(opened: &[(PathBuf, GameFiles)]) -> (Vec<Spot>, Vec<u64>) {
     let (mut found, mut apart) = (BTreeSet::new(), BTreeSet::new());
-    for files in mods {
-        let mount = if files.is_dir() {
-            Mount::Folder(files.clone())
-        } else {
-            match Archive::open(files) {
-                Ok(archive) => Mount::Archive(archive),
-                Err(_) => continue,
-            }
-        };
-        let mounted = GameFiles::new(vec![mount]);
-        if set_apart(files, &mounted) {
+    for (files, mounted) in opened {
+        if set_apart(files, mounted) {
             // Every vehicle it names, its hanging items listed or not.
             apart.extend(mounted.dirs("def/vehicle/truck").unwrap_or_default());
         } else {
-            found.extend(trucks(&mounted).unwrap_or_default());
+            found.extend(trucks(mounted).unwrap_or_default());
         }
     }
     let spots = found.into_iter().filter(|spot: &Spot| !apart.contains(&spot.truck)).collect();
@@ -558,7 +566,7 @@ fn rotate_y(p: [f32; 3], degrees: f32) -> [f32; 3] {
 /// A piece's bounds (a box round its vertices, and a sphere round that) from its vertices as they are.
 fn set_bounds(piece: &mut Piece) -> Result<(), String> {
     let (mut least, mut most) = ([f32::MAX; 3], [f32::MIN; 3]);
-    for vertex in piece.vertices.chunks_exact(36) {
+    for vertex in piece.vertices.as_chunks::<36>().0 {
         for axis in 0..3 {
             let value = float(vertex, axis * 4)?;
             least[axis] = least[axis].min(value);
@@ -644,7 +652,9 @@ fn blocks(body: &Piece, boxes: &[Block], turn: impl Fn([f32; 3]) -> [f32; 3]) ->
     // The back's colour and texture coordinate: the most of the source body's vertices facing +z have (the
     // aluminium's, not the camera's or the connector's beside it).
     let mut looks: BTreeMap<&[u8], usize> = BTreeMap::new();
-    for vertex in source.vertices.chunks_exact(36).filter(|vertex| float(vertex, 20).is_ok_and(|z| z > 0.9)) {
+    for vertex in
+        source.vertices.as_chunks::<36>().0.iter().filter(|vertex| float(vertex.as_slice(), 20).is_ok_and(|z| z > 0.9))
+    {
         *looks.entry(&vertex[24..36]).or_default() += 1;
     }
     let back =
@@ -714,7 +724,7 @@ fn model(texture_height: u32, origin: Origin, scale: f32) -> Result<Vec<u8>, Str
     let centre = [(low[0] + high[0]) / 2.0, height, (low[2] + high[2]) / 2.0];
     // Its back: the furthest of the body's points from the glass, the camera's bump left out.
     let mut back = low[2];
-    for vertex in pieces[0].vertices.chunks_exact(36) {
+    for vertex in pieces[0].vertices.as_chunks::<36>().0 {
         let z = float(vertex, 8)?;
         if z < low[2] + CAMERA_FROM {
             back = back.max(z);
@@ -736,7 +746,7 @@ fn model(texture_height: u32, origin: Origin, scale: f32) -> Result<Vec<u8>, Str
     let across =
         |position: [f32; 3], axis: usize| (glass_high[axis] - position[axis]) / (glass_high[axis] - glass_low[axis]);
     for (index, piece) in pieces.iter_mut().enumerate() {
-        for vertex in piece.vertices.chunks_exact_mut(36) {
+        for vertex in piece.vertices.as_chunks_mut::<36>().0 {
             let position = [float(vertex, 0)?, float(vertex, 4)?, float(vertex, 8)?];
             let normal = [float(vertex, 12)?, float(vertex, 16)?, float(vertex, 20)?];
             let relative = [0, 1, 2].map(|axis| (position[axis] - centre[axis]) * scale);
@@ -855,7 +865,7 @@ fn icon() -> Result<Vec<u8>, String> {
         return Err("the icon isn't 8-bit RGBA".into());
     }
     let mut bgra = pixels[..info.buffer_size()].to_vec();
-    for pixel in bgra.chunks_exact_mut(4) {
+    for pixel in bgra.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Ok(crate::game_mod::screen_dds(info.width, info.height, &bgra))

@@ -392,7 +392,9 @@ pub fn export(
                                         (name, company_id, explicit_city)
                                     }
                                     Place::Fuel => match fuel_brands.stations.get(&item.uid) {
-                                        Some(station) => (Some(station.name.clone()), Some(station.company), station.city),
+                                        Some(station) => {
+                                            (Some(station.name.clone()), Some(station.company), station.city)
+                                        }
                                         None => (None, None, None),
                                     },
                                     _ => (None, None, None),
@@ -606,14 +608,7 @@ pub fn export(
         let at = docks.iter().fold([0.0, 0.0], |sum, dock| [sum[0] + dock[0] / count, sum[1] + dock[1] / count]);
         let place = if train { Place::Train } else { Place::Ferry };
         let name = definitions.ferries.get(&port).map(|name| strings.resolve(name).unwrap_or(name).to_owned());
-        to_route.push(PendingRoute {
-            place,
-            name: name.clone(),
-            company_id: None,
-            city: None,
-            at,
-            junction: None,
-        });
+        to_route.push(PendingRoute { place, name: name.clone(), company_id: None, city: None, at, junction: None });
         features.push(place_feature(at, place, name.or_else(|| place.generic_name(strings))));
         counts.places += 1;
     }
@@ -1205,12 +1200,11 @@ fn shown_water(
             .get(&cell(p[0], p[1]))
             .is_some_and(|list| list.iter().any(|&index| height_in(&triangles[index as usize], p).is_some()))
     };
-    let all_heights_below =
-        |triangles: &[[Vertex; 3]], cells: &HashMap<(i32, i32), Vec<u32>>, p: Point, limit: f32| {
-            cells
-                .get(&cell(p[0], p[1]))
-                .is_none_or(|list| list.iter().all(|&index| height_in(&triangles[index as usize], p).is_none_or(|h| h <= limit)))
-        };
+    let all_heights_below = |triangles: &[[Vertex; 3]], cells: &HashMap<(i32, i32), Vec<u32>>, p: Point, limit: f32| {
+        cells.get(&cell(p[0], p[1])).is_none_or(|list| {
+            list.iter().all(|&index| height_in(&triangles[index as usize], p).is_none_or(|h| h <= limit))
+        })
+    };
     let (w, h) = (nx + 2, nz + 2);
     let mut field = vec![-reach; w * h];
     // Where it shows next to its own edge (where it goes on into the water beyond it).
@@ -2098,9 +2092,7 @@ fn resolve_destination_city(
     city_areas: &[(u64, [f32; 4])],
     known_cities: &HashMap<u64, City>,
 ) -> Option<u64> {
-    explicit_city
-        .filter(|token| *token != 0 && known_cities.contains_key(token))
-        .or_else(|| city_of(at, city_areas))
+    explicit_city.filter(|token| *token != 0 && known_cities.contains_key(token)).or_else(|| city_of(at, city_areas))
 }
 
 /// The city a place at `at` belongs to: the city whose area it's in, or the nearest within reach (some
@@ -2815,10 +2807,7 @@ mod tests {
             bounds: [0.0; 4],
             data: ItemData::Company { dlc_guard: 0, company, city, prefab, node: uid },
         };
-        let items = [
-            company_item(1, scania_dlr, milano, 100),
-            company_item(2, ali_car_dlr, phoenix, 200),
-        ];
+        let items = [company_item(1, scania_dlr, milano, 100), company_item(2, ali_car_dlr, phoenix, 200)];
         // Only prefab 100 has SpawnKind::Dealer; ATS car dealership prefab 200 does not.
         let visible_dealers = HashSet::from([100u64]);
         let linked = dealer_companies_from(&items, &visible_dealers);

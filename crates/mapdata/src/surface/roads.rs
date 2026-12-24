@@ -90,7 +90,9 @@ fn drivable_look_lanes(unit: &sii::Unit) -> (Vec<f32>, Vec<f32>) {
     let entries = |key: &'static str| unit.all(key).filter(|value| value.parse::<u32>().is_err());
     let side = |lanes_key: &'static str, moved_key: &'static str, sign: f32| -> Vec<(&str, f32)> {
         let moved: Vec<f32> = entries(moved_key)
-            .map(|pair| pair.trim_matches(['(', ')']).split(',').next().and_then(|x| x.trim().parse().ok()).unwrap_or(0.0))
+            .map(|pair| {
+                pair.trim_matches(['(', ')']).split(',').next().and_then(|x| x.trim().parse().ok()).unwrap_or(0.0)
+            })
             .collect();
         entries(lanes_key)
             .enumerate()
@@ -102,9 +104,12 @@ fn drivable_look_lanes(unit: &sii::Unit) -> (Vec<f32>, Vec<f32>) {
     };
     let left_raw = side("lanes_left", "lane_offsets_left", -1.0);
     let right_raw = side("lanes_right", "lane_offsets_right", 1.0);
-    let is_regular = |kind: &str| !kind.starts_with("traffic_lane.rail") && !kind.starts_with("traffic_lane.no_vehicles");
+    let is_regular =
+        |kind: &str| !kind.starts_with("traffic_lane.rail") && !kind.starts_with("traffic_lane.no_vehicles");
     let has_regular = left_raw.iter().chain(&right_raw).any(|(kind, _)| is_regular(kind));
-    let keep = |kind: &str| !kind.starts_with("traffic_lane.rail") && (!has_regular || !kind.starts_with("traffic_lane.no_vehicles"));
+    let keep = |kind: &str| {
+        !kind.starts_with("traffic_lane.rail") && (!has_regular || !kind.starts_with("traffic_lane.no_vehicles"))
+    };
     let left = left_raw.into_iter().filter(|(kind, _)| keep(kind)).map(|(_, off)| off).collect();
     let right = right_raw.into_iter().filter(|(kind, _)| keep(kind)).map(|(_, off)| off).collect();
     (left, right)
@@ -152,35 +157,40 @@ impl Look {
 
     /// Computes each carriageway's drivable lane center, drivable width (excluding shoulders), lane count, and
     /// directionality, while preserving `surface_width` for 2D map compatibility.
-    pub fn drivable_carriageways(&self, section: &Section, measured_oneway_offset: Option<f32>) -> Vec<DrivableCarriageway> {
+    pub fn drivable_carriageways(
+        &self,
+        section: &Section,
+        measured_oneway_offset: Option<f32>,
+    ) -> Vec<DrivableCarriageway> {
         let lane_w = 2.0 * LANE_HALF;
         let [right, left] = section.outer;
         if let Some([inner_right, inner_left]) = section.inner {
-            let side = |s_lo: f64, s_hi: f64, offsets: &[f32], legacy_size: Option<f64>, sign: f64| -> DrivableCarriageway {
-                let surf_w = (s_hi - s_lo).max(0.0);
-                if let Some((d_lo, d_hi, lanes)) = band_from_offsets(offsets) {
-                    let (across, drive_width) = fit_band(s_lo, s_hi, d_lo, d_hi);
-                    DrivableCarriageway { across, surface_width: surf_w, drive_width, lanes, oneway: true }
-                } else if let Some(size) = legacy_size.filter(|&s| s > 0.0) {
-                    let (d_lo, d_hi) = if sign > 0.0 {
-                        (self.offset, self.offset + size)
+            let side =
+                |s_lo: f64, s_hi: f64, offsets: &[f32], legacy_size: Option<f64>, sign: f64| -> DrivableCarriageway {
+                    let surf_w = (s_hi - s_lo).max(0.0);
+                    if let Some((d_lo, d_hi, lanes)) = band_from_offsets(offsets) {
+                        let (across, drive_width) = fit_band(s_lo, s_hi, d_lo, d_hi);
+                        DrivableCarriageway { across, surface_width: surf_w, drive_width, lanes, oneway: true }
+                    } else if let Some(size) = legacy_size.filter(|&s| s > 0.0) {
+                        let (d_lo, d_hi) = if sign > 0.0 {
+                            (self.offset, self.offset + size)
+                        } else {
+                            (-(self.offset + size), -self.offset)
+                        };
+                        let (across, drive_width) = fit_band(s_lo, s_hi, d_lo, d_hi);
+                        let lanes = ((size / lane_w).round() as u32).max(1);
+                        DrivableCarriageway { across, surface_width: surf_w, drive_width, lanes, oneway: true }
                     } else {
-                        (-(self.offset + size), -self.offset)
-                    };
-                    let (across, drive_width) = fit_band(s_lo, s_hi, d_lo, d_hi);
-                    let lanes = ((size / lane_w).round() as u32).max(1);
-                    DrivableCarriageway { across, surface_width: surf_w, drive_width, lanes, oneway: true }
-                } else {
-                    let lanes = ((surf_w / lane_w).round() as u32).max(1);
-                    DrivableCarriageway {
-                        across: (s_lo + s_hi) * 0.5,
-                        surface_width: surf_w,
-                        drive_width: surf_w,
-                        lanes,
-                        oneway: true,
+                        let lanes = ((surf_w / lane_w).round() as u32).max(1);
+                        DrivableCarriageway {
+                            across: (s_lo + s_hi) * 0.5,
+                            surface_width: surf_w,
+                            drive_width: surf_w,
+                            lanes,
+                            oneway: true,
+                        }
                     }
-                }
-            };
+                };
             return vec![
                 side(inner_right, right, &self.drive_right, self.sizes.map(|(_, r)| r), 1.0),
                 side(-left, -inner_left, &self.drive_left, self.sizes.map(|(l, _)| l), -1.0),
@@ -206,22 +216,13 @@ impl Look {
             all.extend_from_slice(&self.drive_right);
             if let Some((d_lo, d_hi, lanes)) = band_from_offsets(&all) {
                 let (across, drive_width) = fit_band(s_lo, s_hi, d_lo, d_hi);
-                return vec![DrivableCarriageway {
-                    across,
-                    surface_width: surf_w,
-                    drive_width,
-                    lanes,
-                    oneway: false,
-                }];
+                return vec![DrivableCarriageway { across, surface_width: surf_w, drive_width, lanes, oneway: false }];
             }
         }
 
         if self.drive_left.is_empty() != self.drive_right.is_empty() {
-            let (offsets, is_right) = if !self.drive_right.is_empty() {
-                (&self.drive_right, true)
-            } else {
-                (&self.drive_left, false)
-            };
+            let (offsets, is_right) =
+                if !self.drive_right.is_empty() { (&self.drive_right, true) } else { (&self.drive_left, false) };
             if let Some((raw_lo, raw_hi, lanes)) = band_from_offsets(offsets) {
                 let raw_w = raw_hi - raw_lo;
                 let n = lanes as usize;
@@ -232,13 +233,7 @@ impl Look {
                 };
                 let mid = measured_oneway_offset.map_or(default_mid, f64::from);
                 let (across, drive_width) = fit_band(s_lo, s_hi, mid - raw_w * 0.5, mid + raw_w * 0.5);
-                return vec![DrivableCarriageway {
-                    across,
-                    surface_width: surf_w,
-                    drive_width,
-                    lanes,
-                    oneway: true,
-                }];
+                return vec![DrivableCarriageway { across, surface_width: surf_w, drive_width, lanes, oneway: true }];
             }
         }
 
@@ -249,23 +244,11 @@ impl Look {
             let lanes = ((raw_w / lane_w).round() as u32).max(1);
             let oneway = size_left <= 0.05 || size_right <= 0.05;
             let (across, drive_width) = fit_band(s_lo, s_hi, d_lo, d_hi);
-            return vec![DrivableCarriageway {
-                across,
-                surface_width: surf_w,
-                drive_width,
-                lanes,
-                oneway,
-            }];
+            return vec![DrivableCarriageway { across, surface_width: surf_w, drive_width, lanes, oneway }];
         }
 
         let lanes = ((surf_w / lane_w).round() as u32).max(1);
-        vec![DrivableCarriageway {
-            across: surf_mid,
-            surface_width: surf_w,
-            drive_width: surf_w,
-            lanes,
-            oneway: false,
-        }]
+        vec![DrivableCarriageway { across: surf_mid, surface_width: surf_w, drive_width: surf_w, lanes, oneway: false }]
     }
 }
 
@@ -390,7 +373,8 @@ impl Looks {
         let mut strips = Vec::new();
         if let Some((size_left, size_right)) = look.sizes {
             // The junctions a legacy road meets end in the middle of its metre's fade to the terrain.
-            let outer = [look.offset + size_right + look.shoulders.1 + 0.5, look.offset + size_left + look.shoulders.0 + 0.5];
+            let outer =
+                [look.offset + size_right + look.shoulders.1 + 0.5, look.offset + size_left + look.shoulders.0 + 0.5];
             if sidewalks[1] > 0.0 {
                 strips.push([outer[0], outer[0] + sidewalks[1], 0.1]);
             }
@@ -409,9 +393,19 @@ impl Looks {
             let (la, lb) = (left.from + look.offset, left.to + look.offset);
             let left_reach = self.edge(sides[6], -lb, -1.0, &mut strips);
             self.edge(sides[7], -la, 1.0, &mut strips);
-            Some(Section { outer: [rb, lb], inner: Some([ra, la]), strips, ground_from: [rb + right_reach, lb + left_reach] })
+            Some(Section {
+                outer: [rb, lb],
+                inner: Some([ra, la]),
+                strips,
+                ground_from: [rb + right_reach, lb + left_reach],
+            })
         } else {
-            Some(Section { outer: [rb, -ra], inner: None, strips, ground_from: [rb + right_reach, -ra + left_of_right] })
+            Some(Section {
+                outer: [rb, -ra],
+                inner: None,
+                strips,
+                ground_from: [rb + right_reach, -ra + left_of_right],
+            })
         }
     }
 }
@@ -426,7 +420,11 @@ fn lanes_reach(unit: &sii::Unit) -> [f64; 2] {
     let rail = unit.all("lanes_right").chain(unit.all("lanes_left")).any(|lane| lane.starts_with("traffic_lane.rail"));
     let nearer = |key: &str| -> f64 {
         let text = unit.get(key).unwrap_or("");
-        text.trim_matches(|c| c == '(' || c == ')').split(',').next().and_then(|first| first.trim().parse().ok()).unwrap_or(0.0)
+        text.trim_matches(|c| c == '(' || c == ')')
+            .split(',')
+            .next()
+            .and_then(|first| first.trim().parse().ok())
+            .unwrap_or(0.0)
     };
     match (right, left) {
         // A single track on a one-way look's lane.
@@ -473,7 +471,8 @@ impl Edge {
     /// How far the edge has moved `at` metres along a chain `length` long.
     pub fn at(&self, at: f64, length: f64) -> f64 {
         let (start, end) = (clean(self.start), clean(self.end));
-        let long = |d: f64| if d == 0.0 { 0.0 } else { (EASE_SLOPE * d.abs()).max(EASE_SHORTEST).min(length * EASE_MOST) };
+        let long =
+            |d: f64| if d == 0.0 { 0.0 } else { (EASE_SLOPE * d.abs()).max(EASE_SHORTEST).min(length * EASE_MOST) };
         let (start_long, end_long) = (long(start), long(end));
         let smooth = |f: f64| f * f * (3.0 - 2.0 * f);
         if start * end > 0.0 && length - start_long - end_long < HOLD_BELOW {
@@ -686,12 +685,7 @@ impl Network {
 }
 
 /// How far a road's ends have to move where two looks meet on a node with no prefab: each goes halfway.
-pub fn halfway(
-    own: &Section,
-    arrives: bool,
-    other: &Section,
-    other_arrives: bool,
-) -> [f64; 4] {
+pub fn halfway(own: &Section, arrives: bool, other: &Section, other_arrives: bool) -> [f64; 4] {
     let same_way = arrives != other_arrives;
     let flip = |s: [f64; 2]| if same_way { s } else { [s[1], s[0]] };
     let outer = flip(other.outer);
@@ -704,9 +698,18 @@ pub fn halfway(
 }
 
 /// A road's surfaces as triangles along it, a stretch about `step` long each, for what passes over what.
-pub fn faces(a: &Node, b: &Node, length: f64, section: &Section, kind: Kind, step: f64, out: &mut dyn FnMut(Kind, [[f64; 3]; 3])) {
+pub fn faces(
+    a: &Node,
+    b: &Node,
+    length: f64,
+    section: &Section,
+    kind: Kind,
+    step: f64,
+    out: &mut dyn FnMut(Kind, [[f64; 3]; 3]),
+) {
     let steps = ((length / step).ceil() as usize).clamp(1, 100);
-    let stations: Vec<([f64; 3], [f64; 2])> = (0..=steps).map(|i| frame(a, b, length, i as f64 / steps as f64, true)).collect();
+    let stations: Vec<([f64; 3], [f64; 2])> =
+        (0..=steps).map(|i| frame(a, b, length, i as f64 / steps as f64, true)).collect();
     let [right, left] = section.outer;
     let mut bands: Vec<(Kind, f64, f64)> = match section.inner {
         Some([inner_right, inner_left]) => vec![(kind, inner_right, right), (kind, -left, -inner_left)],
@@ -764,7 +767,12 @@ pub fn shape(
     let left_edge = |i: usize| -(outer_left + offsets[i][1]);
     let median_right = |i: usize| inner[0] + offsets[i][2];
     let median_left = |i: usize| -(inner[1] + offsets[i][3]);
-    let stretch = |start: usize, end: usize, from: &dyn Fn(usize) -> f64, to: &dyn Fn(usize) -> f64, lift: f64| -> Vec<[f64; 3]> {
+    let stretch = |start: usize,
+                   end: usize,
+                   from: &dyn Fn(usize) -> f64,
+                   to: &dyn Fn(usize) -> f64,
+                   lift: f64|
+     -> Vec<[f64; 3]> {
         let side = |across: &dyn Fn(usize) -> f64| -> Vec<[f64; 3]> {
             let line: Vec<[f64; 3]> = (start..=end)
                 .map(|i| {
@@ -923,7 +931,8 @@ mod tests {
             drive_right,
             ..Look::default()
         };
-        let sec = Section { outer: [19.0, 19.0], inner: Some([1.0, 1.0]), strips: Vec::new(), ground_from: [19.0, 19.0] };
+        let sec =
+            Section { outer: [19.0, 19.0], inner: Some([1.0, 1.0]), strips: Vec::new(), ground_from: [19.0, 19.0] };
         let ways = freeway.drivable_carriageways(&sec, None);
         assert_eq!(
             ways,

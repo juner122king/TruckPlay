@@ -267,10 +267,11 @@ impl Block {
         }
         let mut written = 0;
         let mut bytes = 0u64;
+        let mut created_dirs: HashSet<(u8, u32)> = HashSet::new();
         let mut level: HashMap<(u32, u32), Layer> = HashMap::new();
         for ((x, y), list) in &in_tile {
             let upper = faces_in.get(&(*x, *y)).map_or(&[][..], Vec::as_slice);
-            let layer = self.deepest(*x, *y, list, upper, &face_index, &quad_index);
+            let mut layer = self.deepest(*x, *y, list, upper, &face_index, &quad_index);
             if let (Some(probes), Some(here)) = (&self.probes, probes_in.get(&(*x, *y))) {
                 check_probes(&layer, &TileGrid::new(*x, *y), probes, here, seen);
             }
@@ -278,9 +279,14 @@ impl Block {
                 continue;
             }
             let encoded = encode(&layer, f64::from(FINE), THIN * f64::from(FINE), 0, raised_file(*x, *y));
-            bytes += put(dir, SURFACE_ZOOM, *x, *y, &encoded)?;
+            bytes += put(dir, SURFACE_ZOOM, *x, *y, &encoded, &mut created_dirs)?;
             written += 1;
-            level.insert((*x, *y), layer);
+            // Further-out surface zooms only keep non-near `Kind::Water` polygons: drop roads/quiet/edges immediately.
+            layer.edges.clear();
+            layer.surfaces.retain(|(_, kind, near, _), _| !*near && *kind == Kind::Water);
+            if !layer.surfaces.is_empty() {
+                level.insert((*x, *y), layer);
+            }
         }
         // Further out: only what shows from there, each tile from the four inside it.
         for zoom in (SURFACE_FAR_ZOOM..SURFACE_ZOOM).rev() {
@@ -295,7 +301,7 @@ impl Block {
                     continue;
                 }
                 let encoded = encode(&layer, f64::from(FINE), THIN_FAR * f64::from(FINE), SMALLEST_FAR, 0);
-                bytes += put(dir, zoom, tile.0, tile.1, &encoded)?;
+                bytes += put(dir, zoom, tile.0, tile.1, &encoded, &mut created_dirs)?;
                 written += 1;
                 level.insert(tile, layer);
             }
@@ -321,29 +327,58 @@ impl Block {
             let (level, face) = (self.levels[face as usize], &self.faces[face as usize]);
             let ring: Ring = face.t.iter().map(|p| to_tile.spot(p[0], p[2])).collect();
             if shapes::twice_area(&ring) != 0 {
-                groups.entry((level, face.kind, face.near, raised && at_height(face.kind))).or_default().push(shapes::outward(ring));
+                groups
+                    .entry((level, face.kind, face.near, raised && at_height(face.kind)))
+                    .or_default()
+                    .push(shapes::outward(ring));
             }
         }
         self.claimed(&to_tile, quads, &mut groups);
-        // The quiet ground goes on under the roads, so nothing shows between them.
-        for risen in [false, true] {
-            let under: Vec<Ring> = groups
-                .iter()
-                .filter(|((level, kind, _, raised), _)| *level == 0 && matches!(kind, Kind::Road(_)) && *raised == risen)
-                .flat_map(|(_, rings)| rings.iter().cloned())
-                .collect();
-            if !under.is_empty() {
-                groups.entry((0, Kind::Quiet, false, risen)).or_default().extend(under);
-            }
-        }
         let reach = (f64::from(EXTENT) / 64.0) as i32 * FINE;
         let side = EXTENT as i32 * FINE;
         let clip = vec![shapes::rectangle(-reach, -reach, side + reach, side + reach)];
+        let quiet_raw: [Vec<Ring>; 2] = [
+            groups.remove(&(0, Kind::Quiet, false, false)).unwrap_or_default(),
+            groups.remove(&(0, Kind::Quiet, false, true)).unwrap_or_default(),
+        ];
         let mut layer = Layer::default();
         for (key, rings) in groups {
             let parts = cut_up(shapes::intersect_shapes(&rings, &clip));
             if !parts.is_empty() {
                 layer.surfaces.insert(key, parts);
+            }
+        }
+        // The quiet ground goes on under the roads, so nothing shows between them: reuse the already-clipped and
+        // unioned road outlines instead of running `i_overlay` over every raw road ring a second time.
+        for (idx, risen) in [false, true].into_iter().enumerate() {
+            let mut road_groups = 0usize;
+            let mut single_road_key: Option<Key> = None;
+            for &key in layer.surfaces.keys() {
+                if key.0 == 0 && matches!(key.1, Kind::Road(_)) && key.3 == risen {
+                    road_groups += 1;
+                    single_road_key = Some(key);
+                }
+            }
+            if quiet_raw[idx].is_empty() && road_groups == 1 {
+                if let Some(road_key) = single_road_key
+                    && let Some(parts) = layer.surfaces.get(&road_key).cloned()
+                {
+                    layer.surfaces.insert((0, Kind::Quiet, false, risen), parts);
+                }
+                continue;
+            }
+            let mut combined: Vec<Ring> =
+                if quiet_raw[idx].is_empty() { Vec::new() } else { shapes::intersect(&quiet_raw[idx], &clip) };
+            for (key, parts) in &layer.surfaces {
+                if key.0 == 0 && matches!(key.1, Kind::Road(_)) && key.3 == risen {
+                    combined.extend(parts.iter().flatten().cloned());
+                }
+            }
+            if !combined.is_empty() {
+                let parts = cut_up(shapes::shapes(&combined));
+                if !parts.is_empty() {
+                    layer.surfaces.insert((0, Kind::Quiet, false, risen), parts);
+                }
             }
         }
         for (key, parts) in &layer.surfaces {
@@ -375,7 +410,8 @@ impl Block {
         };
         for ((class, near, tunnel), claims) in by_class {
             let kind = if tunnel { Kind::Tunnel(class) } else { Kind::of(class) };
-            let bands: Vec<Vec<[f64; 2]>> = claims.iter().filter(|claim| claim.band).map(|claim| on_tile(&claim.line)).collect();
+            let bands: Vec<Vec<[f64; 2]>> =
+                claims.iter().filter(|claim| claim.band).map(|claim| on_tile(&claim.line)).collect();
             let half = if class == RoadClass::Rail { TRACK_HALF } else { LANE_HALF };
             let band = shapes::around_lines(&bands, half, scale);
             if !band.is_empty() {
@@ -390,7 +426,11 @@ impl Block {
             }
             let ground: Vec<Ring> = quads
                 .iter()
-                .map(|&quad| shapes::outward(self.quads[quad as usize].corners.iter().map(|c| to_tile.spot(c[0], c[2])).collect()))
+                .map(|&quad| {
+                    shapes::outward(
+                        self.quads[quad as usize].corners.iter().map(|c| to_tile.spot(c[0], c[2])).collect(),
+                    )
+                })
                 .filter(|ring: &Ring| shapes::twice_area(ring) != 0)
                 .collect();
             let lines: Vec<Vec<[f64; 2]>> = claims.iter().map(|claim| on_tile(&claim.line)).collect();
@@ -435,7 +475,8 @@ const QUAD_CELL: f64 = 16.0;
 /// The cells of [`QUAD_CELL`] a box reaches.
 fn cells(x0: f64, z0: f64, x1: f64, z1: f64) -> impl Iterator<Item = (i32, i32)> {
     let (first_z, last_z) = ((z0 / QUAD_CELL).floor() as i32, (z1 / QUAD_CELL).floor() as i32);
-    ((x0 / QUAD_CELL).floor() as i32..=(x1 / QUAD_CELL).floor() as i32).flat_map(move |x| (first_z..=last_z).map(move |z| (x, z)))
+    ((x0 / QUAD_CELL).floor() as i32..=(x1 / QUAD_CELL).floor() as i32)
+        .flat_map(move |x| (first_z..=last_z).map(move |z| (x, z)))
 }
 
 /// Where a block has paving.
@@ -492,13 +533,15 @@ fn uncovered(quad: &Quad, over: &[Quad], index: &QuadIndex) -> Vec<Shape> {
     if above.is_empty() {
         return vec![Shape { kind: Kind::Quiet, near: false, raw: true, ring: quad.corners.to_vec() }];
     }
-    let spot = |p: &[f64; 3]| Spot::new(((p[0] - x0) * CUT_GRID).round() as i32, ((p[2] - z0) * CUT_GRID).round() as i32);
+    let spot =
+        |p: &[f64; 3]| Spot::new(((p[0] - x0) * CUT_GRID).round() as i32, ((p[2] - z0) * CUT_GRID).round() as i32);
     let ring = |corners: &[[f64; 3]; 4]| -> Ring {
         let mut ring: Ring = corners.iter().map(spot).collect();
         ring.dedup();
         shapes::outward(ring)
     };
-    let cut: Vec<Ring> = above.iter().map(|other| ring(&other.corners)).filter(|ring| shapes::twice_area(ring) != 0).collect();
+    let cut: Vec<Ring> =
+        above.iter().map(|other| ring(&other.corners)).filter(|ring| shapes::twice_area(ring) != 0).collect();
     shapes::difference(&[ring(&quad.corners)], &cut)
         .into_iter()
         .map(|left| Shape {
@@ -529,7 +572,8 @@ impl QuadIndex {
 
     /// The quads in the cells a box reaches.
     fn in_box(&self, [x0, z0, x1, z1]: [f64; 4]) -> Vec<u32> {
-        let mut found: Vec<u32> = cells(x0, z0, x1, z1).flat_map(|cell| self.cells.get(&cell).into_iter().flatten().copied()).collect();
+        let mut found: Vec<u32> =
+            cells(x0, z0, x1, z1).flat_map(|cell| self.cells.get(&cell).into_iter().flatten().copied()).collect();
         found.sort_unstable();
         found.dedup();
         found
@@ -588,7 +632,8 @@ impl TileGrid {
     fn ground(&self, fx: f64, fy: f64) -> [f64; 2] {
         let tiles = (1u64 << SURFACE_ZOOM) as f64;
         let (mx, my) = ((fx / self.scale + self.origin[0]) / tiles, (fy / self.scale + self.origin[1]) / tiles);
-        let lat = (2.0 * ((0.5 - my) * 2.0 * std::f64::consts::PI).exp().atan() - std::f64::consts::FRAC_PI_2).to_degrees();
+        let lat =
+            (2.0 * ((0.5 - my) * 2.0 * std::f64::consts::PI).exp().atan() - std::f64::consts::FRAC_PI_2).to_degrees();
         [(mx * 360.0 - 180.0) * METRES_PER_DEGREE, -lat * METRES_PER_DEGREE]
     }
 
@@ -607,7 +652,13 @@ const PROBE_ROW: i32 = 512;
 const PROBE_BESIDE: f64 = 2.0;
 
 /// What's drawn at each probe: road if any is, else the first of the rest.
-fn check_probes(layer: &Layer, to_tile: &TileGrid, probes: &[(u32, [f64; 2])], here: &[u32], seen: &mut dyn FnMut(u32, [f64; 2], Option<Kind>)) {
+fn check_probes(
+    layer: &Layer,
+    to_tile: &TileGrid,
+    probes: &[(u32, [f64; 2])],
+    here: &[u32],
+    seen: &mut dyn FnMut(u32, [f64; 2], Option<Kind>),
+) {
     // Each kind's sides by row.
     let mut rows: BTreeMap<Kind, HashMap<i32, Vec<(Spot, Spot)>>> = BTreeMap::new();
     for ((_, kind, ..), parts) in &layer.surfaces {
@@ -642,7 +693,9 @@ fn check_probes(layer: &Layer, to_tile: &TileGrid, probes: &[(u32, [f64; 2])], h
         let mut found = None;
         for [dx, dy] in beside {
             for (kind, sides) in &rows {
-                if covers(sides, x + dx, y + dy) && (found.is_none() || matches!(kind, Kind::Road(_) | Kind::Tunnel(_) | Kind::Rail)) {
+                if covers(sides, x + dx, y + dy)
+                    && (found.is_none() || matches!(kind, Kind::Road(_) | Kind::Tunnel(_) | Kind::Rail))
+                {
                     found = Some(*kind);
                 }
             }
@@ -665,7 +718,8 @@ fn true_edges(to_tile: &TileGrid, parts: &[Vec<Ring>], index: &FaceIndex, side: 
             let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
             let (ax, ay, bx, by) = (f64::from(a.x), f64::from(a.y), f64::from(b.x), f64::from(b.y));
             let long = (bx - ax).hypot(by - ay);
-            let on_frame = [a, b].iter().all(|p| p.x <= -reach || p.y <= -reach || p.x >= side + reach || p.y >= side + reach);
+            let on_frame =
+                [a, b].iter().all(|p| p.x <= -reach || p.y <= -reach || p.x >= side + reach || p.y >= side + reach);
             let mut edge = false;
             if long > 0.0 && !on_frame {
                 let (mx, my) = ((ax + bx) / 2.0, (ay + by) / 2.0);
@@ -727,9 +781,18 @@ fn merged(tile: (u32, u32), children: &[Child]) -> Layer {
     out
 }
 
-fn put(dir: &Path, zoom: u8, x: u32, y: u32, bytes: &[u8]) -> std::io::Result<u64> {
+fn put(
+    dir: &Path,
+    zoom: u8,
+    x: u32,
+    y: u32,
+    bytes: &[u8],
+    created_dirs: &mut HashSet<(u8, u32)>,
+) -> std::io::Result<u64> {
     let folder = dir.join(zoom.to_string()).join(x.to_string());
-    std::fs::create_dir_all(&folder)?;
+    if created_dirs.insert((zoom, x)) {
+        std::fs::create_dir_all(&folder)?;
+    }
     std::fs::write(folder.join(format!("{y}.pbf")), bytes)?;
     Ok(bytes.len() as u64)
 }
@@ -752,13 +815,16 @@ pub fn add_service(dir: &Path, rings: &[&Vec<[f64; 3]>]) -> std::io::Result<(usi
     let reach = (f64::from(EXTENT) / 64.0) as i32 * FINE;
     let side = EXTENT as i32 * FINE;
     let clip = vec![shapes::rectangle(-reach, -reach, side + reach, side + reach)];
-    let round = |p: &Spot| [(f64::from(p.x) / f64::from(FINE)).round() as i64, (f64::from(p.y) / f64::from(FINE)).round() as i64];
+    let round = |p: &Spot| {
+        [(f64::from(p.x) / f64::from(FINE)).round() as i64, (f64::from(p.y) / f64::from(FINE)).round() as i64]
+    };
     let mut written = 0;
     let mut bytes = 0u64;
     let mut created_dirs = std::collections::HashSet::<u32>::new();
     for ((x, y), list) in in_tile {
         let to_tile = TileGrid::new(x, y);
-        let here: Vec<Ring> = list.iter().map(|&ring| rings[ring as usize].iter().map(|p| to_tile.spot(p[0], p[2])).collect()).collect();
+        let here: Vec<Ring> =
+            list.iter().map(|&ring| rings[ring as usize].iter().map(|p| to_tile.spot(p[0], p[2])).collect()).collect();
         let parts = cut_up(shapes::intersect_shapes(&here, &clip));
         let (commands, _) = polygon_commands(&parts, &round, THIN * f64::from(FINE), 0);
         if commands.is_empty() {
@@ -869,7 +935,12 @@ impl Writer {
 /// how many rings. A reader tells outlines from holes by the way they turn alone, so a ring that thinning and rounding have
 /// turned round goes: a sliver of a hole taken for an outline takes every hole after it from the outline they're in, and
 /// a lawn and the pool on it come out filled.
-fn polygon_commands(parts: &[Vec<Ring>], round: &impl Fn(&Spot) -> [i64; 2], thin: f64, smallest: i64) -> (Vec<u32>, usize) {
+fn polygon_commands(
+    parts: &[Vec<Ring>],
+    round: &impl Fn(&Spot) -> [i64; 2],
+    thin: f64,
+    smallest: i64,
+) -> (Vec<u32>, usize) {
     let mut commands: Vec<u32> = Vec::new();
     let mut cursor = [0i64; 2];
     let mut rings = 0;
@@ -1034,7 +1105,6 @@ mod tests {
         }
     }
 
-
     fn turned(ring: Ring) -> Ring {
         ring.into_iter().rev().collect()
     }
@@ -1054,7 +1124,12 @@ mod tests {
         block.raised_shapes.insert(0);
         let layer = block.deepest(x, y, &[0, 1], &[], &FaceIndex::new(&block.faces), &QuadIndex::new(&block.quads));
         // Each road, and the quiet ground under each: under one that goes, that goes too.
-        for key in [(0, road, false, true), (0, road, false, false), (0, Kind::Quiet, false, true), (0, Kind::Quiet, false, false)] {
+        for key in [
+            (0, road, false, true),
+            (0, road, false, false),
+            (0, Kind::Quiet, false, true),
+            (0, Kind::Quiet, false, false),
+        ] {
             assert!(layer.surfaces.contains_key(&key), "{:?}", layer.surfaces.keys().collect::<Vec<_>>());
         }
         // The file's number, as the cab works it out: its tile at the files' zoom.

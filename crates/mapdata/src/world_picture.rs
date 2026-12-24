@@ -182,7 +182,8 @@ impl WorldPicture {
         let column = |x: usize| (0..n).any(|y| land(x, y));
         // Each side's outer lines without land: the frame where the land runs to it, more where the sea does.
         let empty = |line: &dyn Fn(usize) -> bool| (0..n).take_while(|&k| !line(k)).count();
-        let sides = [empty(&|k| column(k)), empty(&|k| row(k)), empty(&|k| column(n - 1 - k)), empty(&|k| row(n - 1 - k))];
+        let sides =
+            [empty(&|k| column(k)), empty(&|k| row(k)), empty(&|k| column(n - 1 - k)), empty(&|k| row(n - 1 - k))];
         let Some(frame) = sides.iter().copied().min().filter(|frame| *frame < n / 2) else { return [None; 4] };
         let at = |side: usize| {
             let along = if side.is_multiple_of(2) { origin[0] } else { origin[1] };
@@ -299,8 +300,11 @@ mod tests {
     #[test]
     fn the_pictures_grid_is_its_pixels() {
         let grey: Vec<u8> = (0..64 * 64).map(|i| if i % 64 < 20 { 155 } else { 53 }).collect();
-        let placements =
-            [USA_PLACEMENT, Placement { origin: [0.0, 0.0], scale: 10.0 }, Placement { origin: [-3.3, 7.7], scale: 0.3 }];
+        let placements = [
+            USA_PLACEMENT,
+            Placement { origin: [0.0, 0.0], scale: 10.0 },
+            Placement { origin: [-3.3, 7.7], scale: 0.3 },
+        ];
         for placement in placements {
             let picture = WorldPicture::from_grey(&grey, 64, placement);
             let grid = picture.grid(false);

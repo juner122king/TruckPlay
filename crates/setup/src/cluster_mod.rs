@@ -30,7 +30,10 @@ use westplay_shared::cluster::{
 };
 
 use crate::game::Kind;
-use crate::game_mod::{SCREEN_DIR, ShownPart, add_to, add_to_window, block_list, field_of, mark_corner, material, tobj, transparent_dds};
+use crate::game_mod::{
+    SCREEN_DIR, ShownPart, ZipEntry, add_to, add_to_window, block_list, field_of, mark_corner, material, tobj,
+    transparent_dds,
+};
 
 /// Manifest path inside `westplay.scs` listing patched cluster scripts & slots, checked by `game_screens_current`.
 pub(crate) const MANIFEST: &str = "material/ui/westplay/cluster_manifest.txt";
@@ -104,6 +107,41 @@ impl Discovered {
         files.extend(self.interior_overrides.iter().cloned());
         files
     }
+
+    /// Streaming ZIP entries for all discovered cluster slots plus the 8 page-ID markers, avoiding multi-MB
+    /// zero-buffer allocations for transparent DDS textures.
+    pub(crate) fn asset_entries(&self) -> Vec<(String, ZipEntry)> {
+        let mut entries = Vec::new();
+        for layout in &self.layouts {
+            let name = cluster_texture_id(layout.slot);
+            let rows = cluster_texture_height(layout.slot as usize);
+            entries.push((format!("{SCREEN_DIR}/{name}.mat"), ZipEntry::Bytes(material(&name).into_bytes())));
+            entries.push((
+                format!("{SCREEN_DIR}/{name}.tobj"),
+                ZipEntry::Bytes(tobj(&format!("/{SCREEN_DIR}/{name}.dds"))),
+            ));
+            entries.push((
+                format!("{SCREEN_DIR}/{name}.dds"),
+                ZipEntry::TransparentDds { width: CLUSTER_WIDTH, height: rows },
+            ));
+        }
+        for page in CLUSTER_PAGE_MARK_MIN_HEIGHT..=CLUSTER_PAGE_MARK_MAX_HEIGHT {
+            let name = page_mark_texture_id(page);
+            entries.push((format!("{SCREEN_DIR}/{name}.mat"), ZipEntry::Bytes(material(&name).into_bytes())));
+            entries.push((
+                format!("{SCREEN_DIR}/{name}.tobj"),
+                ZipEntry::Bytes(tobj(&format!("/{SCREEN_DIR}/{name}.dds"))),
+            ));
+            entries.push((
+                format!("{SCREEN_DIR}/{name}.dds"),
+                ZipEntry::TransparentDds { width: CLUSTER_PAGE_MARK_WIDTH, height: page },
+            ));
+        }
+        entries.push((MANIFEST.to_owned(), ZipEntry::Bytes(self.manifest().into_bytes())));
+        entries
+            .extend(self.interior_overrides.iter().map(|(path, bytes)| (path.clone(), ZipEntry::Bytes(bytes.clone()))));
+        entries
+    }
 }
 
 /// Texture base name for cluster slot `slot`: `cluster_0`, `cluster_1`, …
@@ -153,7 +191,9 @@ pub fn discover(game: &GameFiles) -> Discovered {
         if shared_with_analog {
             let mut redirected_any = false;
             for item in &full_lcd_items {
-                if let Some(rewritten) = redirect_interior_dashboard(game, &item.interior_path, &script_path, &target_script) {
+                if let Some(rewritten) =
+                    redirect_interior_dashboard(game, &item.interior_path, &script_path, &target_script)
+                {
                     overrides.push((item.interior_path.clone(), rewritten));
                     redirected_any = true;
                 }
@@ -189,15 +229,13 @@ pub fn discover(game: &GameFiles) -> Discovered {
                 aspect_override = q.aspect_override;
             }
         }
-        let aspect_ratio = mesh_geo
-            .map(|(_, ratio)| ratio)
-            .or(aspect_override)
-            .or(script_aspect)
-            .unwrap_or(2.45)
-            .clamp(1.25, 3.6);
+        let aspect_ratio =
+            mesh_geo.map(|(_, ratio)| ratio).or(aspect_override).or(script_aspect).unwrap_or(2.45).clamp(1.25, 3.6);
 
         let rows = cluster_texture_height(slot as usize);
-        let Ok((patched, page_count)) = patch_cluster_script(&script_text, &cluster_texture_id(slot), shown.as_ref(), rows) else {
+        let Ok((patched, page_count)) =
+            patch_cluster_script(&script_text, &cluster_texture_id(slot), shown.as_ref(), rows)
+        else {
             continue;
         };
 
@@ -276,9 +314,8 @@ pub fn is_full_lcd_script(text: &str) -> bool {
     let blocks = block_list(&lines);
     let has_window = blocks.iter().any(|b| field_of(&lines, b, "my_parent") == Some("null"));
     let has_page_100 = blocks.iter().any(|b| b.kind == "ui::group" && field_of(&lines, b, "id") == Some("100"));
-    let has_cluster_readout = blocks.iter().any(|b| {
-        field_of(&lines, b, "id").is_some_and(|id| CLUSTER_ELEMENT_IDS.contains(&id))
-    });
+    let has_cluster_readout =
+        blocks.iter().any(|b| field_of(&lines, b, "id").is_some_and(|id| CLUSTER_ELEMENT_IDS.contains(&id)));
     has_window && has_page_100 && has_cluster_readout
 }
 
@@ -287,6 +324,7 @@ pub fn is_full_lcd_script(text: &str) -> bool {
 ///    whole window) with the extra signature rows extending below the visible rect.
 /// 2. Adds transparent 1/64-corner page-ID markers (`cluster_page_1..=8`) to every existing display page group
 ///    (`id: 100..=800`).
+///
 /// Returns `(patched_text, page_group_count)`.
 pub fn patch_cluster_script(
     text: &str,
@@ -393,11 +431,7 @@ fn extract_dashboard_geometry(game: &GameFiles, interior: &InteriorRef) -> Optio
 
     let look_token = interior.look.as_deref().and_then(string_to_token);
     let materials = pmd.materials(look_token);
-    let variant_idx = interior
-        .variant
-        .as_deref()
-        .and_then(string_to_token)
-        .and_then(|tok| pmd.variant(tok));
+    let variant_idx = interior.variant.as_deref().and_then(string_to_token).and_then(|tok| pmd.variant(tok));
     let visible_attr = string_to_token("visible");
 
     // Collect piece indices that belong to visible parts for this interior variant.

@@ -335,9 +335,10 @@ pub fn mod_from_files(kind: Kind, package: &str, name: &str, files: &Path) -> Mo
 fn read_mod(kind: Kind, mut found: Mod, files: PathBuf) -> Mod {
     match ModFiles::open(&files) {
         Ok(opened) => {
-            found.categories = opened.categories();
-            found.author = opened.author();
-            found.map = opened.map_content(kind);
+            let (categories, author) = opened.manifest_info();
+            found.map = opened.map_content(kind, &categories);
+            found.categories = categories;
+            found.author = author;
         }
         Err(problem) => found.problem = Some(problem),
     }
@@ -461,24 +462,26 @@ impl ModFiles {
         units.iter().find(|unit| unit.class == "mod_package")?.get("display_name").map(str::to_owned)
     }
 
-    /// Who its manifest says made it (`author`).
-    fn author(&self) -> Option<String> {
-        let units = save::read(&self.read("manifest.sii")?).ok()?;
-        units.iter().find(|unit| unit.class == "mod_package")?.get("author").map(str::to_owned)
-    }
-
-    /// What its manifest says it is.
-    fn categories(&self) -> Vec<String> {
-        let Some(units) = self.read("manifest.sii").and_then(|data| save::read(&data).ok()) else { return Vec::new() };
-        units
+    /// Reads and parses `manifest.sii` once to extract both `category[]` and `author`.
+    fn manifest_info(&self) -> (Vec<String>, Option<String>) {
+        let Some(units) = self.read("manifest.sii").and_then(|data| save::read(&data).ok()) else {
+            return (Vec::new(), None);
+        };
+        let categories = units
             .iter()
             .filter(|unit| unit.class == "mod_package")
             .flat_map(|unit| unit.all("category"))
             .map(str::to_owned)
-            .collect()
+            .collect();
+        let author = units
+            .iter()
+            .find(|unit| unit.class == "mod_package")
+            .and_then(|unit| unit.get("author"))
+            .map(str::to_owned);
+        (categories, author)
     }
 
-    fn map_content(&self, kind: Kind) -> MapContent {
+    fn map_content(&self, kind: Kind, categories: &[String]) -> MapContent {
         let (mut maps, _) = self.list("map");
         // An archive may list the base map's sectors without listing `map` itself (TruckersMP's HQ pack).
         if maps.is_empty() {
@@ -498,7 +501,6 @@ impl ModFiles {
         // An archive listing no folder at its root hides them (a folder or a zip always shows its own): it may
         // hold the map's models (ProMods' do), unless its manifest says what it is and that isn't a map (a
         // truck: the Actros L Addon, whose root doesn't list).
-        let categories = self.categories();
         let not_a_map =
             !categories.is_empty() && !categories.iter().any(|category| category.eq_ignore_ascii_case("map"));
         let hidden = matches!(self, Self::Archive(_)) && self.list("").0.is_empty() && !not_a_map;

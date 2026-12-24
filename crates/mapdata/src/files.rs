@@ -2,13 +2,14 @@
 //! earlier one's at the same path (the base game first, then its DLCs, then mods). Each is the game's
 //! own `.scs` archive ([`crate::archive`]), or a folder extracted from one (for development).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
-use crate::archive::{Archive, ArchiveError};
+use crate::archive::{Archive, ArchiveError, HashMap64, IdentityBuildHasher};
 use crate::texture::Texture;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 static VERIFIED_READS: AtomicU64 = AtomicU64::new(0);
 static VERIFIED_BYTES: AtomicU64 = AtomicU64::new(0);
 pub fn verification_bytes() -> u64 {
@@ -60,14 +61,30 @@ impl std::error::Error for FileError {}
 pub const BASE_ARCHIVES: [&str; 8] =
     ["base", "base_map", "base_share", "base_vehicle", "base_cfg", "core", "def", "locale"];
 
+/// Lazily built O(1) override index across unsalted `.scs` archives when many mounts are stacked.
+enum MountIndex {
+    Linear,
+    Indexed {
+        /// Highest unsalted archive index containing any entry (file or directory) at this hash.
+        any_by_hash: HashMap64<usize>,
+        /// Highest unsalted archive index containing a non-directory entry (file/texture) at this hash.
+        file_by_hash: HashMap64<usize>,
+        /// Mount indices that cannot be indexed by unsalted CityHash64 (folder mounts and salted archives), ascending.
+        dynamic_mounts: Vec<usize>,
+    },
+}
+
+const INDEX_MOUNT_THRESHOLD: usize = 8;
+
 pub struct GameFiles {
     /// Earliest first.
     mounts: Vec<Mount>,
+    override_index: OnceLock<MountIndex>,
     recorder: crate::dependencies::Recorder,
-    initial_stamp: std::sync::Mutex<Option<String>>,
+    initial_stamp: Mutex<Option<String>>,
     /// The files that couldn't be read or understood, which what's made from them is made without
     /// ([`Self::note_unread`]): by path, why.
-    unread: std::sync::Mutex<BTreeMap<String, String>>,
+    unread: Mutex<BTreeMap<String, String>>,
 }
 
 /// The files a map was made without, as they couldn't be read or understood ([`GameFiles::note_unread`]): how many,
@@ -86,10 +103,45 @@ impl GameFiles {
     pub fn new(mounts: Vec<Mount>) -> Self {
         Self {
             mounts,
+            override_index: OnceLock::new(),
             recorder: Default::default(),
             initial_stamp: Default::default(),
-            unread: std::sync::Mutex::default(),
+            unread: Mutex::default(),
         }
+    }
+
+    fn index(&self) -> &MountIndex {
+        self.override_index.get_or_init(|| {
+            if self.mounts.len() < INDEX_MOUNT_THRESHOLD {
+                return MountIndex::Linear;
+            }
+            let total_entries: usize = self
+                .mounts
+                .iter()
+                .map(|m| match m {
+                    Mount::Archive(a) if a.salt() == 0 => a.len(),
+                    _ => 0,
+                })
+                .sum();
+            let cap = (total_entries / 2).max(1024);
+            let mut any_by_hash = HashMap64::with_capacity_and_hasher(cap, IdentityBuildHasher);
+            let mut file_by_hash = HashMap64::with_capacity_and_hasher(cap, IdentityBuildHasher);
+            let mut dynamic_mounts = Vec::new();
+            for (idx, mount) in self.mounts.iter().enumerate() {
+                match mount {
+                    Mount::Archive(archive) if archive.salt() == 0 => {
+                        for (hash, is_dir) in archive.entry_flags() {
+                            any_by_hash.insert(hash, idx);
+                            if !is_dir {
+                                file_by_hash.insert(hash, idx);
+                            }
+                        }
+                    }
+                    _ => dynamic_mounts.push(idx),
+                }
+            }
+            MountIndex::Indexed { any_by_hash, file_by_hash, dynamic_mounts }
+        })
     }
 
     /// Notes that `path` couldn't be read or understood (`why`), so what it holds is left out: a definition, a
@@ -204,11 +256,10 @@ impl GameFiles {
         self.observed("texture", path, self.read_texture_untracked(path), |v| match v {
             None => "missing".into(),
             Some(t) => {
-                let mut bytes = Vec::with_capacity(t.rgba.len() + 8);
-                bytes.extend(t.width.to_le_bytes());
-                bytes.extend(t.height.to_le_bytes());
-                bytes.extend(&t.rgba);
-                crate::dependencies::optional_digest(Some(&bytes))
+                let mut head = [0u8; 8];
+                head[0..4].copy_from_slice(&t.width.to_le_bytes());
+                head[4..8].copy_from_slice(&t.height.to_le_bytes());
+                crate::dependencies::optional_digest_chunks(&[&head, &t.rgba])
             }
         })
     }
@@ -216,25 +267,20 @@ impl GameFiles {
         self.observed("textureTop", path, self.read_texture_top_untracked(path), |v| match v {
             None => "missing".into(),
             Some(t) => {
-                let mut bytes = Vec::with_capacity(t.data.len() + 24);
-                bytes.extend(t.width.to_le_bytes());
-                bytes.extend(t.height.to_le_bytes());
-                bytes.extend(t.format.to_le_bytes());
-                bytes.extend((t.row_alignment as u64).to_le_bytes());
-                bytes.extend(&t.data);
-                crate::dependencies::optional_digest(Some(&bytes))
+                let mut head = [0u8; 20];
+                head[0..4].copy_from_slice(&t.width.to_le_bytes());
+                head[4..8].copy_from_slice(&t.height.to_le_bytes());
+                head[8..12].copy_from_slice(&t.format.to_le_bytes());
+                head[12..20].copy_from_slice(&(t.row_alignment as u64).to_le_bytes());
+                crate::dependencies::optional_digest_chunks(&[&head, &t.data])
             }
         })
     }
     pub fn list(&self, path: &str) -> Result<Vec<String>, FileError> {
-        self.observed("list", path, self.list_untracked(path), |v| {
-            crate::dependencies::digest(&serde_json::to_vec(v).unwrap())
-        })
+        self.observed("list", path, self.list_untracked(path), crate::dependencies::json_digest)
     }
     pub fn dirs(&self, path: &str) -> Result<Vec<String>, FileError> {
-        self.observed("dirs", path, self.dirs_untracked(path), |v| {
-            crate::dependencies::digest(&serde_json::to_vec(v).unwrap())
-        })
+        self.observed("dirs", path, self.dirs_untracked(path), crate::dependencies::json_digest)
     }
     /// Replay queries so new overrides, directories and previously missing files count too.
     pub fn verify_dependencies(&self, expected: &crate::dependencies::Dependencies) -> Result<bool, FileError> {
@@ -244,11 +290,35 @@ impl GameFiles {
         &self,
         expected: &crate::dependencies::Dependencies,
         allow_cache: bool,
-        stop: Option<&std::sync::atomic::AtomicBool>,
+        stop: Option<&AtomicBool>,
     ) -> Result<bool, FileError> {
-        use std::collections::HashMap;
-        use std::sync::{Mutex, OnceLock};
-        static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+        const MAX_CACHE_ENTRIES: usize = 200_000;
+        const EVICT_BATCH: usize = 50_000;
+        #[derive(Default)]
+        struct VerifyCache {
+            map: HashMap<String, String>,
+            order: VecDeque<String>,
+        }
+        impl VerifyCache {
+            fn insert_batch(&mut self, entries: Vec<(String, String)>) {
+                for (key, value) in entries {
+                    if self.map.insert(key.clone(), value).is_none() {
+                        self.order.push_back(key);
+                    }
+                }
+                if self.map.len() > MAX_CACHE_ENTRIES {
+                    let target = MAX_CACHE_ENTRIES.saturating_sub(EVICT_BATCH);
+                    while self.map.len() > target {
+                        let Some(oldest) = self.order.pop_front() else {
+                            self.map.clear();
+                            break;
+                        };
+                        self.map.remove(&oldest);
+                    }
+                }
+            }
+        }
+        static CACHE: OnceLock<Mutex<VerifyCache>> = OnceLock::new();
         let cache = CACHE.get_or_init(Default::default);
         if expected.version != crate::dependencies::VERSION
             || !expected.stable
@@ -257,61 +327,197 @@ impl GameFiles {
         {
             return Ok(false);
         }
-        self.track_dependencies();
-        let stack_stamp = self.input_stamp();
-        for key in expected.queries.keys() {
-            if stop.is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire)) {
-                return Err(FileError {
-                    path: String::new(),
-                    mount: PathBuf::new(),
-                    error: ArchiveError::Io(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled")),
+        let initial_stamp = self.input_stamp();
+        *self.initial_stamp.lock().unwrap_or_else(|e| e.into_inner()) = Some(initial_stamp.clone());
+        // Precompute each archive mount's stamp once (eliminates O(queries) repeated filesystem stat calls).
+        let mount_stamps: Vec<Option<String>> = if allow_cache {
+            self.mounts
+                .iter()
+                .map(|m| match m {
+                    Mount::Archive(a) => {
+                        let path = a.path();
+                        Some(format!(
+                            "{}:{}",
+                            path.to_string_lossy(),
+                            crate::dependencies::input_stamp(&[path.to_path_buf()])
+                        ))
+                    }
+                    Mount::Folder(_) => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let queries: Vec<(&str, &str)> = expected.queries.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let next = AtomicUsize::new(0);
+        let mismatch = AtomicBool::new(false);
+        let cancelled = AtomicBool::new(false);
+        let first_error: Mutex<Option<FileError>> = Mutex::new(None);
+        let threads = crate::threads::for_a_build().min(queries.len().div_ceil(16).max(1));
+
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    let mut local_cache_inserts: Vec<(String, String)> = Vec::new();
+                    let mut local_folder_stamps: HashMap<PathBuf, String> = HashMap::new();
+                    loop {
+                        if mismatch.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
+                            break;
+                        }
+                        if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+                            cancelled.store(true, Ordering::Release);
+                            break;
+                        }
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(key, expected_val)) = queries.get(idx) else { break };
+                        let Some((op, path)) = key.split_once(':') else {
+                            mismatch.store(true, Ordering::Release);
+                            break;
+                        };
+                        let cache_key = if allow_cache {
+                            let identity = if op == "read" {
+                                match self.mount_index(path) {
+                                    Some(mount_idx) => match &mount_stamps[mount_idx] {
+                                        Some(precomputed) => precomputed.clone(),
+                                        None => {
+                                            let source = self.mounts[mount_idx].name();
+                                            let input = source.join(path.trim_start_matches('/'));
+                                            local_folder_stamps
+                                                .entry(input.clone())
+                                                .or_insert_with(|| {
+                                                    format!(
+                                                        "{}:{}",
+                                                        source.to_string_lossy(),
+                                                        crate::dependencies::input_stamp(&[input])
+                                                    )
+                                                })
+                                                .clone()
+                                        }
+                                    },
+                                    None => initial_stamp.clone(),
+                                }
+                            } else {
+                                initial_stamp.clone()
+                            };
+                            let key_str = format!("{identity}:{key}");
+                            let cached = cache.lock().unwrap_or_else(|e| e.into_inner()).map.get(&key_str).cloned();
+                            if let Some(value) = cached {
+                                VERIFIED_HITS.fetch_add(1, Ordering::Relaxed);
+                                if value != expected_val {
+                                    mismatch.store(true, Ordering::Release);
+                                    break;
+                                }
+                                continue;
+                            }
+                            Some(key_str)
+                        } else {
+                            None
+                        };
+                        VERIFIED_READS.fetch_add(1, Ordering::Relaxed);
+                        let (bytes, actual_digest) = match op {
+                            "read" => match self.read_untracked(path) {
+                                Ok(v) => {
+                                    (v.as_ref().map_or(0, Vec::len), crate::dependencies::optional_digest(v.as_deref()))
+                                }
+                                Err(err) => {
+                                    first_error.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(err);
+                                    mismatch.store(true, Ordering::Release);
+                                    break;
+                                }
+                            },
+                            "texture" => match self.read_texture_untracked(path) {
+                                Ok(v) => {
+                                    let len = v.as_ref().map_or(0, |t| t.rgba.len());
+                                    let digest = match v {
+                                        None => "missing".into(),
+                                        Some(t) => {
+                                            let mut head = [0u8; 8];
+                                            head[0..4].copy_from_slice(&t.width.to_le_bytes());
+                                            head[4..8].copy_from_slice(&t.height.to_le_bytes());
+                                            crate::dependencies::optional_digest_chunks(&[&head, &t.rgba])
+                                        }
+                                    };
+                                    (len, digest)
+                                }
+                                Err(err) => {
+                                    first_error.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(err);
+                                    mismatch.store(true, Ordering::Release);
+                                    break;
+                                }
+                            },
+                            "textureTop" => match self.read_texture_top_untracked(path) {
+                                Ok(v) => {
+                                    let len = v.as_ref().map_or(0, |t| t.data.len());
+                                    let digest = match v {
+                                        None => "missing".into(),
+                                        Some(t) => {
+                                            let mut head = [0u8; 20];
+                                            head[0..4].copy_from_slice(&t.width.to_le_bytes());
+                                            head[4..8].copy_from_slice(&t.height.to_le_bytes());
+                                            head[8..12].copy_from_slice(&t.format.to_le_bytes());
+                                            head[12..20].copy_from_slice(&(t.row_alignment as u64).to_le_bytes());
+                                            crate::dependencies::optional_digest_chunks(&[&head, &t.data])
+                                        }
+                                    };
+                                    (len, digest)
+                                }
+                                Err(err) => {
+                                    first_error.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(err);
+                                    mismatch.store(true, Ordering::Release);
+                                    break;
+                                }
+                            },
+                            "list" => match self.list_untracked(path) {
+                                Ok(v) => (v.iter().map(String::len).sum(), crate::dependencies::json_digest(&v)),
+                                Err(err) => {
+                                    first_error.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(err);
+                                    mismatch.store(true, Ordering::Release);
+                                    break;
+                                }
+                            },
+                            "dirs" => match self.dirs_untracked(path) {
+                                Ok(v) => (v.iter().map(String::len).sum(), crate::dependencies::json_digest(&v)),
+                                Err(err) => {
+                                    first_error.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(err);
+                                    mismatch.store(true, Ordering::Release);
+                                    break;
+                                }
+                            },
+                            _ => {
+                                mismatch.store(true, Ordering::Release);
+                                break;
+                            }
+                        };
+                        VERIFIED_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+                        if let Some(cache_key) = cache_key {
+                            local_cache_inserts.push((cache_key, actual_digest.clone()));
+                        }
+                        if actual_digest != expected_val {
+                            mismatch.store(true, Ordering::Release);
+                            break;
+                        }
+                    }
+                    if !local_cache_inserts.is_empty() {
+                        cache.lock().unwrap_or_else(|e| e.into_inner()).insert_batch(local_cache_inserts);
+                    }
                 });
             }
-            let Some((op, path)) = key.split_once(':') else { return Ok(false) };
-            let cache_key = if allow_cache {
-                // Reads from the same source are shared even when two profiles have different other mods.
-                let identity = if op == "read" {
-                    self.source(path)
-                        .map(|source| {
-                            let input = if source.is_dir() { source.join(path) } else { source.to_path_buf() };
-                            format!("{}:{}", source.to_string_lossy(), crate::dependencies::input_stamp(&[input]))
-                        })
-                        .unwrap_or_else(|| stack_stamp.clone())
-                } else {
-                    stack_stamp.clone()
-                };
-                let key_str = format!("{identity}:{key}");
-                let cached = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key_str).cloned();
-                if let Some(value) = cached {
-                    VERIFIED_HITS.fetch_add(1, Ordering::Relaxed);
-                    self.recorder.record(op, path, value);
-                    continue;
-                }
-                Some(key_str)
-            } else {
-                None
-            };
-            VERIFIED_READS.fetch_add(1, Ordering::Relaxed);
-            let bytes = match op {
-                "read" => self.read(path)?.map_or(0, |v| v.len()),
-                "texture" => self.read_texture(path)?.map_or(0, |v| v.rgba.len()),
-                "textureTop" => self.read_texture_top(path)?.map_or(0, |v| v.data.len()),
-                "list" => self.list(path)?.iter().map(|v| v.len()).sum(),
-                "dirs" => self.dirs(path)?.iter().map(|v| v.len()).sum(),
-                _ => return Ok(false),
-            };
-            VERIFIED_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
-            if let Some(cache_key) = cache_key
-                && let Some(value) = self.recorder.value(key)
-            {
-                let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-                if cache.len() >= 200_000 {
-                    cache.clear();
-                }
-                cache.insert(cache_key, value);
-            }
+        });
+
+        if cancelled.load(Ordering::Acquire) {
+            return Err(FileError {
+                path: String::new(),
+                mount: PathBuf::new(),
+                error: ArchiveError::Io(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled")),
+            });
         }
-        Ok(self.dependencies().as_ref() == Some(expected) && self.inputs_unchanged())
+        if let Some(err) = first_error.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            return Err(err);
+        }
+        if mismatch.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        Ok(self.inputs_unchanged())
     }
 
     /// Where a game path is read from (the latest mount that has it: an archive's path, or a folder's), so a
@@ -328,20 +534,71 @@ impl GameFiles {
 
     /// The place among the mounts of the latest that has `path`.
     fn mount_index(&self, path: &str) -> Option<usize> {
-        self.mounts.iter().rposition(|mount| match mount {
-            Mount::Archive(archive) => archive.contains(path),
-            Mount::Folder(root) => root.join(path.trim_start_matches('/')).is_file(),
-        })
+        match self.index() {
+            MountIndex::Linear => self.mounts.iter().rposition(|mount| match mount {
+                Mount::Archive(archive) => archive.contains(path),
+                Mount::Folder(root) => root.join(path.trim_start_matches('/')).is_file(),
+            }),
+            MountIndex::Indexed { any_by_hash, dynamic_mounts, .. } => {
+                let h = crate::archive::path_hash(path);
+                let base_idx = any_by_hash.get(&h).copied();
+                for &idx in dynamic_mounts.iter().rev() {
+                    if base_idx.is_some_and(|b| idx < b) {
+                        break;
+                    }
+                    let has = match &self.mounts[idx] {
+                        Mount::Archive(archive) => archive.contains(path),
+                        Mount::Folder(root) => root.join(path.trim_start_matches('/')).is_file(),
+                    };
+                    if has {
+                        return Some(idx);
+                    }
+                }
+                base_idx
+            }
+        }
     }
 
     /// Mounts `mount` over everything mounted so far (a mod: its files replace the same paths below it).
     pub fn mount(&mut self, mount: Mount) {
         self.mounts.push(mount);
+        self.override_index = OnceLock::new();
     }
 
     /// Reads a game path such as `/def/world/road_look.sii` (leading slash optional): from the latest
     /// mount that has it, `None` if none does.
     fn read_untracked(&self, path: &str) -> Result<Option<Vec<u8>>, FileError> {
+        if let MountIndex::Indexed { file_by_hash, dynamic_mounts, .. } = self.index() {
+            let h = crate::archive::path_hash(path);
+            let base_idx = file_by_hash.get(&h).copied();
+            for &idx in dynamic_mounts.iter().rev() {
+                if base_idx.is_some_and(|b| idx < b) {
+                    break;
+                }
+                let mount = &self.mounts[idx];
+                let read = match mount {
+                    Mount::Archive(archive) => archive.read(path),
+                    Mount::Folder(root) => match std::fs::read(root.join(path.trim_start_matches('/'))) {
+                        Ok(bytes) => Ok(Some(bytes)),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                        Err(_) if root.join(path.trim_start_matches('/')).is_dir() => Ok(None),
+                        Err(error) => Err(ArchiveError::Io(error)),
+                    },
+                };
+                match read {
+                    Ok(Some(bytes)) => return Ok(Some(bytes)),
+                    Ok(None) => {}
+                    Err(error) => return Err(file_error(path, mount, error)),
+                }
+            }
+            if let Some(idx) = base_idx {
+                let mount = &self.mounts[idx];
+                if let Mount::Archive(archive) = mount {
+                    return archive.read_by_hash(h).map_err(|error| file_error(path, mount, error));
+                }
+            }
+            return Ok(None);
+        }
         for mount in self.mounts.iter().rev() {
             let read = match mount {
                 Mount::Archive(archive) => archive.read(path),
@@ -365,6 +622,28 @@ impl GameFiles {
     /// A texture's top level as stored ([`crate::archive::Archive::read_texture_top`]), from the latest archive
     /// that has it (not from extracted folders: there, the `.dds` beside the `.tobj` is the picture).
     fn read_texture_top_untracked(&self, path: &str) -> Result<Option<crate::archive::RawTexture>, FileError> {
+        if let MountIndex::Indexed { any_by_hash, dynamic_mounts, .. } = self.index() {
+            let h = crate::archive::path_hash(path);
+            let base_idx = any_by_hash.get(&h).copied();
+            for &idx in dynamic_mounts.iter().rev() {
+                if base_idx.is_some_and(|b| idx < b) {
+                    break;
+                }
+                let mount = &self.mounts[idx];
+                if let Mount::Archive(archive) = mount
+                    && archive.contains(path)
+                {
+                    return archive.read_texture_top(path).map_err(|error| file_error(path, mount, error));
+                }
+            }
+            if let Some(idx) = base_idx {
+                let mount = &self.mounts[idx];
+                if let Mount::Archive(archive) = mount {
+                    return archive.read_texture_top_by_hash(h).map_err(|error| file_error(path, mount, error));
+                }
+            }
+            return Ok(None);
+        }
         for mount in self.mounts.iter().rev() {
             if let Mount::Archive(archive) = mount
                 && archive.contains(path)
@@ -378,6 +657,42 @@ impl GameFiles {
     /// Reads a texture (a `.tobj` path) from the latest mount that has it: from an archive's texture entry,
     /// or in an extracted folder from the `.dds` file beside its `.tobj`.
     fn read_texture_untracked(&self, path: &str) -> Result<Option<Texture>, FileError> {
+        if let MountIndex::Indexed { any_by_hash, dynamic_mounts, .. } = self.index() {
+            let h = crate::archive::path_hash(path);
+            let base_idx = any_by_hash.get(&h).copied();
+            for &idx in dynamic_mounts.iter().rev() {
+                if base_idx.is_some_and(|b| idx < b) {
+                    break;
+                }
+                let mount = &self.mounts[idx];
+                let read = match mount {
+                    Mount::Archive(archive) if archive.contains(path) => archive.read_texture(path),
+                    Mount::Archive(_) => Ok(None),
+                    Mount::Folder(root) => {
+                        let dds = root.join(path.trim_start_matches('/')).with_extension("dds");
+                        match std::fs::read(&dds) {
+                            Ok(bytes) => Texture::from_dds(&bytes)
+                                .map(Some)
+                                .map_err(|what| ArchiveError::Unsupported { hash: 0, what }),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                            Err(error) => Err(ArchiveError::Io(error)),
+                        }
+                    }
+                };
+                match read {
+                    Ok(Some(texture)) => return Ok(Some(texture)),
+                    Ok(None) => {}
+                    Err(error) => return Err(file_error(path, mount, error)),
+                }
+            }
+            if let Some(idx) = base_idx {
+                let mount = &self.mounts[idx];
+                if let Mount::Archive(archive) = mount {
+                    return archive.read_texture_by_hash(h).map_err(|error| file_error(path, mount, error));
+                }
+            }
+            return Ok(None);
+        }
         for mount in self.mounts.iter().rev() {
             let read = match mount {
                 Mount::Archive(archive) if archive.contains(path) => archive.read_texture(path),
@@ -491,5 +806,34 @@ mod tests {
         std::fs::remove_file(a_mod.path.join(pair[1])).unwrap();
         assert_eq!(files.topmost_source(&pair), Some(game.path.as_path()));
         assert_eq!(files.topmost_source(&["map/europe/none.base"]), None);
+    }
+
+    #[test]
+    fn verify_dependencies_cached_exits_early_on_first_mismatch() {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(dir.path.join("def")).unwrap();
+        let files = GameFiles::new(vec![Mount::Folder(dir.path.clone())]);
+        files.track_dependencies();
+        let total = 256usize;
+        for i in 0..total {
+            let rel = format!("def/file_{i:03}.sii");
+            std::fs::write(dir.path.join(&rel), format!("v1-{i}")).unwrap();
+            assert!(files.read(&rel).unwrap().is_some());
+        }
+        let expected = files.dependencies().unwrap();
+        assert!(files.verify_dependencies_cached(&expected, false, None).unwrap());
+
+        // Mutate the leading files so whichever worker grabs the first batch immediately triggers early exit.
+        for i in 0..32 {
+            std::fs::write(dir.path.join(format!("def/file_{i:03}.sii")), "mutated").unwrap();
+        }
+        let (reads_before, _) = verification_totals();
+        assert!(!files.verify_dependencies_cached(&expected, false, None).unwrap());
+        let (reads_after, _) = verification_totals();
+        assert!(
+            (reads_after - reads_before) < (total as u64 / 2),
+            "expected early exit, got {} reads out of {total}",
+            reads_after - reads_before
+        );
     }
 }

@@ -213,7 +213,11 @@ fn place_locator(loc: &CameraLocator, node: &Node, scale: [f32; 3]) -> SpeedCame
 fn rotate_quat(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
     let [w, x, y, z] = q;
     let t = [2.0 * (y * v[2] - z * v[1]), 2.0 * (z * v[0] - x * v[2]), 2.0 * (x * v[1] - y * v[0])];
-    [v[0] + w * t[0] + y * t[2] - z * t[1], v[1] + w * t[1] + z * t[0] - x * t[2], v[2] + w * t[2] + x * t[1] - y * t[0]]
+    [
+        v[0] + w * t[0] + y * t[2] - z * t[1],
+        v[1] + w * t[1] + z * t[0] - x * t[2],
+        v[2] + w * t[2] + x * t[1] - y * t[0],
+    ]
 }
 
 fn mul_quat(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
@@ -286,10 +290,7 @@ mod tests {
             "def/world/sign.sii",
             b"SiiNunit\n{\nsign_model : sign.cam1\n{\n\tmodel_desc: \"/model/cam1.pmd\"\n}\nsign_model : sign.plain\n{\n\tmodel_desc: \"/model/plain.pmd\"\n}\n}\n",
         );
-        dir.write(
-            "model/cam1.pmg",
-            &pmg_with_hookup("speedcam.r", [4.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]),
-        );
+        dir.write("model/cam1.pmg", &pmg_with_hookup("speedcam.r", [4.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]));
         dir.write("model/plain.pmg", &pmg_with_hookup("other.hookup", [0.0; 3], [1.0, 0.0, 0.0, 0.0]));
 
         let files = GameFiles::new(vec![Mount::Folder(dir.0.clone())]);
@@ -302,7 +303,17 @@ mod tests {
         let mut nodes = HashMap::new();
         // 90 deg counter-clockwise around Y (facing West -x): (cos 45, 0, sin 45, 0)
         let s = std::f32::consts::FRAC_1_SQRT_2;
-        nodes.insert(1, Node { uid: 1, position: [100.0, 5.0, 200.0], rotation: [s, 0.0, s, 0.0], backward_item: 0, forward_item: 0, flags: 0 });
+        nodes.insert(
+            1,
+            Node {
+                uid: 1,
+                position: [100.0, 5.0, 200.0],
+                rotation: [s, 0.0, s, 0.0],
+                backward_item: 0,
+                forward_item: 0,
+                flags: 0,
+            },
+        );
         let map = Map {
             items: vec![
                 Item {

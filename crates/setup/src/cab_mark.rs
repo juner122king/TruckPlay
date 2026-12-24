@@ -49,14 +49,32 @@ impl Marks {
 /// mods' files, as it lists them: the last over the others). Also marks official cars with their own screen:
 /// their native parking display can hide WestPlay's GPS group while the driver remains inside the cab.
 pub fn for_tablet(game: &GameFiles, mods: &[PathBuf], mod_trucks: &[Spot], profiles: &[Vec<PathBuf>]) -> Marks {
-    let own = tablet::trucks(game).unwrap_or_default();
+    let opened = tablet::open_mods(mods);
+    for_tablet_with_opened(game, &opened, None, mod_trucks, profiles)
+}
+
+/// [`for_tablet`] reusing already-opened mod mounts ([`tablet::open_mods`]) and optionally pre-scanned
+/// vanilla tablet spots (`own_trucks`).
+pub fn for_tablet_with_opened(
+    game: &GameFiles,
+    opened_mods: &[(PathBuf, GameFiles)],
+    own_trucks: Option<&[Spot]>,
+    mod_trucks: &[Spot],
+    profiles: &[Vec<PathBuf>],
+) -> Marks {
+    let owned;
+    let own = match own_trucks {
+        Some(spots) => spots,
+        None => {
+            owned = tablet::trucks(game).unwrap_or_default();
+            &owned
+        }
+    };
     let mut trucks: BTreeSet<&str> = own.iter().chain(mod_trucks).map(|spot| spot.truck.as_str()).collect();
     for car in own_screen_cars() {
         trucks.insert(car);
     }
-    let mods: Vec<(PathBuf, GameFiles)> =
-        mods.iter().filter_map(|path| Some((path.clone(), mounted(path)?))).collect();
-    marks(game, &mods, &trucks, profiles)
+    marks(game, opened_mods, &trucks, profiles)
 }
 
 /// Official cars whose own-screen integration needs a cab mark even without a tablet accessory slot.
@@ -65,12 +83,6 @@ fn own_screen_cars() -> impl Iterator<Item = &'static str> {
         crate::trucks::Source::Car(id) if truck.layout.is_some() => Some(id),
         _ => None,
     })
-}
-
-/// A mod's files, mounted alone; `None` if it can't be opened.
-fn mounted(path: &Path) -> Option<GameFiles> {
-    let mount = if path.is_dir() { Mount::Folder(path.to_owned()) } else { Mount::Archive(Archive::open(path).ok()?) };
-    Some(GameFiles::new(vec![mount]))
 }
 
 /// The marks for `trucks`' interiors' dashboard scripts, from `game` and `mods` (each mounted alone, by its files).
@@ -95,7 +107,8 @@ fn marks(game: &GameFiles, mods: &[(PathBuf, GameFiles)], trucks: &BTreeSet<&str
         // The copy each profile loads: its topmost active mod's that has it, or the game's.
         let mut loaded: Vec<Vec<u8>> = Vec::new();
         for active in profiles {
-            let copy = active.iter().rev().filter_map(|files| by_files.get(files.as_path())).find_map(|files| read(files));
+            let copy =
+                active.iter().rev().filter_map(|files| by_files.get(files.as_path())).find_map(|files| read(files));
             if let Some(copy) = copy.or_else(|| read(game))
                 && !loaded.contains(&copy)
             {

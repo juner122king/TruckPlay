@@ -51,7 +51,12 @@ pub struct Area {
 pub fn reach_of(points: &[[f64; 2]]) -> [f64; 4] {
     let mut reach = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
     for p in points {
-        reach = [reach[0].min(p[0] - REACH), reach[1].min(p[1] - REACH), reach[2].max(p[0] + REACH), reach[3].max(p[1] + REACH)];
+        reach = [
+            reach[0].min(p[0] - REACH),
+            reach[1].min(p[1] - REACH),
+            reach[2].max(p[0] + REACH),
+            reach[3].max(p[1] + REACH),
+        ];
     }
     reach
 }
@@ -87,7 +92,13 @@ pub fn places(points: &[[f64; 2]]) -> Vec<Vec<[f64; 2]>> {
 
 /// The cells `rings` (in cells, even-odd) cover within `clip` (cells: min x, min y, max x, max y), those whose middles are, a run
 /// of a row at a time.
-fn runs(w: usize, h: usize, rings: &[Vec<[f64; 2]>], clip: [f64; 4], mut run: impl FnMut(std::ops::RangeInclusive<usize>)) {
+fn runs(
+    w: usize,
+    h: usize,
+    rings: &[Vec<[f64; 2]>],
+    clip: [f64; 4],
+    mut run: impl FnMut(std::ops::RangeInclusive<usize>),
+) {
     let (mut top, mut bottom) = (f64::MAX, f64::MIN);
     for p in rings.iter().flatten() {
         (top, bottom) = (top.min(p[1]), bottom.max(p[1]));
@@ -110,7 +121,7 @@ fn runs(w: usize, h: usize, rings: &[Vec<[f64; 2]>], clip: [f64; 4], mut run: im
             }
         }
         crossings.sort_by(f64::total_cmp);
-        for pair in crossings.chunks_exact(2) {
+        for pair in crossings.as_chunks::<2>().0 {
             let from = (pair[0].max(clip[0]) - 0.5).ceil().max(0.0) as usize;
             let to = (pair[1].min(clip[2] - 1e-9) - 0.5).floor().min(w as f64 - 1.0);
             if to >= from as f64 {
@@ -126,7 +137,11 @@ fn inside_distance(mask: &[bool], w: usize, h: usize, outside: f32) -> Vec<f32> 
     let mut d: Vec<f32> = mask.iter().map(|&on| if on { FAR } else { 0.0 }).collect();
     let step = |d: &mut [f32], x: usize, y: usize, dx: i64, dy: i64, cost: f32| {
         let (nx, ny) = (x as i64 + dx, y as i64 + dy);
-        let there = if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 { outside } else { d[ny as usize * w + nx as usize] };
+        let there = if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+            outside
+        } else {
+            d[ny as usize * w + nx as usize]
+        };
         let at = y * w + x;
         d[at] = d[at].min(there + cost);
     };
@@ -158,7 +173,9 @@ fn inside_distance(mask: &[bool], w: usize, h: usize, outside: f32) -> Vec<f32> 
 pub fn ground(points: &[[f64; 2]], found: &[Paving]) -> (Vec<Vec<[f64; 3]>>, Vec<u32>) {
     let [x0, z0, x1, z1] = reach_of(points);
     let (w, h) = (((x1 - x0) / CELL).ceil() as usize, ((z1 - z0) / CELL).ceil() as usize);
-    let in_cells = |ring: &[[f64; 3]]| -> Vec<[f64; 2]> { ring.iter().map(|p| [(p[0] - x0) / CELL, (p[2] - z0) / CELL]).collect() };
+    let in_cells = |ring: &[[f64; 3]]| -> Vec<[f64; 2]> {
+        ring.iter().map(|p| [(p[0] - x0) / CELL, (p[2] - z0) / CELL]).collect()
+    };
     let mut paved = vec![false; w * h];
     for paving in found {
         let [bx0, bz0, bx1, bz1] = paving.within;
@@ -248,13 +265,18 @@ pub fn ground(points: &[[f64; 2]], found: &[Paving]) -> (Vec<Vec<[f64; 3]>>, Vec
     let spot = |x: f64, z: f64| Spot::new(((x - x0) * CUT_GRID).round() as i32, ((z - z0) * CUT_GRID).round() as i32);
     let mask: Vec<Ring> = sea::trace(&field, w, h, 0.0)
         .iter()
-        .map(|ring| ring.iter().map(|p| spot(x0 + (f64::from(p[0]) + 0.5) * CELL, z0 + (f64::from(p[1]) + 0.5) * CELL)).collect())
+        .map(|ring| {
+            ring.iter()
+                .map(|p| spot(x0 + (f64::from(p[0]) + 0.5) * CELL, z0 + (f64::from(p[1]) + 0.5) * CELL))
+                .collect()
+        })
         .collect();
     let mut exact: Vec<Ring> = Vec::new();
     for paving in found {
         let mut own: Vec<Ring> = Vec::new();
         for piece in &paving.pieces {
-            let mut rings: Vec<Ring> = piece.iter().map(|ring| ring.iter().map(|p| spot(p[0], p[2])).collect()).collect();
+            let mut rings: Vec<Ring> =
+                piece.iter().map(|ring| ring.iter().map(|p| spot(p[0], p[2])).collect()).collect();
             // Its outline turning the way outlines do, so that pieces overlapping add up.
             let largest = rings.iter().map(|ring| shapes::twice_area(ring)).max_by_key(|area| area.abs()).unwrap_or(0);
             if largest < 0 {
@@ -268,7 +290,9 @@ pub fn ground(points: &[[f64; 2]], found: &[Paving]) -> (Vec<Vec<[f64; 3]>>, Vec
     }
     let rings = shapes::intersect(&exact, &mask)
         .iter()
-        .map(|ring| ring.iter().map(|p| [x0 + f64::from(p.x) / CUT_GRID, 0.0, z0 + f64::from(p.y) / CUT_GRID]).collect())
+        .map(|ring| {
+            ring.iter().map(|p| [x0 + f64::from(p.x) / CUT_GRID, 0.0, z0 + f64::from(p.y) / CUT_GRID]).collect()
+        })
         .collect();
     (rings, roads)
 }
@@ -289,10 +313,14 @@ mod tests {
     fn area(rings: &[Vec<[f64; 3]>]) -> f64 {
         let twice: f64 = rings
             .iter()
-            .map(|ring| (0..ring.len()).map(|i| {
-                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-                a[0] * b[2] - b[0] * a[2]
-            }).sum::<f64>())
+            .map(|ring| {
+                (0..ring.len())
+                    .map(|i| {
+                        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                        a[0] * b[2] - b[0] * a[2]
+                    })
+                    .sum::<f64>()
+            })
             .sum();
         twice.abs() / 2.0
     }
@@ -351,7 +379,8 @@ mod tests {
         let lot = square(0.0, 0.0, 100.0, 100.0);
         let touching = (1, vec![square(100.0, 0.0, 110.0, 100.0)]);
         let behind_a_verge = (2, vec![square(-20.0, 0.0, -8.0, 100.0)]);
-        let found = [Paving { within: [-1e6, -1e6, 1e6, 1e6], pieces: vec![lot], roads: vec![touching, behind_a_verge] }];
+        let found =
+            [Paving { within: [-1e6, -1e6, 1e6, 1e6], pieces: vec![lot], roads: vec![touching, behind_a_verge] }];
         assert_eq!(ground(&[[50.0, 50.0]], &found).1, [1]);
     }
 
@@ -372,7 +401,11 @@ mod tests {
         // A junction's surface, a loop: its outline with a hole, where the lay-by's paved island is.
         let mut circle = square(0.0, 0.0, 100.0, 60.0);
         circle.extend(square(10.0, 10.0, 90.0, 50.0).into_iter().map(|ring| ring.into_iter().rev().collect()));
-        let found = [Paving { within: [-1e6, -1e6, 1e6, 1e6], pieces: vec![square(10.0, 10.0, 90.0, 50.0)], roads: vec![(1, vec![circle])] }];
+        let found = [Paving {
+            within: [-1e6, -1e6, 1e6, 1e6],
+            pieces: vec![square(10.0, 10.0, 90.0, 50.0)],
+            roads: vec![(1, vec![circle])],
+        }];
         let (rings, roads) = ground(&[[50.0, 30.0]], &found);
         assert!((area(&rings) - 3200.0).abs() < 1.0, "{}", area(&rings));
         assert_eq!(roads, [1]);

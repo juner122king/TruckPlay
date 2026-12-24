@@ -21,7 +21,9 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::archive::{HashMap64, IdentityBuildHasher};
 use crate::files::{FileError, GameFiles};
 use crate::geometry;
 use crate::sector::ItemData;
@@ -92,9 +94,11 @@ pub struct Graph {
     /// The ways leaving each node: `leaving[start[n]..start[n + 1]]`.
     start: Vec<u32>,
     leaving: Vec<u32>,
-    by_uid: HashMap<u64, u32>,
+    by_uid: HashMap64<u32>,
     /// The ways arriving at each node, as `start`/`leaving` are for those leaving: made when first needed.
     arriving: std::sync::OnceLock<(Vec<u32>, Vec<u32>)>,
+    /// Spatial grid index of nodes with at least one leaving way, built lazily for O(1) [`Graph::nearest`].
+    spatial: std::sync::OnceLock<SpatialGrid>,
     /// How many times faster the game's clock runs than the map's ground is driven between towns: its crossings' times
     /// are in its clock ([`Graph::with_scale`]).
     scale: f32,
@@ -105,6 +109,107 @@ pub struct Graph {
     /// The least each plan can cost a metre in a straight line, by [`Plan::index`]: A*'s estimate (made when first
     /// needed).
     least: std::sync::OnceLock<[f32; 4]>,
+}
+
+const SPATIAL_CELL: f32 = 2000.0;
+
+struct SpatialGrid {
+    cells: HashMap<(i32, i32), Vec<u32>>,
+    min_cx: i32,
+    max_cx: i32,
+    min_cz: i32,
+    max_cz: i32,
+}
+
+impl SpatialGrid {
+    fn build(nodes: &[Node], start: &[u32]) -> Self {
+        let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        let (mut min_cx, mut max_cx) = (i32::MAX, i32::MIN);
+        let (mut min_cz, mut max_cz) = (i32::MAX, i32::MIN);
+        for (n, node) in nodes.iter().enumerate() {
+            if start[n + 1] <= start[n] || !node.x.is_finite() || !node.z.is_finite() {
+                continue;
+            }
+            let cx = (node.x / SPATIAL_CELL).floor() as i32;
+            let cz = (node.z / SPATIAL_CELL).floor() as i32;
+            min_cx = min_cx.min(cx);
+            max_cx = max_cx.max(cx);
+            min_cz = min_cz.min(cz);
+            max_cz = max_cz.max(cz);
+            cells.entry((cx, cz)).or_default().push(n as u32);
+        }
+        Self { cells, min_cx, max_cx, min_cz, max_cz }
+    }
+
+    fn nearest(&self, nodes: &[Node], start: &[u32], x: f32, z: f32) -> Option<u32> {
+        if self.cells.is_empty() {
+            return None;
+        }
+        let qx = (x / SPATIAL_CELL).floor() as i32;
+        let qz = (z / SPATIAL_CELL).floor() as i32;
+        let clamped_x = qx.clamp(self.min_cx, self.max_cx);
+        let clamped_z = qz.clamp(self.min_cz, self.max_cz);
+        // Far outside the map bounds (rare): fall back directly to linear scan of active nodes.
+        if (qx - clamped_x).abs().max((qz - clamped_z).abs()) > 8 {
+            return (0..nodes.len())
+                .filter(|&n| start[n + 1] > start[n])
+                .min_by(|&a, &b| {
+                    let dist = |n: usize| (nodes[n].x - x).powi(2) + (nodes[n].z - z).powi(2);
+                    dist(a).total_cmp(&dist(b))
+                })
+                .map(|n| n as u32);
+        }
+
+        let max_ring = (qx - self.min_cx)
+            .abs()
+            .max((self.max_cx - qx).abs())
+            .max((qz - self.min_cz).abs())
+            .max((self.max_cz - qz).abs());
+        let mut best: Option<(u32, f32)> = None;
+        let check_cell = |cx: i32, cz: i32, best: &mut Option<(u32, f32)>| {
+            let Some(bucket) = self.cells.get(&(cx, cz)) else { return };
+            for &n in bucket {
+                let node = &nodes[n as usize];
+                let d2 = (node.x - x).powi(2) + (node.z - z).powi(2);
+                let better = match *best {
+                    None => true,
+                    Some((best_n, best_d2)) => match d2.total_cmp(&best_d2) {
+                        std::cmp::Ordering::Less => true,
+                        std::cmp::Ordering::Equal => n < best_n,
+                        std::cmp::Ordering::Greater => false,
+                    },
+                };
+                if better {
+                    *best = Some((n, d2));
+                }
+            }
+        };
+
+        for r in 0..=max_ring {
+            if let Some((_, best_d2)) = best {
+                // Any point in ring `>= r` around `(qx, qz)` is at least `(r - 1) * SPATIAL_CELL` away from `(x, z)`.
+                let min_ring_dist = (r.saturating_sub(1) as f32) * SPATIAL_CELL;
+                if min_ring_dist * min_ring_dist > best_d2 {
+                    break;
+                }
+            }
+            if r == 0 {
+                check_cell(qx, qz, &mut best);
+            } else {
+                let (x0, x1) = (qx - r, qx + r);
+                let (z0, z1) = (qz - r, qz + r);
+                for cx in x0..=x1 {
+                    check_cell(cx, z0, &mut best);
+                    check_cell(cx, z1, &mut best);
+                }
+                for cz in (z0 + 1)..z1 {
+                    check_cell(x0, cz, &mut best);
+                    check_cell(x1, cz, &mut best);
+                }
+            }
+        }
+        best.map(|(n, _)| n)
+    }
 }
 
 /// A map's scale between towns where its own isn't known ([`Graph::with_scale`]): ETS2's, as the cab takes it.
@@ -131,8 +236,12 @@ impl Graph {
             leaving[next[way.from as usize] as usize] = index as u32;
             next[way.from as usize] += 1;
         }
-        let by_uid = nodes.iter().enumerate().map(|(index, node)| (node.uid, index as u32)).collect();
-        let (arriving, least) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
+        let mut by_uid = HashMap64::with_capacity_and_hasher(nodes.len(), IdentityBuildHasher);
+        for (index, node) in nodes.iter().enumerate() {
+            by_uid.insert(node.uid, index as u32);
+        }
+        let (arriving, spatial, least) =
+            (std::sync::OnceLock::new(), std::sync::OnceLock::new(), std::sync::OnceLock::new());
         Self {
             nodes,
             ways,
@@ -140,6 +249,7 @@ impl Graph {
             leaving,
             by_uid,
             arriving,
+            spatial,
             scale: DEFAULT_SCALE,
             city_scale: DEFAULT_CITY_SCALE,
             uk_scale: UK_SCALE,
@@ -218,13 +328,8 @@ impl Graph {
 
     /// The node nearest `(x, z)` (metres), with a way leaving it.
     pub fn nearest(&self, x: f32, z: f32) -> Option<u32> {
-        (0..self.nodes.len())
-            .filter(|&n| self.start[n + 1] > self.start[n])
-            .min_by(|&a, &b| {
-                let distance = |n: usize| (self.nodes[n].x - x).powi(2) + (self.nodes[n].z - z).powi(2);
-                distance(a).total_cmp(&distance(b))
-            })
-            .map(|n| n as u32)
+        let grid = self.spatial.get_or_init(|| SpatialGrid::build(&self.nodes, &self.start));
+        grid.nearest(&self.nodes, &self.start, x, z)
     }
 
     /// Whether the node is on road pieces alone, the only place a waypoint goes (owner 2026-10-22): every way
@@ -287,8 +392,22 @@ pub fn build_telling_for_map(
     uk_enabled: bool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Graph, FileError> {
+    build_telling_for_map_cancellable(map, definitions, prefabs, files, uk_enabled, None, progress)
+        .map(|g| g.expect("uncancellable build always produces a graph"))
+}
+
+/// [`build_telling_for_map`], returning `Ok(None)` promptly if `stop` is triggered during the scan.
+pub fn build_telling_for_map_cancellable(
+    map: &Map,
+    definitions: &Definitions,
+    prefabs: &mut Prefabs,
+    files: &GameFiles,
+    uk_enabled: bool,
+    stop: Option<&AtomicBool>,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Option<Graph>, FileError> {
     let mut nodes: Vec<Node> = Vec::new();
-    let mut index: HashMap<u64, u32> = HashMap::new();
+    let mut index: HashMap64<u32> = HashMap64::default();
     let mut node = |uid: u64| -> Option<u32> {
         if let Some(&found) = index.get(&uid) {
             return Some(found);
@@ -300,12 +419,15 @@ pub fn build_telling_for_map(
     };
     let mut ways: Vec<Way> = Vec::new();
     // Each junction model's lanes from end to end (its own node numbers), worked out once.
-    let mut movements: HashMap<u64, Vec<(usize, usize, f32)>> = HashMap::new();
+    let mut movements: HashMap64<Vec<(usize, usize, f32)>> = HashMap64::default();
     // In token order: the file comes out the same each build.
     let mut ports: BTreeMap<u64, u32> = BTreeMap::new();
     let item_count = map.items.len();
     let mut told = 0;
     for (item_index, item) in map.items.iter().enumerate() {
+        if (item_index & 0x0FFF) == 0 && stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            return Ok(None);
+        }
         // Each hundredth of the items gone through, told.
         let hundredths = item_index * 100 / item_count.max(1);
         if hundredths > told {
@@ -447,7 +569,10 @@ pub fn build_telling_for_map(
             });
         }
     }
-    Ok(Graph::new(nodes, ways))
+    if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+        return Ok(None);
+    }
+    Ok(Some(Graph::new(nodes, ways)))
 }
 
 /// The farthest a port's boarding point is joined to a road.
@@ -717,9 +842,6 @@ fn seconds(way: &Way, scale: f32) -> f32 {
     if way.kind == Kind::Ferry { crossing_seconds(way, scale) } else { way.length / speed(way) }
 }
 
-/// A way, and the stage a route is at along it.
-type WayAt = (u32, Stage);
-
 /// How far a route has got, as far as private roads go ([`Way::private`]). Its stage only moves on, so that it can't go
 /// through one on its way; a junction's lanes leave it where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -823,7 +945,9 @@ impl Graph {
         let cost =
             |way: u32| plan.cost(&self.ways[way as usize], self.scale) * penalty.get(&way).copied().unwrap_or(1.0);
         let first = self.stage_for(&start);
-        let mut best: HashMap<WayAt, (f32, Option<WayAt>)> = HashMap::new();
+        let slots = self.ways.len() * 3;
+        let mut best_g = vec![f32::INFINITY; slots];
+        let mut prev = vec![u32::MAX; slots];
         let mut queue = BinaryHeap::new();
         for &way in self.leaving(start.node) {
             let w = &self.ways[way as usize];
@@ -832,15 +956,28 @@ impl Graph {
             }
             let Some(stage) = first.after(w) else { continue };
             let spent = cost(way);
-            best.insert((way, stage), (spent, None));
-            queue.push(Reverse((Order(spent + estimate(w.to)), way, stage)));
+            let slot = (way as usize) * 3 + stage.index();
+            if spent < best_g[slot] {
+                best_g[slot] = spent;
+                prev[slot] = u32::MAX;
+                queue.push(Reverse((Order(spent + estimate(w.to)), Order(spent), slot as u32)));
+            }
         }
         let mut last = None;
-        while let Some(Reverse((_, way, stage))) = queue.pop() {
-            let (spent, _) = best[&(way, stage)];
+        while let Some(Reverse((_, Order(spent), slot))) = queue.pop() {
+            let slot_usize = slot as usize;
+            if spent > best_g[slot_usize] {
+                continue;
+            }
+            let way = slot / 3;
+            let stage = match slot % 3 {
+                0 => Stage::Leaving,
+                1 => Stage::Open,
+                _ => Stage::Arriving,
+            };
             let here = self.ways[way as usize];
             if here.to == to {
-                last = Some((way, stage));
+                last = Some(slot);
                 break;
             }
             for &next in self.leaving(here.to) {
@@ -850,17 +987,19 @@ impl Graph {
                 }
                 let Some(after) = stage.after(&then) else { continue };
                 let total = spent + cost(next);
-                if best.get(&(next, after)).is_none_or(|&(known, _)| total < known) {
-                    best.insert((next, after), (total, Some((way, stage))));
-                    queue.push(Reverse((Order(total + estimate(then.to)), next, after)));
+                let next_slot = (next as usize) * 3 + after.index();
+                if total < best_g[next_slot] {
+                    best_g[next_slot] = total;
+                    prev[next_slot] = slot;
+                    queue.push(Reverse((Order(total + estimate(then.to)), Order(total), next_slot as u32)));
                 }
             }
         }
         let mut at = last?;
-        let mut ways = vec![at.0];
-        while let Some(&(_, Some(before))) = best.get(&at) {
-            ways.push(before.0);
-            at = before;
+        let mut ways = vec![at / 3];
+        while prev[at as usize] != u32::MAX {
+            at = prev[at as usize];
+            ways.push(at / 3);
         }
         ways.reverse();
         Some(self.summarize_route(ways, &start))
@@ -1164,7 +1303,8 @@ impl Graph {
     pub fn further_end(&self, from: u32, a: u32, b: u32) -> u32 {
         let none = HashMap::new();
         let goes_through = |to: u32, other: u32| {
-            self.route(from, to, Plan::Fastest, &none).is_some_and(|route| route.ways.iter().any(|&way| self.ways[way as usize].to == other))
+            self.route(from, to, Plan::Fastest, &none)
+                .is_some_and(|route| route.ways.iter().any(|&way| self.ways[way as usize].to == other))
         };
         if !goes_through(a, b) && goes_through(b, a) { b } else { a }
     }
@@ -1292,23 +1432,31 @@ mod tests {
         let dir = crate::test_dir::TempDir::new();
         let folder = dir.path.join("def/ferry/connection");
         std::fs::create_dir_all(&folder).unwrap();
-        let conn = |time: u32| format!("SiiNunit
+        let conn = |time: u32| {
+            format!(
+                "SiiNunit
 {{
 ferry_connection : conn.calais.dover
 {{
  time: {time}
 }}
 }}
-");
+"
+            )
+        };
         std::fs::write(folder.join("calais_dover.sii"), conn(90)).unwrap();
         std::fs::write(folder.join("calais_dover_mod.sii"), conn(75)).unwrap();
-        std::fs::write(folder.join("dover_calais.sii"), "SiiNunit
+        std::fs::write(
+            folder.join("dover_calais.sii"),
+            "SiiNunit
 {
 ferry_connection : conn.dover.calais
 {
 }
 }
-").unwrap();
+",
+        )
+        .unwrap();
         let files = GameFiles::new(vec![crate::files::Mount::Folder(dir.path.clone())]);
         let (calais, dover) = (string_to_token("calais").unwrap(), string_to_token("dover").unwrap());
         assert_eq!(ferry_connections(&files).unwrap(), [(calais, dover, 75.0), (dover, calais, 60.0)]);
@@ -1830,5 +1978,95 @@ ferry_connection : conn.dover.calais
         assert_eq!(scale_kind_of(Some(&node_with(u32::from(UK_COUNTRY_ID) << 8)), false, true), ScaleKind::Uk);
         assert_eq!(scale_kind_of(Some(&node_with(u32::from(UK_COUNTRY_ID) << 8)), false, false), ScaleKind::Normal);
         assert_eq!(scale_kind_of(Some(&node_with(6 << 8)), false, true), ScaleKind::Normal);
+    }
+
+    #[test]
+    fn nearest_spatial_grid_matches_linear_scan_across_interior_edges_and_far_queries() {
+        let mut nodes = Vec::new();
+        let mut ways = Vec::new();
+        // Create 200 scattered active nodes plus 20 dead-end nodes with no leaving ways.
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        let mut next_f = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (((seed >> 33) as f32) / (u32::MAX as f32 / 2.0) - 1.0) * 50_000.0
+        };
+        for i in 0..220u32 {
+            nodes.push(Node { uid: u64::from(i + 1), x: next_f(), z: next_f() });
+        }
+        for i in 0..200u32 {
+            let to = (i + 1) % 200;
+            ways.push(Way {
+                from: i,
+                to,
+                item: i,
+                length: 100.0,
+                class: RoadClass::Local,
+                kind: Kind::Road,
+                minutes: 0.0,
+                invisible: false,
+                private: false,
+                scale_kind: ScaleKind::Normal,
+            });
+        }
+        let graph = Graph::new(nodes, ways);
+        let linear_nearest = |x: f32, z: f32| {
+            (0..graph.nodes.len())
+                .filter(|&n| graph.start[n + 1] > graph.start[n])
+                .min_by(|&a, &b| {
+                    let d = |n: usize| (graph.nodes[n].x - x).powi(2) + (graph.nodes[n].z - z).powi(2);
+                    d(a).total_cmp(&d(b))
+                })
+                .map(|n| n as u32)
+        };
+        for (qx, qz) in
+            [(0.0, 0.0), (12_345.0, -23_456.0), (-49_999.0, 49_999.0), (60_000.0, 0.0), (250_000.0, -300_000.0)]
+        {
+            assert_eq!(graph.nearest(qx, qz), linear_nearest(qx, qz), "query ({qx}, {qz})");
+        }
+        for i in 0..50 {
+            let (qx, qz) = (next_f(), next_f());
+            assert_eq!(graph.nearest(qx, qz), linear_nearest(qx, qz), "random #{i} ({qx}, {qz})");
+        }
+    }
+
+    #[test]
+    fn route_from_handles_repeated_relaxations_and_finds_optimal_path() {
+        // Construct a ladder where an expensive direct edge enters the heap first, then a multi-hop
+        // motorway shortcut relaxes the shared node's outgoing way multiple times.
+        let nodes = vec![
+            Node { uid: 1, x: 0.0, z: 0.0 },
+            Node { uid: 2, x: 100.0, z: 0.0 },
+            Node { uid: 3, x: 200.0, z: 0.0 },
+            Node { uid: 4, x: 300.0, z: 0.0 },
+            Node { uid: 5, x: 400.0, z: 0.0 },
+        ];
+        let mk_way = |from, to, item, length, class| Way {
+            from,
+            to,
+            item,
+            length,
+            class,
+            kind: Kind::Road,
+            minutes: 0.0,
+            invisible: false,
+            private: false,
+            scale_kind: ScaleKind::Normal,
+        };
+        let ways = vec![
+            // Slow direct 0 -> 3 (minor road, 500m)
+            mk_way(0, 3, 0, 500.0, RoadClass::Minor),
+            // Medium 0 -> 2 -> 3 (local, 200m + 100m)
+            mk_way(0, 2, 1, 200.0, RoadClass::Local),
+            mk_way(2, 3, 2, 100.0, RoadClass::Local),
+            // Fastest 0 -> 1 -> 2 -> 3 -> 4 (motorway, 100m each)
+            mk_way(0, 1, 3, 100.0, RoadClass::Motorway),
+            mk_way(1, 2, 4, 100.0, RoadClass::Motorway),
+            mk_way(2, 3, 5, 100.0, RoadClass::Motorway),
+            mk_way(3, 4, 6, 100.0, RoadClass::Motorway),
+        ];
+        let graph = Graph::new(nodes, ways);
+        let route = graph.route(0, 4, Plan::Fastest, &HashMap::new()).unwrap();
+        assert_eq!(route.ways, vec![3, 4, 5, 6]);
+        assert!((route.length - 400.0).abs() < 1e-3);
     }
 }

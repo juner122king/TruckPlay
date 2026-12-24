@@ -4,6 +4,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::data::{self, DataOwner, PrefabData, RoadTerrain};
 use crate::files::{FileError, GameFiles};
@@ -507,7 +509,7 @@ impl From<FileError> for MapError {
 /// Reads all of a map's sectors, as mounted (a DLC's sector replaces the base game's of the same name,
 /// carrying both's items).
 pub fn load_map(files: &GameFiles, name: &str) -> Result<Map, MapError> {
-    read_map(files, name, None, None, &mut |_| {})
+    Ok(read_map(files, name, None, None, None, &mut |_| {})?.expect("uncancellable read_map"))
 }
 
 /// The map as the export draws it: [`load_map`]'s, but only its items of the kinds the map draws (roads,
@@ -539,9 +541,24 @@ pub fn load_drawn_map_with_cameras(
     cameras: Option<&mut crate::speed_cameras::SpeedCameraCatalog>,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Map, MapError> {
-    let mut map = read_map(files, name, Some(definitions), cameras, progress)?;
+    Ok(load_drawn_map_with_cameras_cancellable(files, name, definitions, cameras, None, progress)?
+        .expect("uncancellable load_drawn_map_with_cameras"))
+}
+
+/// [`load_drawn_map_with_cameras`] that stops early and returns `Ok(None)` when `stop` is set.
+pub fn load_drawn_map_with_cameras_cancellable(
+    files: &GameFiles,
+    name: &str,
+    definitions: &Definitions,
+    cameras: Option<&mut crate::speed_cameras::SpeedCameraCatalog>,
+    stop: Option<&AtomicBool>,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Option<Map>, MapError> {
+    let Some(mut map) = read_map(files, name, Some(definitions), cameras, stop, progress)? else {
+        return Ok(None);
+    };
     map.items.shrink_to_fit();
-    Ok(map)
+    Ok(Some(map))
 }
 
 /// Every node an item names: its ends, its points, the node it stands at.
@@ -574,15 +591,56 @@ fn used_nodes(items: &[Item]) -> HashSet<u64> {
     used
 }
 
+struct ParsedSector {
+    file: String,
+    data_path: String,
+    parts: Vec<sector::Sector>,
+    data: Option<data::SectorData>,
+}
+
+fn parse_one_sector(files: &GameFiles, dir: &str, file: &str) -> Result<Option<ParsedSector>, MapError> {
+    let base_path = format!("{dir}/{file}");
+    let Some(base) = read_sector(files, &base_path)? else { return Ok(None) };
+    // Which .data entries are roads' and which prefabs': their layouts differ.
+    let owners: HashMap<u64, DataOwner> = base
+        .items
+        .iter()
+        .filter_map(|item| match item.data {
+            ItemData::Road { .. } => Some((item.uid, DataOwner::Road)),
+            ItemData::Prefab { .. } => Some((item.uid, DataOwner::Prefab)),
+            _ => None,
+        })
+        .collect();
+    let data_path = base_path.replace(".base", ".data");
+    let data = if let Some(bytes) = files.read(&data_path)? {
+        // Which item each entry is for comes from the `.base`: a mod with one of the pair and not the other broke
+        // it, and is what's left out (blamed on the `.data`'s mount, the game's own was named: no mod was, and the
+        // whole map failed: the review of 2026-11-11, C4c).
+        Some(data::parse(&bytes, &owners).map_err(|error| MapError::Sector {
+            path: data_path.clone(),
+            from: files.topmost_source(&[&base_path, &data_path]).map(Path::to_path_buf),
+            error,
+        })?)
+    } else {
+        None
+    };
+    let aux = read_sector(files, &base_path.replace(".base", ".aux"))?;
+    let parts: Vec<sector::Sector> = [Some(base), aux].into_iter().flatten().collect();
+    Ok(Some(ParsedSector { file: file.to_owned(), data_path, parts, data }))
+}
+
 /// A map's sectors read; with `drawn`, only the items the map draws kept (of the models, the buildings it
 /// names; of the curves, the structure sets' walls), and the nodes they use ([`load_drawn_map`]).
+/// Reads and parses sectors in bounded parallel chunks, then merges them in deterministic sector order.
 fn read_map(
     files: &GameFiles,
     name: &str,
     drawn: Option<&Definitions>,
     mut cameras: Option<&mut crate::speed_cameras::SpeedCameraCatalog>,
+    stop: Option<&AtomicBool>,
     progress: &mut dyn FnMut(f32),
-) -> Result<Map, MapError> {
+) -> Result<Option<Map>, MapError> {
+    let is_stopped = || stop.is_some_and(|s| s.load(Ordering::Relaxed));
     let dir = format!("/map/{name}");
     let (mut items, mut nodes, mut road_terrain) = (Vec::new(), ReadNodes::default(), HashMap::new());
     let mut prefab_data = HashMap::new();
@@ -594,81 +652,106 @@ fn read_map(
     let sectors: Vec<String> = files.list(&dir)?.into_iter().filter(|file| file.ends_with(".base")).collect();
     let sector_count = sectors.len();
     let mut told = 0;
-    for (index, file) in sectors.into_iter().enumerate() {
-        // Each hundredth of the sectors read, told.
-        let hundredths = index * 100 / sector_count.max(1);
-        if hundredths > told {
-            told = hundredths;
-            progress(index as f32 / sector_count as f32);
+    let mut processed = 0usize;
+    let threads = crate::threads::for_a_build();
+    const SECTOR_CHUNK: usize = 32;
+    for chunk in sectors.chunks(SECTOR_CHUNK) {
+        if is_stopped() {
+            return Ok(None);
         }
-        let base_path = format!("{dir}/{file}");
-        let Some(base) = read_sector(files, &base_path)? else { continue };
-        // Which .data entries are roads' and which prefabs': their layouts differ.
-        let owners: HashMap<u64, DataOwner> = base
-            .items
-            .iter()
-            .filter_map(|item| match item.data {
-                ItemData::Road { .. } => Some((item.uid, DataOwner::Road)),
-                ItemData::Prefab { .. } => Some((item.uid, DataOwner::Prefab)),
-                _ => None,
-            })
-            .collect();
-        let data_path = base_path.replace(".base", ".data");
-        if let Some(bytes) = files.read(&data_path)? {
-            // Which item each entry is for comes from the `.base`: a mod with one of the pair and not the other broke
-            // it, and is what's left out (blamed on the `.data`'s mount, the game's own was named: no mod was, and the
-            // whole map failed: the review of 2026-11-11, C4c).
-            let read = data::parse(&bytes, &owners).map_err(|error| MapError::Sector {
-                path: data_path.clone(),
-                from: files.topmost_source(&[&base_path, &data_path]).map(Path::to_path_buf),
-                error,
-            })?;
-            for uid in read.roads.keys().chain(read.prefabs.keys()) {
-                if let Some(earlier) = data_from.insert(*uid, file.clone())
-                    && earlier != file
+        let parsed: Vec<Result<Option<ParsedSector>, MapError>> = if threads <= 1 || chunk.len() <= 1 {
+            chunk.iter().map(|file| parse_one_sector(files, &dir, file)).collect()
+        } else {
+            let worker_count = threads.min(chunk.len());
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let dir_ref = dir.as_str();
+            let mut results: Vec<(usize, Result<Option<ParsedSector>, MapError>)> = std::thread::scope(|scope| {
+                let workers: Vec<_> = (0..worker_count)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            let mut out = Vec::new();
+                            loop {
+                                if is_stopped() {
+                                    break;
+                                }
+                                let at = next.fetch_add(1, Ordering::Relaxed);
+                                let Some(file) = chunk.get(at) else { break };
+                                out.push((at, parse_one_sector(files, dir_ref, file)));
+                            }
+                            out
+                        })
+                    })
+                    .collect();
+                workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+            });
+            if is_stopped() {
+                return Ok(None);
+            }
+            results.sort_unstable_by_key(|(at, _)| *at);
+            results.into_iter().map(|(_, res)| res).collect()
+        };
+        for entry in parsed {
+            if is_stopped() {
+                return Ok(None);
+            }
+            let index = processed;
+            processed += 1;
+            // Each hundredth of the sectors read, told.
+            let hundredths = index * 100 / sector_count.max(1);
+            if hundredths > told {
+                told = hundredths;
+                progress(index as f32 / sector_count as f32);
+            }
+            let Some(ParsedSector { file, data_path, parts, data }) = entry? else { continue };
+            if let Some(read) = data {
+                for uid in read.roads.keys().chain(read.prefabs.keys()) {
+                    if let Some(earlier) = data_from.insert(*uid, file.clone())
+                        && earlier != file
+                    {
+                        let why = format_args!("item {uid:x} is in {earlier} too: that one's terrain or data replaced");
+                        files.note_unread(&data_path, &why);
+                    }
+                }
+                road_terrain.extend(read.roads);
+                prefab_data.extend(read.prefabs);
+            }
+            let mut kept = Kept { items: &mut items, models: &mut models, walls: &mut walls };
+            add_sector(&mut kept, &mut nodes, &file, parts, |item| match (drawn, &item.data) {
+                (None, _) => Keep::Item,
+                (Some(_), ItemData::Other) => Keep::Drop,
+                (Some(_), ItemData::RoadSide { sign_model, .. }) => {
+                    if cameras.as_deref_mut().is_some_and(|catalog| catalog.is_sign_camera(files, *sign_model)) {
+                        Keep::Item
+                    } else {
+                        Keep::Drop
+                    }
+                }
+                (Some(_), ItemData::TrafficRule { .. }) => Keep::Drop,
+                (Some(drawn), ItemData::Model { model, .. }) if drawn.water_models.contains_key(model) => Keep::Item,
+                (Some(drawn), ItemData::Model { model, .. })
+                    if drawn.buildings.contains_key(model) || drawn.landmark_candidates.contains_key(model) =>
                 {
-                    let why = format_args!("item {uid:x} is in {earlier} too: that one's terrain or data replaced");
-                    files.note_unread(&data_path, &why);
+                    Keep::Building
                 }
-            }
-            road_terrain.extend(read.roads);
-            prefab_data.extend(read.prefabs);
-        }
-        let aux = read_sector(files, &base_path.replace(".base", ".aux"))?;
-        let parts: Vec<sector::Sector> = [Some(base), aux].into_iter().flatten().collect();
-        let mut kept = Kept { items: &mut items, models: &mut models, walls: &mut walls };
-        add_sector(&mut kept, &mut nodes, &file, parts, |item| match (drawn, &item.data) {
-            (None, _) => Keep::Item,
-            (Some(_), ItemData::Other) => Keep::Drop,
-            (Some(_), ItemData::RoadSide { sign_model, .. }) => {
-                if cameras.as_deref_mut().is_some_and(|catalog| catalog.is_sign_camera(files, *sign_model)) {
+                (Some(_), ItemData::Model { model, .. })
+                    if cameras.as_deref().is_some_and(|catalog| catalog.has_model(*model)) =>
+                {
                     Keep::Item
-                } else {
-                    Keep::Drop
                 }
-            }
-            (Some(_), ItemData::TrafficRule { .. }) => Keep::Drop,
-            (Some(drawn), ItemData::Model { model, .. }) if drawn.water_models.contains_key(model) => Keep::Item,
-            (Some(drawn), ItemData::Model { model, .. })
-                if drawn.buildings.contains_key(model) || drawn.landmark_candidates.contains_key(model) =>
-            {
-                Keep::Building
-            }
-            (Some(_), ItemData::Model { model, .. })
-                if cameras.as_deref().is_some_and(|catalog| catalog.has_model(*model)) =>
-            {
-                Keep::Item
-            }
-            (Some(_), ItemData::Model { .. }) => Keep::Drop,
-            (Some(drawn), ItemData::Curve { model, .. }) if drawn.structure_sets.contains_key(model) => Keep::Wall,
-            (Some(drawn), ItemData::Curve { model, .. })
-                if drawn.tunnel_curves.contains(model) || drawn.water_curves.contains_key(model) =>
-            {
-                Keep::Item
-            }
-            (Some(_), ItemData::Curve { .. }) => Keep::Drop,
-            (Some(_), _) => Keep::Item,
-        });
+                (Some(_), ItemData::Model { .. }) => Keep::Drop,
+                (Some(drawn), ItemData::Curve { model, .. }) if drawn.structure_sets.contains_key(model) => Keep::Wall,
+                (Some(drawn), ItemData::Curve { model, .. })
+                    if drawn.tunnel_curves.contains(model) || drawn.water_curves.contains_key(model) =>
+                {
+                    Keep::Item
+                }
+                (Some(_), ItemData::Curve { .. }) => Keep::Drop,
+                (Some(_), _) => Keep::Item,
+            });
+        }
+    }
+    if is_stopped() {
+        return Ok(None);
     }
     let nodes = if drawn.is_some() {
         let mut used = used_nodes(&items);
@@ -680,7 +763,7 @@ fn read_map(
     };
     models.shrink_to_fit();
     walls.shrink_to_fit();
-    Ok(Map { items, nodes, road_terrain, prefab_data, models, walls })
+    Ok(Some(Map { items, nodes, road_terrain, prefab_data, models, walls }))
 }
 
 /// What a map's reading keeps: its items, and apart from them its buildings and its structure sets' walls.
@@ -847,7 +930,14 @@ pub fn load_sectors(files: &GameFiles, name: &str, sectors: &BTreeSet<(i32, i32)
         add_sector(&mut kept, &mut nodes, &file, parts, |_| Keep::Item);
     }
     let nodes = nodes.into_map(|_| true);
-    Ok(Map { items, nodes, road_terrain: HashMap::new(), prefab_data: HashMap::new(), models: Vec::new(), walls: Vec::new() })
+    Ok(Map {
+        items,
+        nodes,
+        road_terrain: HashMap::new(),
+        prefab_data: HashMap::new(),
+        models: Vec::new(),
+        walls: Vec::new(),
+    })
 }
 
 /// A sector file, or `None` if the sector doesn't have it.
@@ -860,7 +950,7 @@ fn read_sector(files: &GameFiles, path: &str) -> Result<Option<sector::Sector>, 
 pub struct Prefabs<'a> {
     files: &'a GameFiles,
     definitions: &'a Definitions,
-    cache: HashMap<u64, Option<Prefab>>,
+    cache: HashMap<u64, Option<Arc<Prefab>>>,
 }
 
 impl<'a> Prefabs<'a> {
@@ -871,6 +961,19 @@ impl<'a> Prefabs<'a> {
     /// The definitions the prefabs are read with.
     pub fn definitions(&self) -> &'a Definitions {
         self.definitions
+    }
+
+    /// Returns cloned `Arc` handles to all prefabs already loaded so parallel passes (such as `surface`)
+    /// can reuse them without re-reading or re-parsing `.ppd` descriptors.
+    pub(crate) fn loaded_arcs(&self) -> HashMap<u64, Arc<Prefab>> {
+        self.cache.iter().filter_map(|(&model, prefab)| prefab.as_ref().map(|p| (model, p.clone()))).collect()
+    }
+
+    /// Stores prefabs parsed in another pass (such as `surface`) so subsequent stages reuse them.
+    pub(crate) fn insert_arcs(&mut self, more: &HashMap<u64, Arc<Prefab>>) {
+        for (&model, prefab) in more {
+            self.cache.entry(model).or_insert_with(|| Some(prefab.clone()));
+        }
     }
 
     /// The prefab of a model token, or `None` if it's unknown or unreadable (its descriptor noted:
@@ -888,9 +991,9 @@ impl<'a> Prefabs<'a> {
                         return None;
                     }
                 };
-                prefab::parse(&read).inspect_err(|error| files.note_unread(path, error)).ok()
+                prefab::parse(&read).inspect_err(|error| files.note_unread(path, error)).ok().map(Arc::new)
             })
-            .as_ref()
+            .as_deref()
     }
 }
 

@@ -54,7 +54,8 @@ struct Ground {
 
 impl Ground {
     fn new(area: &Area, road: &impl Fn(u32) -> Option<Lane>) -> Self {
-        let rings: Vec<Vec<Point>> = area.rings.iter().map(|ring| ring.iter().map(|p| [p[0] as f32, p[2] as f32]).collect()).collect();
+        let rings: Vec<Vec<Point>> =
+            area.rings.iter().map(|ring| ring.iter().map(|p| [p[0] as f32, p[2] as f32]).collect()).collect();
         let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for p in rings.iter().flatten() {
             bounds = [bounds[0].min(p[0]), bounds[1].min(p[1]), bounds[2].max(p[0]), bounds[3].max(p[1])];
@@ -127,7 +128,13 @@ impl<'a> Access<'a> {
         Self::of(graph, NETWORK, lanes, areas, &road)
     }
 
-    fn of(graph: &'a Graph, network: usize, lanes: Vec<Lane>, areas: &[Area], road: &impl Fn(u32) -> Option<Lane>) -> Self {
+    fn of(
+        graph: &'a Graph,
+        network: usize,
+        lanes: Vec<Lane>,
+        areas: &[Area],
+        road: &impl Fn(u32) -> Option<Lane>,
+    ) -> Self {
         let mut times: HashMap<u32, f32> = HashMap::new();
         for hub in graph.networks(network) {
             for (node, time) in graph.times(hub, f32::MAX, false) {
@@ -210,7 +217,8 @@ impl<'a> Access<'a> {
             .iter()
             .map(|&lane| &self.lanes[lane as usize])
             .filter_map(|lane| {
-                let nearest = lane.line.iter().filter(|p| ground.holds(**p)).map(|p| distance(*p, at)).min_by(f32::total_cmp)?;
+                let nearest =
+                    lane.line.iter().filter(|p| ground.holds(**p)).map(|p| distance(*p, at)).min_by(f32::total_cmp)?;
                 Some((nearest, lane))
             })
             .collect();
@@ -337,7 +345,9 @@ mod tests {
     #[test]
     fn a_road_that_meets_the_ground_is_gone_along_past_the_place_whose_nearest_node_is_far() {
         let graph = station();
-        let road = |item: u32| (item == 7).then(|| Lane { ends: [14, 15], line: vec![[700.0, 90.0], [800.0, 90.0], [900.0, 90.0]] });
+        let road = |item: u32| {
+            (item == 7).then(|| Lane { ends: [14, 15], line: vec![[700.0, 90.0], [800.0, 90.0], [900.0, 90.0]] })
+        };
         let area = Area { roads: vec![7], ..paving() };
         let access = Access::of(&graph, 3, Vec::new(), &[area], &road);
         assert_eq!(access.lane_past([800.0, 120.0]).map(|(_, way)| way), Some(WayIn { node: 15, also: Some(14) }));

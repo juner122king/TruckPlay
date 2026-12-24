@@ -12,7 +12,9 @@ use crate::world::RoadClass;
 
 use super::faces::{Materials, Piece, model_pieces, model_pieces_with};
 use super::shapes::{self, Ring, Spot};
-use super::sort::{FaceKind, LaneReach, Levels, Rules, Triangle, lane_frames, lane_reach, sorted_faces, trigger_rings, under_point};
+use super::sort::{
+    FaceKind, LaneReach, Levels, Rules, Triangle, lane_frames, lane_reach, sorted_faces, trigger_rings, under_point,
+};
 use super::{Kind, Own3};
 
 /// The grid a prefab's outlines are worked on, units a metre.
@@ -97,19 +99,26 @@ impl FaceGrid {
         let found = self.near(x, z).filter_map(|t| under_point(t, x, z)).reduce(f32::max);
         found.unwrap_or_else(|| {
             let distance = |v: &[f32; 3]| (v[0] - x).hypot(v[2] - z);
-            self.near(x, z)
-                .flatten()
-                .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-                .map_or(0.0, |v| v[1])
+            self.near(x, z).flatten().min_by(|a, b| distance(a).total_cmp(&distance(b))).map_or(0.0, |v| v[1])
         })
     }
 
     /// Where the surface starts on the median's side of a prefab node, half a metre in, walking in from `from`. `None`
     /// if it runs on across the centre: the prefab has no median here.
-    pub fn inner_edge(&self, position: [f32; 2], height: f32, direction: [f32; 2], sign: f32, from: f32) -> Option<f32> {
+    pub fn inner_edge(
+        &self,
+        position: [f32; 2],
+        height: f32,
+        direction: [f32; 2],
+        sign: f32,
+        from: f32,
+    ) -> Option<f32> {
         let right = [-direction[1], direction[0]];
         let at = |u: f32| {
-            [position[0] + 0.5 * direction[0] + sign * u * right[0], position[1] + 0.5 * direction[1] + sign * u * right[1]]
+            [
+                position[0] + 0.5 * direction[0] + sign * u * right[0],
+                position[1] + 0.5 * direction[1] + sign * u * right[1],
+            ]
         };
         let (mut u, mut last, mut gap) = (from, from, 0.0f32);
         while u > 0.0 {
@@ -131,10 +140,21 @@ impl FaceGrid {
     /// Where the surface ends on one side of a prefab node, half a metre in: walking out from `inner` towards `outer`
     /// and on. `sign` is +1 on the node's right (with `direction` the way in), -1 on its left. `None` if there's no
     /// surface there.
-    pub fn edge(&self, position: [f32; 2], height: f32, direction: [f32; 2], sign: f32, inner: f32, outer: f32) -> Option<f32> {
+    pub fn edge(
+        &self,
+        position: [f32; 2],
+        height: f32,
+        direction: [f32; 2],
+        sign: f32,
+        inner: f32,
+        outer: f32,
+    ) -> Option<f32> {
         let right = [-direction[1], direction[0]];
         let at = |u: f32| {
-            [position[0] + 0.5 * direction[0] + sign * u * right[0], position[1] + 0.5 * direction[1] + sign * u * right[1]]
+            [
+                position[0] + 0.5 * direction[0] + sign * u * right[0],
+                position[1] + 0.5 * direction[1] + sign * u * right[1],
+            ]
         };
         let mut start = None;
         let mut u = inner + 0.2;
@@ -193,11 +213,7 @@ pub fn fit_corner(corner: &Prefab, edge: &[([f32; 3], [f32; 3])]) -> Option<Fitt
     let own = (last.position[1] - first.position[1]).atan2(last.position[0] - first.position[0]);
     let placed = (end[2] - start[2]).atan2(end[0] - start[0]);
     let (sin, cos) = (placed - own).sin_cos();
-    Some(Fitted {
-        from: [first.position[0], first.height, first.position[1]],
-        to: start,
-        turn: (cos, sin),
-    })
+    Some(Fitted { from: [first.position[0], first.height, first.position[1]], to: start, turn: (cos, sin) })
 }
 
 /// What sorts a prefab's surfaces: its model, variant and look, and each corner's model, variant and look.
@@ -238,11 +254,8 @@ impl CornerModels {
         if let Some(known) = self.read.lock().unwrap_or_else(|e| e.into_inner()).get(&token) {
             return known.clone();
         }
-        let read = self
-            .paths
-            .get(&token)
-            .and_then(|(_, path)| prefab::parse(&files.read(path).ok()??).ok())
-            .map(Arc::new);
+        let read =
+            self.paths.get(&token).and_then(|(_, path)| prefab::parse(&files.read(path).ok()??).ok()).map(Arc::new);
         self.read.lock().unwrap_or_else(|e| e.into_inner()).insert(token, read.clone());
         read
     }
@@ -337,7 +350,9 @@ impl SortedFrom {
                 continue;
             }
             let Some(path) = corners.model_path(*model) else { continue };
-            let (Some(node), Some(corner)) = (prefab.nodes.get(index), corners.descriptor(files, *model)) else { continue };
+            let (Some(node), Some(corner)) = (prefab.nodes.get(index), corners.descriptor(files, *model)) else {
+                continue;
+            };
             let edge = node.terrain_points.get(variant.unwrap_or(0)).or(node.terrain_points.first());
             let Some(fit) = edge.and_then(|edge| fit_corner(&corner, edge)) else { continue };
             fitted[index] = Some(fit);
@@ -484,9 +499,9 @@ impl Sorted {
             return road.iter().any(|(from, to, lanes)| usable(*from) && usable(*to) && lanes.contains(&lane));
         }
         let nodes = self.reach.from[lane].len();
-        (0..nodes).filter(|&i| usable(i) && self.reach.from[lane][i].is_some()).any(|i| {
-            (0..nodes).filter(|&j| usable(j) && self.reach.to[lane][j].is_some()).any(|j| i != j)
-        })
+        (0..nodes)
+            .filter(|&i| usable(i) && self.reach.from[lane][i].is_some())
+            .any(|i| (0..nodes).filter(|&j| usable(j) && self.reach.to[lane][j].is_some()).any(|j| i != j))
     }
 
     fn lane_line(&self, lane: usize) -> Vec<[f64; 2]> {
@@ -530,7 +545,14 @@ impl Sorted {
     /// The surfaces for one way of being joined: each lane's class (`None`: it joins nothing shown), each node's class
     /// (`None`: nothing's on it), which nodes have a road shown on them from far (the rest of the road may be left out
     /// there), how far a place's ways through reach past their lanes.
-    pub fn draw(&self, classes: &[Option<RoadClass>], at_nodes: &[Option<RoadClass>], far: &[bool], reach: f64, prefab: &Prefab) -> Drawing {
+    pub fn draw(
+        &self,
+        classes: &[Option<RoadClass>],
+        at_nodes: &[Option<RoadClass>],
+        far: &[bool],
+        reach: f64,
+        prefab: &Prefab,
+    ) -> Drawing {
         let mut drawing = Drawing::default();
         let everywhere = |i: usize| !self.is_place || at_nodes.get(i).copied().flatten().is_some();
         let usable = |i: usize| far.get(i).copied().unwrap_or(false);
@@ -579,8 +601,11 @@ impl Sorted {
             }
             // A level crossing: the road keeps what's round its lanes, the rest of the surface is the tracks' bed.
             let of = |lane: &usize| classes.get(*lane).copied().flatten();
-            let road_lanes: Vec<usize> =
-                self.lanes_on[surface].iter().filter(|lane| of(lane).is_some_and(|c| c != RoadClass::Rail)).copied().collect();
+            let road_lanes: Vec<usize> = self.lanes_on[surface]
+                .iter()
+                .filter(|lane| of(lane).is_some_and(|c| c != RoadClass::Rail))
+                .copied()
+                .collect();
             if road_lanes.len() < self.lanes_on[surface].len() && !road_lanes.is_empty() {
                 let reach = shapes::around_lines(&lines(&road_lanes), ROAD_OVER_RAIL, OWN_GRID);
                 quiet.extend(shapes::difference(&whole, &reach));
@@ -700,10 +725,8 @@ fn nearer_than(rings: &[Ring], own: &[[f32; 2]], rest: &[[f32; 2]]) -> Vec<Ring>
     sea::trace(&field, w, h, 0.0)
         .into_iter()
         .map(|ring| {
-            let ring: Ring = ring
-                .iter()
-                .map(|p| own_spot(x0 + p[0] * CLASS_LATTICE, z0 + p[1] * CLASS_LATTICE))
-                .collect();
+            let ring: Ring =
+                ring.iter().map(|p| own_spot(x0 + p[0] * CLASS_LATTICE, z0 + p[1] * CLASS_LATTICE)).collect();
             ring
         })
         .collect::<Vec<Ring>>()
@@ -777,14 +800,35 @@ mod tests {
     use crate::prefab::{NavCurve, PrefabNode, SpawnPoint};
 
     fn node(curves_in: Vec<usize>, curves_out: Vec<usize>) -> PrefabNode {
-        PrefabNode { height: 0.0, position: [0.0, 0.0], direction: [0.0, -1.0], rise: 0.0, lanes: 2, curves_in, curves_out, terrain_points: Vec::new() }
+        PrefabNode {
+            height: 0.0,
+            position: [0.0, 0.0],
+            direction: [0.0, -1.0],
+            rise: 0.0,
+            lanes: 2,
+            curves_in,
+            curves_out,
+            terrain_points: Vec::new(),
+        }
     }
 
     fn lane(start: [f32; 2], end: [f32; 2], next: Vec<usize>) -> NavCurve {
         let length = (end[0] - start[0]).hypot(end[1] - start[1]);
         let direction = [(end[0] - start[0]) / length, (end[1] - start[1]) / length];
         let rotations = [[1.0, 0.0, 0.0, 0.0]; 2];
-        NavCurve { start, end, heights: [0.0, 0.0], start_direction: direction, end_direction: direction, rotations, length, next, trucks: true, semaphore: None, traffic_rule: None }
+        NavCurve {
+            start,
+            end,
+            heights: [0.0, 0.0],
+            start_direction: direction,
+            end_direction: direction,
+            rotations,
+            length,
+            next,
+            trucks: true,
+            semaphore: None,
+            traffic_rule: None,
+        }
     }
 
     fn point(neighbours: Vec<usize>) -> MapPoint {
@@ -820,7 +864,10 @@ mod tests {
     #[test]
     fn a_filling_station_along_a_road_has_that_road_and_not_its_way_past_the_pumps() {
         let straight = || vec![point(vec![1]), point(vec![0])];
-        assert_eq!(station_road(&station(SpawnKind::Fuel, straight())), Some(vec![(0, 1, vec![0, 2]), (1, 0, vec![1])]));
+        assert_eq!(
+            station_road(&station(SpawnKind::Fuel, straight())),
+            Some(vec![(0, 1, vec![0, 2]), (1, 0, vec![1])])
+        );
         // Not a place of another kind.
         assert_eq!(station_road(&station(SpawnKind::Other(99), straight())), None);
         // Nor where the game's map forks through it.

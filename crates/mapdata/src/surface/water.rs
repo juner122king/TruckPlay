@@ -26,14 +26,18 @@ fn is_water(piece: &Piece) -> bool {
 /// Whether a model has water, read from its materials alone (most haven't).
 fn has_water(files: &GameFiles, materials: &Materials, path: &str) -> bool {
     let Some(pmd) = files.read(path).ok().flatten() else { return false };
-    crate::buildings::pmd_materials(&pmd).iter().any(|material| materials.get(files, material).effect.starts_with("eut2.water"))
+    crate::buildings::pmd_materials(&pmd)
+        .iter()
+        .any(|material| materials.get(files, material).effect.starts_with("eut2.water"))
 }
 
 /// Finds the models and curve models with water, into `definitions`. They're kept when the map's read.
 pub fn find_water(files: &GameFiles, definitions: &mut Definitions) {
     let materials = Materials::default();
     for unit in sii::read_family_or_note(files, "/def/world", "model") {
-        let (Some(token), Some(path)) = (unit.name.strip_prefix("model.").and_then(string_to_token), unit.get("model_desc")) else {
+        let (Some(token), Some(path)) =
+            (unit.name.strip_prefix("model.").and_then(string_to_token), unit.get("model_desc"))
+        else {
             continue;
         };
         let path = path.trim_matches('"');
@@ -42,7 +46,9 @@ pub fn find_water(files: &GameFiles, definitions: &mut Definitions) {
         }
     }
     for unit in sii::read_family_or_note(files, "/def/world", "curve_model") {
-        let (Some(token), Some(path)) = (unit.name.strip_prefix("curve.").and_then(string_to_token), unit.get("model_desc")) else {
+        let (Some(token), Some(path)) =
+            (unit.name.strip_prefix("curve.").and_then(string_to_token), unit.get("model_desc"))
+        else {
             continue;
         };
         let path = path.trim_matches('"');
@@ -77,7 +83,14 @@ pub fn find_water(files: &GameFiles, definitions: &mut Definitions) {
 }
 
 /// A river's strip along a curve item: its quads (x, height, z) and its outline.
-pub fn river(a: &Node, b: &Node, length: f32, linear: bool, sub: &SubCurve, reach: (f32, f32)) -> (Vec<[[f32; 3]; 4]>, Vec<[f32; 2]>) {
+pub fn river(
+    a: &Node,
+    b: &Node,
+    length: f32,
+    linear: bool,
+    sub: &SubCurve,
+    reach: (f32, f32),
+) -> (Vec<[[f32; 3]; 4]>, Vec<[f32; 2]>) {
     let length = f64::from(length);
     let steps = ((length / RIVER_STEP).ceil() as usize).clamp(4, 400);
     let scale = f64::from(sub.scale);
@@ -104,7 +117,10 @@ pub fn river(a: &Node, b: &Node, length: f32, linear: bool, sub: &SubCurve, reac
     let edge = |(p, n, shift): &([f64; 3], [f64; 2], f64), d: f64| -> [f32; 3] {
         [(p[0] + n[0] * (d + shift)) as f32, (p[1] + WATER_LIFT) as f32, (p[2] + n[1] * (d + shift)) as f32]
     };
-    let quads = stations.windows(2).map(|pair| [edge(&pair[0], from), edge(&pair[1], from), edge(&pair[1], to), edge(&pair[0], to)]).collect();
+    let quads = stations
+        .windows(2)
+        .map(|pair| [edge(&pair[0], from), edge(&pair[1], from), edge(&pair[1], to), edge(&pair[0], to)])
+        .collect();
     let mut outline: Vec<[f32; 2]> = stations.iter().map(|s| edge(s, from)).map(|v| [v[0], v[2]]).collect();
     outline.extend(stations.iter().rev().map(|s| edge(s, to)).map(|v| [v[0], v[2]]));
     (quads, outline)
@@ -123,7 +139,9 @@ pub fn model_water(files: &GameFiles, materials: &Materials, path: &str) -> Vec<
             }
             let ring: Ring = t
                 .iter()
-                .map(|p| Spot::new((f64::from(p[0]) * OWN_GRID).round() as i32, (f64::from(p[2]) * OWN_GRID).round() as i32))
+                .map(|p| {
+                    Spot::new((f64::from(p[0]) * OWN_GRID).round() as i32, (f64::from(p[2]) * OWN_GRID).round() as i32)
+                })
                 .collect();
             rings.push(shapes::outward(ring));
             high = high.max(t[0][1]).max(t[1][1]).max(t[2][1]);
@@ -131,7 +149,11 @@ pub fn model_water(files: &GameFiles, materials: &Materials, path: &str) -> Vec<
     }
     shapes::union(&rings)
         .iter()
-        .map(|ring| ring.iter().map(|p| [(f64::from(p.x) / OWN_GRID) as f32, high, (f64::from(p.y) / OWN_GRID) as f32]).collect())
+        .map(|ring| {
+            ring.iter()
+                .map(|p| [(f64::from(p.x) / OWN_GRID) as f32, high, (f64::from(p.y) / OWN_GRID) as f32])
+                .collect()
+        })
         .collect()
 }
 
@@ -142,7 +164,14 @@ mod tests {
     fn node(x: f32, z: f32) -> Node {
         // Facing +x: forward, -z, turned a quarter to the right.
         let half = std::f32::consts::FRAC_PI_4;
-        Node { uid: 0, position: [x, 2.0, z], rotation: [half.cos(), 0.0, -half.sin(), 0.0], forward_item: 0, backward_item: 0, flags: 0 }
+        Node {
+            uid: 0,
+            position: [x, 2.0, z],
+            rotation: [half.cos(), 0.0, -half.sin(), 0.0],
+            forward_item: 0,
+            backward_item: 0,
+            flags: 0,
+        }
     }
 
     #[test]

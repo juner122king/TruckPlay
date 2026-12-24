@@ -699,7 +699,8 @@ fn parse_item(
             let right = TerrainSide { size: sizes[0], grid: read_quad_grid(r)? };
             let left = TerrainSide { size: sizes[1], grid: read_quad_grid(r)? };
             r.skip(4 * 8)?; // edges and their looks
-            let research = TerrainResearch { node_offsets, length, flags, bounds: [min_x, min_y, min_z, max_x, max_y, max_z] };
+            let research =
+                TerrainResearch { node_offsets, length, flags, bounds: [min_x, min_y, min_z, max_x, max_y, max_z] };
             ItemData::Terrain { start_node, end_node, right, left, relief, research }
         }
         BEZIER_PATCH => {

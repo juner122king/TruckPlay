@@ -364,13 +364,15 @@ pub fn export(
     // Reading, to 0.15 of the whole, by the map's sector files.
     crate::phases::mark("sectors");
     tell(Stage::Reading, share::SECTORS);
-    let mut map = world::load_drawn_map_with_cameras(
+    let mut map = world::load_drawn_map_with_cameras_cancellable(
         files,
         &options.map,
         &definitions,
         Some(&mut camera_catalog),
+        Some(&stop),
         &mut |done| tell(Stage::Reading, share::SECTORS + (share::READING - share::SECTORS) * done),
-    )?;
+    )?
+    .ok_or(ExportError::Stopped)?;
     if stopped() {
         return Err(ExportError::Stopped);
     }
@@ -422,12 +424,19 @@ pub fn export(
     // The road network for WestPlay's own route planner (routing.rs), written beside the tiles.
     // Drawing, from 0.15 to 0.6 of the whole: the route network to 0.2, the surfaces to 0.45, the rest from there.
     crate::phases::mark("route network");
-    let (normal_scale, city_scale) =
-        world_scales(files, &options.map).unwrap_or((routing::DEFAULT_SCALE, routing::DEFAULT_CITY_SCALE));
+    let map_scales = world_scales(files, &options.map);
+    let (normal_scale, city_scale) = map_scales.unwrap_or((routing::DEFAULT_SCALE, routing::DEFAULT_CITY_SCALE));
     let uk_enabled = options.map == "europe";
-    let graph = routing::build_telling_for_map(&map, &definitions, &mut prefabs, files, uk_enabled, &mut |done| {
-        tell(Stage::Drawing, share::READING + (share::SURFACES - share::READING) * done)
-    })?
+    let graph = routing::build_telling_for_map_cancellable(
+        &map,
+        &definitions,
+        &mut prefabs,
+        files,
+        uk_enabled,
+        Some(&stop),
+        &mut |done| tell(Stage::Drawing, share::READING + (share::SURFACES - share::READING) * done),
+    )?
+    .ok_or(ExportError::Stopped)?
     .with_scales(normal_scale, city_scale, routing::UK_SCALE);
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
     let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos();
@@ -457,9 +466,18 @@ pub fn export(
     let mut output = PartialOutput { dir: tiles_dir.clone(), manifest: out.join("map.json.partial"), committed: false };
     std::fs::create_dir_all(&surfaces_dir)?;
     crate::phases::mark("surfaces");
-    let surfaces = surface::write(files, &definitions, &map, bounds.0, &surfaces_dir, &stop, None, &mut |done| {
-        tell(Stage::Drawing, share::SURFACES + (share::SIGNS - share::SURFACES) * done)
-    })?;
+    let mut surfaces = surface::write_with_prefabs(
+        files,
+        &definitions,
+        &map,
+        bounds.0,
+        &surfaces_dir,
+        &stop,
+        None,
+        Some(&mut prefabs),
+        true,
+        &mut |done| tell(Stage::Drawing, share::SURFACES + (share::SIGNS - share::SURFACES) * done),
+    )?;
     if stopped() {
         return Err(ExportError::Stopped);
     }
@@ -500,13 +518,15 @@ pub fn export(
         drop(map);
         again = true;
         crate::phases::mark("area again (water late)");
-        map = world::load_drawn_map_with_cameras(
+        map = world::load_drawn_map_with_cameras_cancellable(
             files,
             &options.map,
             &definitions,
             Some(&mut camera_catalog),
+            Some(&stop),
             &mut |done| tell(Stage::Drawing, after_again(Again::Reading(done), 0.0)),
-        )?;
+        )?
+        .ok_or(ExportError::Stopped)?;
         if stopped() {
             return Err(ExportError::Stopped);
         }
@@ -538,11 +558,17 @@ pub fn export(
     tell(Stage::Drawing, place(share::TAIL));
     crate::phases::mark("raised over water");
     let sea = &export.sea;
-    let marked = surface::raised::mark_water(&surfaces_dir, &|x, z| sea.water_at(x, z), &stop, &mut |done| {
-        tell(Stage::Drawing, place(share::TAIL + (share::TILES - share::TAIL) * 0.3 * done))
-    })?;
-    if !marked {
-        return Err(ExportError::Stopped);
+    if let Some(pending) = surfaces.pending_raised.take() {
+        let (blocks, bytes, marked) =
+            pending.write_with_water(&surfaces_dir, Some(&|x, z| sea.water_at(x, z)), &stop, &mut |done| {
+                tell(Stage::Drawing, place(share::TAIL + (share::TILES - share::TAIL) * 0.3 * done))
+            })?;
+        if !marked {
+            return Err(ExportError::Stopped);
+        }
+        surfaces.summary.raised_blocks = blocks;
+        surfaces.summary.raised_bytes = bytes;
+        surfaces.summary.bytes += bytes;
     }
     // The sea's grid needed no more (it was kept to the tiles: the review of 2026-11-11, minor 7).
     drop(export.sea);
@@ -553,10 +579,15 @@ pub fn export(
     let mut placements = buildings::placements(&map, &definitions.buildings, bounds.0);
     // And the places' own buildings, part of their prefabs (owner 2026-10-22: they looked flat).
     placements.extend(buildings::prefab_placements(&map, &mut prefabs, bounds.0));
+    if stopped() {
+        return Err(ExportError::Stopped);
+    }
     // And the buildings put together from structure sets' walls (owner 2026-10-22).
     tell(Stage::Drawing, place(share::TAIL + (share::TILES - share::TAIL) * 0.45));
     crate::phases::mark("structure buildings");
-    let walled = buildings::structure_buildings(&map, &definitions.structure_sets, files, bounds.0);
+    let walled =
+        buildings::structure_buildings_cancellable(&map, &definitions.structure_sets, files, bounds.0, Some(&stop))
+            .ok_or(ExportError::Stopped)?;
     crate::phases::mark("labels, places");
     let centre = [(x0 + x1) / 2.0, (z0 + z1) / 2.0];
     let start =
@@ -625,9 +656,17 @@ pub fn export(
     let sea_tiles = tiles::SeaTiles::default();
     // The tiles, then the buildings' meshes ([`share`]).
     crate::phases::mark("tiles");
-    let tiles = tiles::write_tiles(export.features, tile_options, &tiles_dir, Some(&sea_tiles), &mut |done| {
-        tell(Stage::Tiles, place(share::TILES + (share::MESHES - share::TILES) * done));
-    })?;
+    let tiles = tiles::write_tiles_cancellable(
+        export.features,
+        tile_options,
+        &tiles_dir,
+        Some(&sea_tiles),
+        Some(&stop),
+        &mut |done| {
+            tell(Stage::Tiles, place(share::TILES + (share::MESHES - share::TILES) * done));
+        },
+    )?
+    .ok_or(ExportError::Stopped)?;
     // Then the buildings in their real shapes, in files of their own (meshes.rs); what of them stays an outline (a roof
     // over lanes, a structure set's hall) in the tiles' building layer.
     let mut raised = Vec::new();
@@ -638,25 +677,31 @@ pub fn export(
         }
     };
     crate::phases::mark("meshes");
-    let shaped = meshes::write(
+    let shaped = meshes::write_cancellable(
         &placements,
         &definitions.buildings,
         &definitions.prefab_models,
         files,
         &surfaces.decks,
         &tiles_dir,
+        Some(&stop),
         &mut add,
         &mut |done| tell(Stage::Tiles, place(share::MESHES + (share::BUILDING_TILES - share::MESHES) * done)),
-    )?;
+    )?
+    .ok_or(ExportError::Stopped)?;
     drop(placements);
+    if stopped() {
+        return Err(ExportError::Stopped);
+    }
     crate::phases::mark("walled buildings fitted");
     walled.into_iter().for_each(add);
     let building_count = raised.len() + shaped.placings;
     let append = TileOptions { append: true, ..tile_options };
     crate::phases::mark("building tiles");
-    tiles::write_tiles(raised, append, &tiles_dir, Some(&sea_tiles), &mut |done| {
+    tiles::write_tiles_cancellable(raised, append, &tiles_dir, Some(&sea_tiles), Some(&stop), &mut |done| {
         tell(Stage::Tiles, place(share::BUILDING_TILES + (share::SAVING - share::BUILDING_TILES) * done))
-    })?;
+    })?
+    .ok_or(ExportError::Stopped)?;
     let sea_listed = sea_tiles.write(&tiles_dir)?;
     // Beside the tiles: the sign sheet, as MapLibre fetches it for any screen (`signs` or `signs@2x`; the
     // index gives each image's pixel ratio).
@@ -670,11 +715,12 @@ pub fn export(
 
     let [west, north] = area::to_lng_lat([x0, z0]);
     let [east, south] = area::to_lng_lat([x1, z1]);
+    let dependencies = files.dependencies();
     let manifest = json!({
         "map": options.map,
         // `null`: not read (the cab takes ETS2's).
-        "scale": world_scales(files, &options.map).map(|(normal, _)| normal),
-        "cityScale": world_scales(files, &options.map).map(|(_, city)| city),
+        "scale": map_scales.map(|(normal, _)| normal),
+        "cityScale": map_scales.map(|(_, city)| city),
         "minzoom": tile_options.min_zoom,
         "maxzoom": tile_options.max_zoom,
         "bounds": [west, south, east, north],
@@ -695,7 +741,7 @@ pub fn export(
         // land is cut off; `null` without one: the cab draws the sea all round the map then.
         "world": world.as_ref().map(|world| json!({ "file": format!("{folder}/{WORLD_FILE}"), "bounds": world_bounds(world), "cut": world_cut(world) })),
         "source": options.source,
-        "dependencies": files.dependencies(),
+        "dependencies": &dependencies,
         "leftOut": options.left_out,
     });
     std::fs::write(tiles_dir.join("places.json"), serde_json::to_vec(&places).map_err(std::io::Error::other)?)?;
@@ -717,15 +763,12 @@ pub fn export(
     if !files.inputs_unchanged() || external_stamp != crate::dependencies::input_stamp(&options.external_inputs) {
         return Err(ExportError::InputsChanged);
     }
-    if let Some(dependencies) = files.dependencies() {
+    if let Some(dependencies) = &dependencies {
         // Archive mtime/size stamps were just verified unchanged above; a build only needs to reject
         // unstable observations here instead of single-threadedly re-reading & re-hashing every game asset.
         if !dependencies.stable {
             return Err(ExportError::InputsChanged);
         }
-    }
-    if !files.inputs_unchanged() || external_stamp != crate::dependencies::input_stamp(&options.external_inputs) {
-        return Err(ExportError::InputsChanged);
     }
     unfinished.done()?;
     // The manifest last, written whole: a map loading meanwhile finds the previous one.
@@ -740,7 +783,7 @@ pub fn export(
         })?;
         std::io::Write::write_all(&mut decision, b"commit")?;
     }
-    std::fs::rename(&partial, out.join("map.json"))?;
+    rename_with_retry(&partial, &out.join("map.json"))?;
     output.committed = true;
     // Older tile sets go, but not the previous one or any from the last day: a map still running from one
     // (exports made one after another while it runs) keeps its tiles.
@@ -771,6 +814,26 @@ pub fn export(
         not_owned,
         unread: files.unread(),
     })
+}
+
+/// Renames `from` to `to`, retrying briefly on transient Windows sharing violations or access-denied
+/// errors (e.g. antivirus or concurrent reader holding `map.json` open).
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if tries < 10
+                    && (error.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(error.raw_os_error(), Some(5 | 32))) =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// What an export in `out` was built from (its manifest's `source`), if there's one.

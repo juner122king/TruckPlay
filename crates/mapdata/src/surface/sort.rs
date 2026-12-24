@@ -331,7 +331,8 @@ fn sort_faces(faces: &[Face], level: &Levels) -> Vec<Option<FaceKind>> {
     }
     // What's left stands apart from the lanes: each connected slab one thing, by most of its area.
     let area = |f: &Face| {
-        ((f.t[1][0] - f.t[0][0]) * (f.t[2][2] - f.t[0][2]) - (f.t[2][0] - f.t[0][0]) * (f.t[1][2] - f.t[0][2])).abs() * 0.5
+        ((f.t[1][0] - f.t[0][0]) * (f.t[2][2] - f.t[0][2]) - (f.t[2][0] - f.t[0][0]) * (f.t[1][2] - f.t[0][2])).abs()
+            * 0.5
     };
     let mut slab_of: Vec<Option<FaceKind>> = vec![None; faces.len()];
     let mut done = vec![false; faces.len()];
@@ -658,7 +659,9 @@ mod tests {
         let (road, rest) = cut_by_paint(t, [1.0, 0.0, 0.0]);
         let area = |list: &[Triangle]| -> f32 {
             list.iter()
-                .map(|t| ((t[1][0] - t[0][0]) * (t[2][2] - t[0][2]) - (t[2][0] - t[0][0]) * (t[1][2] - t[0][2])).abs() / 2.0)
+                .map(|t| {
+                    ((t[1][0] - t[0][0]) * (t[2][2] - t[0][2]) - (t[2][0] - t[0][0]) * (t[1][2] - t[0][2])).abs() / 2.0
+                })
                 .sum()
         };
         assert!((area(&road) - 0.5).abs() < 1e-5, "{}", area(&road));
@@ -672,14 +675,29 @@ mod tests {
         let count = points.len();
         let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
         for (i, p) in points.iter().enumerate() {
-            grid.entry(((p[0] / LEVEL_CELL).floor() as i32, (p[2] / LEVEL_CELL).floor() as i32)).or_default().push(i as u32);
+            grid.entry(((p[0] / LEVEL_CELL).floor() as i32, (p[2] / LEVEL_CELL).floor() as i32))
+                .or_default()
+                .push(i as u32);
         }
-        let level = Levels { points, across: vec![([0.0, 1.0], 0.0); count], lane: vec![0; count], lanes_end: count, grid };
+        let level =
+            Levels { points, across: vec![([0.0, 1.0], 0.0); count], lane: vec![0; count], lanes_end: count, grid };
         let band = |piece: usize, terrain: bool, z0: f32, z1: f32| {
             let (a, b, c, d) = ([0.0, 0.0, z0], [40.0, 0.0, z0], [40.0, 0.0, z1], [0.0, 0.0, z1]);
-            [[a, b, c], [a, c, d]].map(|t| Face { t, piece, normal: [0.0, 1.0, 0.0], up: 1.0, fixed: None, terrain, soft: false, road_share: None })
+            [[a, b, c], [a, c, d]].map(|t| Face {
+                t,
+                piece,
+                normal: [0.0, 1.0, 0.0],
+                up: 1.0,
+                fixed: None,
+                terrain,
+                soft: false,
+                road_share: None,
+            })
         };
-        let faces: Vec<Face> = [band(0, false, -4.0, 4.0), band(1, false, 4.0, 7.0), band(2, true, -30.0, -4.0)].into_iter().flatten().collect();
+        let faces: Vec<Face> = [band(0, false, -4.0, 4.0), band(1, false, 4.0, 7.0), band(2, true, -30.0, -4.0)]
+            .into_iter()
+            .flatten()
+            .collect();
         let kinds = sort_faces(&faces, &level);
         assert_eq!(kinds[..4], [Some(FaceKind::Road); 4], "{kinds:?}");
         assert!(kinds[4..].iter().all(|kind| *kind != Some(FaceKind::Road)), "{kinds:?}");

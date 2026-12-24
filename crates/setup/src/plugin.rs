@@ -82,17 +82,27 @@ impl From<io::Error> for InstallError {
 /// The plugin installed in `game`, against WestPlay's own (`ours`, the file WestPlay ships), with the probe beside
 /// it against the one beside ours (when WestPlay ships one: a development build may not have built it).
 pub fn state(game: &Game, ours: &Path) -> io::Result<State> {
-    let installed = match std::fs::read(game.plugins_dir().join(FILE_NAME)) {
-        Ok(bytes) => bytes,
+    let installed_path = game.plugins_dir().join(FILE_NAME);
+    let installed_meta = match std::fs::metadata(&installed_path) {
+        Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(State::Missing),
         Err(error) => return Err(error),
     };
-    if installed != std::fs::read(ours)? {
+    let ours_meta = std::fs::metadata(ours)?;
+    if installed_meta.len() != ours_meta.len() || std::fs::read(&installed_path)? != std::fs::read(ours)? {
         return Ok(State::Different);
     }
     let our_probe = probe_beside(ours);
-    if our_probe.is_file() && std::fs::read(game.plugins_dir().join(PROBE)).ok() != Some(std::fs::read(&our_probe)?) {
-        return Ok(State::Different);
+    if our_probe.is_file() {
+        let installed_probe = game.plugins_dir().join(PROBE);
+        let probe_same = std::fs::metadata(&installed_probe)
+            .ok()
+            .zip(std::fs::metadata(&our_probe).ok())
+            .is_some_and(|(a, b)| a.len() == b.len())
+            && std::fs::read(&installed_probe).ok() == Some(std::fs::read(&our_probe)?);
+        if !probe_same {
+            return Ok(State::Different);
+        }
     }
     Ok(State::Current)
 }
@@ -121,12 +131,10 @@ pub fn other_apps(game: &Game) -> Vec<&'static str> {
 
 fn other_apps_in(plugins: &Path) -> Vec<&'static str> {
     let Ok(entries) = std::fs::read_dir(plugins) else { return Vec::new() };
-    let names: Vec<String> = entries.flatten().map(|entry| entry.file_name().to_string_lossy().to_lowercase()).collect();
-    let mut found: Vec<&'static str> = OTHER_APPS
-        .iter()
-        .filter(|(file, _)| names.iter().any(|name| name == file))
-        .map(|(_, app)| *app)
-        .collect();
+    let names: Vec<String> =
+        entries.flatten().map(|entry| entry.file_name().to_string_lossy().to_lowercase()).collect();
+    let mut found: Vec<&'static str> =
+        OTHER_APPS.iter().filter(|(file, _)| names.iter().any(|name| name == file)).map(|(_, app)| *app).collect();
     found.dedup();
     found
 }
@@ -259,9 +267,37 @@ pub fn run_as_administrator_copy(args: &[String]) -> Option<i32> {
     Some(code as i32)
 }
 
-/// A path as one command-line argument.
+/// A path as one Windows `CommandLineToArgvW` command-line argument (escapes embedded quotes and
+/// doubles trailing backslashes so a trailing `\` cannot escape the closing `"`).
 fn quoted(path: &Path) -> String {
-    format!("\"{}\"", path.display())
+    let raw = path.to_string_lossy();
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..backslashes * 2 + 1 {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push('"');
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..backslashes * 2 {
+        out.push('\\');
+    }
+    out.push('"');
+    out
 }
 
 #[cfg(test)]
@@ -360,5 +396,13 @@ mod tests {
         assert_eq!(run_as_administrator_copy(&args(COPY_ARGUMENT)), Some(0));
         assert_eq!(state(&game, &ours).unwrap(), State::Current);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn quoted_escapes_trailing_backslashes_and_embedded_quotes() {
+        assert_eq!(quoted(Path::new(r"C:\Program Files\ETS2\plugins")), r#""C:\Program Files\ETS2\plugins""#);
+        assert_eq!(quoted(Path::new(r"C:\Program Files\ETS2\")), r#""C:\Program Files\ETS2\\""#);
+        assert_eq!(quoted(Path::new(r"C:\Games\\")), r#""C:\Games\\\\""#);
+        assert_eq!(quoted(Path::new(r#"C:\My "Truck"\dir\"#)), r#""C:\My \"Truck\"\dir\\""#);
     }
 }

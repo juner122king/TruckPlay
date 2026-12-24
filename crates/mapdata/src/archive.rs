@@ -31,9 +31,11 @@
 //! - Directory contents: version 1 is text, a name per line, subdirectories marked `*`; version 2 is a
 //!   count (u32), each name's length (u8), then the names, subdirectories marked `/`.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::fs::File;
+use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -41,6 +43,42 @@ use crate::cityhash::city_hash64;
 use crate::gdeflate;
 use crate::reader::{OutOfBounds, Reader};
 use crate::texture::Texture;
+
+/// Zero-overhead identity hasher for keys that are already 64-bit hashes (CityHash64 path hashes, node UIDs).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct IdentityBuildHasher;
+
+#[derive(Default)]
+pub(crate) struct IdentityHasher(u64);
+
+impl BuildHasher for IdentityBuildHasher {
+    type Hasher = IdentityHasher;
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        IdentityHasher(0)
+    }
+}
+
+impl Hasher for IdentityHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3) ^ u64::from(b);
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
+}
+
+pub(crate) type HashMap64<V> = HashMap<u64, V, IdentityBuildHasher>;
 
 /// Where a path's entry is: the hash of the path without its leading slash (the root is "").
 pub fn path_hash(path: &str) -> u64 {
@@ -62,9 +100,9 @@ pub struct Archive {
     /// HashFS's version (1 or 2), or 0 for a zip.
     version: u16,
     salt: u16,
-    entries: HashMap<u64, Entry>,
+    entries: HashMap64<Entry>,
     /// A zip's directories (HashFS keeps them as entries).
-    listings: HashMap<u64, Listing>,
+    listings: HashMap64<Listing>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -248,7 +286,16 @@ impl Archive {
             }
             other => return Err(ArchiveError::UnsupportedVersion(other)),
         };
-        Ok(Self { path: path.to_owned(), file, length, version, salt, entries, listings: HashMap::new() })
+        Ok(Self { path: path.to_owned(), file, length, version, salt, entries, listings: HashMap64::default() })
+    }
+
+    pub(crate) fn salt(&self) -> u16 {
+        self.salt
+    }
+
+    /// Iterates `(path_hash, is_directory)` for every entry in this archive (used by `GameFiles`'s override index).
+    pub(crate) fn entry_flags(&self) -> impl Iterator<Item = (u64, bool)> + '_ {
+        self.entries.iter().map(|(&hash, entry)| (hash, entry.directory))
     }
 
     pub fn path(&self) -> &Path {
@@ -303,7 +350,10 @@ impl Archive {
 
     /// A file's contents, or `None` if the archive has no file at `path`.
     pub fn read(&self, path: &str) -> Result<Option<Vec<u8>>, ArchiveError> {
-        let hash = self.hash(path);
+        self.read_by_hash(self.hash(path))
+    }
+
+    pub(crate) fn read_by_hash(&self, hash: u64) -> Result<Option<Vec<u8>>, ArchiveError> {
         match self.entries.get(&hash) {
             Some(entry) if !entry.directory => self.contents(hash, entry).map(Some),
             _ => Ok(None),
@@ -312,7 +362,10 @@ impl Archive {
 
     /// A texture's image (a `.tobj` path), or `None` if the archive has no texture at `path`.
     pub fn read_texture(&self, path: &str) -> Result<Option<Texture>, ArchiveError> {
-        let hash = self.hash(path);
+        self.read_texture_by_hash(self.hash(path))
+    }
+
+    pub(crate) fn read_texture_by_hash(&self, hash: u64) -> Result<Option<Texture>, ArchiveError> {
         let Some(entry) = self.entries.get(&hash) else { return Ok(None) };
         let unsupported = |what: String| ArchiveError::Unsupported { hash, what };
         match entry.content {
@@ -329,7 +382,10 @@ impl Archive {
     /// A texture's top level as stored (a `.tobj` path), whatever its format: for looking at a block-compressed
     /// texture elsewhere (examples/cab_model writes it as a `.dds`). `None` if the archive has no texture there.
     pub fn read_texture_top(&self, path: &str) -> Result<Option<RawTexture>, ArchiveError> {
-        let hash = self.hash(path);
+        self.read_texture_top_by_hash(self.hash(path))
+    }
+
+    pub(crate) fn read_texture_top_by_hash(&self, hash: u64) -> Result<Option<RawTexture>, ArchiveError> {
         let Some(entry) = self.entries.get(&hash) else { return Ok(None) };
         match entry.content {
             Content::Texture { width, height, format, row_alignment, pixels, top, .. } => {
@@ -424,7 +480,7 @@ const ZIP_END_SIZE: usize = 22;
 const ZIP_MAX_COMMENT: usize = 0xFFFF;
 
 /// A zip's files (by their paths' hashes) and the directories their paths imply, from its central directory.
-type ZipIndex = (HashMap<u64, Entry>, HashMap<u64, Listing>);
+type ZipIndex = (HashMap64<Entry>, HashMap64<Listing>);
 
 fn zip_entries(file: &File) -> Result<ZipIndex, ArchiveError> {
     let length = file.metadata()?.len();
@@ -445,7 +501,7 @@ fn zip_entries(file: &File) -> Result<ZipIndex, ArchiveError> {
     }
     let directory = read_exact(file, offset.into(), size as usize)?;
     let mut r = Reader::new(&directory);
-    let mut entries = HashMap::with_capacity(count);
+    let mut entries = HashMap64::with_capacity_and_hasher(count, IdentityBuildHasher);
     let mut listings: HashMap<String, (BTreeSet<String>, BTreeSet<String>)> = HashMap::new();
     listings.entry(String::new()).or_default();
     for _ in 0..count {
@@ -534,44 +590,55 @@ fn unpack_stream(data: &[u8], zlib: bool, claimed: usize) -> Result<Vec<u8>, &'s
 /// [`unpack_stream`], refusing more than `ceiling` bytes ([`MOST_ENTRY`]; less in tests).
 fn unpack_stream_within(data: &[u8], zlib: bool, claimed: usize, ceiling: usize) -> Result<Vec<u8>, &'static str> {
     use flate2::{Decompress, FlushDecompress, Status};
+    thread_local! {
+        static DECOMPRESSORS: RefCell<(Decompress, Decompress)> =
+            RefCell::new((Decompress::new(false), Decompress::new(true)));
+    }
     const SHORT: &str = "packed entry doesn't unpack whole";
     // DEFLATE packs at most about 1032 to 1.
     let most = data.len().saturating_mul(1032).saturating_add(64).min(ceiling);
     let mut out = Vec::with_capacity(starting_room(data.len(), claimed).min(ceiling));
-    let mut stream = Decompress::new(zlib);
-    loop {
-        if out.len() == out.capacity() {
-            if out.len() >= ceiling {
-                return Err(TOO_BIG);
+    DECOMPRESSORS.with(|cell| {
+        let mut pair = cell.borrow_mut();
+        let stream = if zlib { &mut pair.1 } else { &mut pair.0 };
+        stream.reset(zlib);
+        loop {
+            if out.len() == out.capacity() {
+                if out.len() >= ceiling {
+                    return Err(TOO_BIG);
+                }
+                if out.len() >= most {
+                    return Err(SHORT);
+                }
+                // Doubling, by 64 KiB at the least, but never past what it could unpack to (a small stream's room
+                // left can be under 64 KiB: a clamp's least above its most panics).
+                out.reserve(out.len().max(64 * 1024).min(most - out.len()));
             }
-            if out.len() >= most {
-                return Err(SHORT);
+            let (before_in, before_out) = (stream.total_in(), stream.total_out());
+            let read = usize::try_from(before_in).map_err(|_| SHORT)?;
+            let rest = data.get(read..).ok_or(SHORT)?;
+            // Unpacked a piece at a time: `Finish` would need all the room at once.
+            match stream.decompress_vec(rest, &mut out, FlushDecompress::None).map_err(|_| SHORT)? {
+                Status::StreamEnd => return Ok(out),
+                // Room left to unpack into, and nothing more came: the stream stops short.
+                _ if stream.total_in() == before_in
+                    && stream.total_out() == before_out
+                    && out.len() < out.capacity() =>
+                {
+                    return Err(SHORT);
+                }
+                _ => {}
             }
-            // Doubling, by 64 KiB at the least, but never past what it could unpack to (a small stream's room
-            // left can be under 64 KiB: a clamp's least above its most panics).
-            out.reserve(out.len().max(64 * 1024).min(most - out.len()));
         }
-        let (before_in, before_out) = (stream.total_in(), stream.total_out());
-        let read = usize::try_from(before_in).map_err(|_| SHORT)?;
-        let rest = data.get(read..).ok_or(SHORT)?;
-        // Unpacked a piece at a time: `Finish` would need all the room at once.
-        match stream.decompress_vec(rest, &mut out, FlushDecompress::None).map_err(|_| SHORT)? {
-            Status::StreamEnd => return Ok(out),
-            // Room left to unpack into, and nothing more came: the stream stops short.
-            _ if stream.total_in() == before_in && stream.total_out() == before_out && out.len() < out.capacity() => {
-                return Err(SHORT);
-            }
-            _ => {}
-        }
-    }
+    })
 }
 
 /// An entry said, or found, to be larger than [`MOST_ENTRY`].
 const TOO_BIG: &str = "entry larger than any real one (over 1 GiB)";
 
-fn v1_entries(table: &[u8], count: usize) -> Result<HashMap<u64, Entry>, ArchiveError> {
+fn v1_entries(table: &[u8], count: usize) -> Result<HashMap64<Entry>, ArchiveError> {
     let mut r = Reader::new(table);
-    let mut entries = HashMap::with_capacity(count);
+    let mut entries = HashMap64::with_capacity_and_hasher(count, IdentityBuildHasher);
     for _ in 0..count {
         let hash = r.u64()?;
         let offset = r.u64()?;
@@ -586,10 +653,10 @@ fn v1_entries(table: &[u8], count: usize) -> Result<HashMap<u64, Entry>, Archive
     Ok(entries)
 }
 
-fn v2_entries(table: &[u8], count: usize, metadata: &[u8]) -> Result<HashMap<u64, Entry>, ArchiveError> {
+fn v2_entries(table: &[u8], count: usize, metadata: &[u8]) -> Result<HashMap64<Entry>, ArchiveError> {
     let word = |index: usize| -> Result<u32, ArchiveError> { Ok(Reader::at(metadata, index * 4).u32()?) };
     let mut r = Reader::new(table);
-    let mut entries = HashMap::with_capacity(count);
+    let mut entries = HashMap64::with_capacity_and_hasher(count, IdentityBuildHasher);
     for _ in 0..count {
         let hash = r.u64()?;
         let first = r.u32()? as usize;

@@ -24,10 +24,12 @@ mod sort;
 pub(crate) mod tile;
 mod water;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
+
+type StationPair = ([f64; 3], [[f64; 2]; 2], [[f64; 2]; 2]);
 
 pub use water::{find_water, river};
 
@@ -40,7 +42,7 @@ use crate::token::string_to_token;
 use crate::world::{Definitions, Map, RoadClass};
 
 use faces::Materials;
-use ground::{Paints, Painted, Quad};
+use ground::{Painted, Paints, Quad};
 use levels::Face;
 use lines::{RoadLine, Tubes, road_features, road_zoom};
 use prefabs::{CornerModels, Drawing, ModelKey, Sorted, SortedFrom};
@@ -116,7 +118,11 @@ const STACK_CELL: f64 = 128.0;
 pub fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
     let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
     let t = [2.0 * (y * v[2] - z * v[1]), 2.0 * (z * v[0] - x * v[2]), 2.0 * (x * v[1] - y * v[0])];
-    [v[0] + w * t[0] + (y * t[2] - z * t[1]), v[1] + w * t[1] + (z * t[0] - x * t[2]), v[2] + w * t[2] + (x * t[1] - y * t[0])]
+    [
+        v[0] + w * t[0] + (y * t[2] - z * t[1]),
+        v[1] + w * t[1] + (z * t[0] - x * t[2]),
+        v[2] + w * t[2] + (x * t[1] - y * t[0]),
+    ]
 }
 
 fn multiply(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
@@ -153,7 +159,8 @@ pub fn frame(a: &Node, b: &Node, length: f64, s: f64, blended: bool) -> ([f64; 3
         let long = r[0].hypot(r[1]).max(1e-12);
         (p, [r[0] / long, r[1] / long])
     } else {
-        let (d00, d10, d01, d11) = (6.0 * s2 - 6.0 * s, 3.0 * s2 - 4.0 * s + 1.0, -6.0 * s2 + 6.0 * s, 3.0 * s2 - 2.0 * s);
+        let (d00, d10, d01, d11) =
+            (6.0 * s2 - 6.0 * s, 3.0 * s2 - 4.0 * s + 1.0, -6.0 * s2 + 6.0 * s, 3.0 * s2 - 2.0 * s);
         let d = [0, 2].map(|k| d00 * p0[k] + d10 * m0[k] + d01 * p1[k] + d11 * m1[k]);
         let long = d[0].hypot(d[1]).max(1e-12);
         (p, [-d[1] / long, d[0] / long])
@@ -259,18 +266,33 @@ impl BlockPaving {
         service::Paving {
             within: self.within,
             pieces: self.pieces.iter().filter(|(_, found)| meets(found)).map(|(piece, _)| piece.clone()).collect(),
-            roads: self.roads.iter().filter(|(.., found)| meets(found)).map(|(road, pieces, _)| (*road, pieces.clone())).collect(),
+            roads: self
+                .roads
+                .iter()
+                .filter(|(.., found)| meets(found))
+                .map(|(road, pieces, _)| (*road, pieces.clone()))
+                .collect(),
         }
     }
 }
 
 /// Where the map offers fuel or rest: what its prefabs' spawn points and triggers say, and the rest triggers laid by
 /// themselves (what the map's icons come from).
-fn service_points(map: &Map, near: &[usize], keys: &HashMap<usize, ModelKey>, prefabs: &HashMap<u64, Arc<Prefab>>, parking: u64) -> Vec<[f64; 2]> {
+fn service_points(
+    map: &Map,
+    near: &[usize],
+    keys: &HashMap<usize, ModelKey>,
+    prefabs: &HashMap<u64, Arc<Prefab>>,
+    parking: u64,
+) -> Vec<[f64; 2]> {
     let mut points = Vec::new();
     for &index in near {
         let Some((nodes, origin, model)) = prefab_nodes(&map.items[index]) else { continue };
-        let (true, Some(prefab), Some(at)) = (keys.contains_key(&index), prefabs.get(&model), nodes.first().and_then(|uid| map.nodes.get(uid))) else { continue };
+        let (true, Some(prefab), Some(at)) =
+            (keys.contains_key(&index), prefabs.get(&model), nodes.first().and_then(|uid| map.nodes.get(uid)))
+        else {
+            continue;
+        };
         let Some(placed) = Placed::new(prefab, origin, at) else { continue };
         let mut add = |own: [f32; 2]| {
             let world = placed.world([f64::from(own[0]), placed.own_at[1], f64::from(own[1])]);
@@ -368,10 +390,14 @@ fn tunnel_prefabs(
     };
     let between_roads = |index: usize| {
         let Some((nodes, ..)) = prefab_nodes(&map.items[index]) else { return false };
-        let joined: Vec<usize> = nodes.iter().filter_map(|node| road_ends.get(node)).flatten().map(|end| end.0).collect();
+        let joined: Vec<usize> =
+            nodes.iter().filter_map(|node| road_ends.get(node)).flatten().map(|end| end.0).collect();
         joined.len() > 1 && joined.iter().all(|road| roads.contains(road))
     };
-    keys.iter().filter(|&(&index, key)| in_tubes(index, key) == Some(true) || between_roads(index)).map(|(&index, _)| index).collect()
+    keys.iter()
+        .filter(|&(&index, key)| in_tubes(index, key) == Some(true) || between_roads(index))
+        .map(|(&index, _)| index)
+        .collect()
 }
 
 /// Whether an item is on the game's own map.
@@ -383,7 +409,13 @@ fn on_the_map(item: &Item) -> bool {
 }
 
 impl Classes {
-    fn new(map: &Map, definitions: &Definitions, prefabs: &HashMap<u64, Arc<Prefab>>, reaches: &HashMap<u64, sort::LaneReach>, near: &[usize]) -> Self {
+    fn new(
+        map: &Map,
+        definitions: &Definitions,
+        prefabs: &HashMap<u64, Arc<Prefab>>,
+        reaches: &HashMap<u64, sort::LaneReach>,
+        near: &[usize],
+    ) -> Self {
         let mut node: HashMap<u64, RoadClass> = HashMap::new();
         let mut rail: HashSet<u64> = HashSet::new();
         for item in &map.items {
@@ -463,7 +495,11 @@ impl Classes {
             let Some((nodes, origin, model)) = prefab_nodes(&map.items[index]) else { continue };
             let (Some(prefab), Some(reach)) = (prefabs.get(&model), reaches.get(&model)) else { continue };
             let count = prefab.nodes.len();
-            let open = |own: usize| nodes.get(geometry::prefab_world_node(own, origin, count)).is_some_and(|uid| used.get(uid).is_some_and(|&on| on > 1));
+            let open = |own: usize| {
+                nodes
+                    .get(geometry::prefab_world_node(own, origin, count))
+                    .is_some_and(|uid| used.get(uid).is_some_and(|&on| on > 1))
+            };
             let leads_on = prefab.spawn_points.is_empty()
                 || (0..count).any(|a| open(a) && (0..count).any(|b| a != b && open(b) && reach.linked(prefab, a, b)));
             if on_the_map(&map.items[index]) && leads_on {
@@ -567,9 +603,21 @@ impl Classes {
     }
 
     /// The class on a prefab's own nodes, and which have a road shown on them from far.
-    fn at_prefab(&self, index: usize, nodes: &[u64], origin: usize, count: usize, on_node: &HashMap<u64, Vec<usize>>) -> (Vec<Option<RoadClass>>, Vec<bool>) {
+    fn at_prefab(
+        &self,
+        index: usize,
+        nodes: &[u64],
+        origin: usize,
+        count: usize,
+        on_node: &HashMap<u64, Vec<usize>>,
+    ) -> (Vec<Option<RoadClass>>, Vec<bool>) {
         let others = |uid: u64| {
-            on_node.get(&uid).into_iter().flatten().filter(move |&&i| i != index).filter_map(move |&i| self.beyond.get(&(uid, i)).copied())
+            on_node
+                .get(&uid)
+                .into_iter()
+                .flatten()
+                .filter(move |&&i| i != index)
+                .filter_map(move |&i| self.beyond.get(&(uid, i)).copied())
         };
         let mut classes = Vec::with_capacity(count);
         let mut far = Vec::with_capacity(count);
@@ -649,47 +697,79 @@ impl Cells {
     }
 }
 
+/// Maximum smaller blocks allowed to backfill past a waiting head block before draining running blocks
+/// so large blocks run promptly without starvation.
+const MAX_BYPASS: usize = 4;
+
+struct BudgetState {
+    taken: usize,
+    pending: VecDeque<usize>,
+    head_bypasses: usize,
+}
+
 /// How much of the map is worked on at once, by its blocks' items: a block starts only while the blocks being worked on
 /// and it hold no more items than the largest block (or none's being worked on), so the dense ones (a city's, half a
 /// gigabyte each as they're drawn) never all run at the same time, each still on a thread as soon as there's room.
 /// Every block is drawn as it would be alone: only when it's drawn changes (owner 2026-11-05: less memory, the same map).
 ///
-/// Blocks take their room in their turn (their place in the list): one waiting for room isn't passed by the small ones
-/// after it, which, starting as they kept finding room, held the dense blocks back to the end, each then alone with the
-/// bar still (the review of 2026-11-11, minor 9).
+/// Uses memory-aware non-FIFO backfill with bounded starvation protection: when the head block cannot fit beside
+/// currently running blocks, up to [`MAX_BYPASS`] smaller blocks that fit in the remaining budget are dispatched to
+/// keep worker threads busy; once the bypass cap is reached, running blocks drain so the head block starts next.
 pub(super) struct Budget {
     limit: usize,
-    /// The items being worked on, and whose turn it is.
-    state: Mutex<(usize, usize)>,
+    sizes: Vec<usize>,
+    state: Mutex<BudgetState>,
     freed: std::sync::Condvar,
 }
 
 impl Budget {
     pub(super) fn of(blocks: &[((u32, u32), Vec<u32>)]) -> Self {
-        let limit = blocks.iter().map(|(_, items)| items.len()).max().unwrap_or(0).max(1);
-        Self { limit, state: Mutex::new((0, 0)), freed: std::sync::Condvar::new() }
+        let sizes: Vec<usize> = blocks.iter().map(|(_, items)| items.len()).collect();
+        let limit = sizes.iter().copied().max().unwrap_or(0).max(1);
+        let pending = (0..blocks.len()).collect();
+        Self {
+            limit,
+            sizes,
+            state: Mutex::new(BudgetState { taken: 0, pending, head_bypasses: 0 }),
+            freed: std::sync::Condvar::new(),
+        }
     }
 
-    /// Room for block `turn` of `items`, once it's its turn and there's room (or `stop` is set): given back as the
-    /// guard goes. Past the budget too while a build working with everything has the memory for it (`threads::room`:
-    /// asked outside the lock, as the block's turn comes and every tenth of a second after). Every block taken from the
-    /// list must take its turn, or the ones after it wait for ever.
-    pub(super) fn take<'a>(&'a self, turn: usize, items: usize, stop: &AtomicBool) -> Taken<'a> {
+    /// Claims the next block that fits within the remaining budget (preferring the head block, with bounded
+    /// non-FIFO backfill of fitting smaller blocks), or returns `None` when all blocks have been claimed or
+    /// `stop` is set.
+    pub(super) fn claim<'a>(&'a self, stop: &AtomicBool) -> Option<(usize, Taken<'a>)> {
         const ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
         let lock = || self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (mut room, mut asked): (bool, Option<std::time::Instant>) = (false, None);
         loop {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
             let mut state = lock();
-            let (taken, next) = *state;
-            let fits = taken == 0 || taken + items <= self.limit || room || stop.load(Ordering::Relaxed);
-            if next == turn && fits {
-                *state = (taken + items, next + 1);
+            let &head = state.pending.front()?;
+            let head_size = self.sizes[head];
+            if state.taken == 0 || state.taken + head_size <= self.limit || room {
+                state.pending.pop_front();
+                state.head_bypasses = 0;
+                state.taken += head_size;
                 drop(state);
                 self.freed.notify_all();
-                return Taken { budget: self, items };
+                return Some((head, Taken { budget: self, items: head_size }));
             }
-            // Its turn, but no room: whether a build working with everything has the memory for it.
-            if next == turn && asked.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
+            if state.head_bypasses < MAX_BYPASS
+                && let Some(pos) =
+                    (1..state.pending.len()).find(|&i| state.taken + self.sizes[state.pending[i]] <= self.limit)
+            {
+                let idx = state.pending.remove(pos).expect("valid backfill index");
+                let size = self.sizes[idx];
+                state.head_bypasses += 1;
+                state.taken += size;
+                drop(state);
+                self.freed.notify_all();
+                return Some((idx, Taken { budget: self, items: size }));
+            }
+            if asked.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
                 drop(state);
                 room = crate::threads::room();
                 asked = Some(std::time::Instant::now());
@@ -717,7 +797,7 @@ pub(super) struct Taken<'a> {
 
 impl Drop for Taken<'_> {
     fn drop(&mut self) {
-        self.budget.state.lock().unwrap_or_else(|e| e.into_inner()).0 -= self.items;
+        self.budget.state.lock().unwrap_or_else(|e| e.into_inner()).taken -= self.items;
         self.budget.freed.notify_all();
     }
 }
@@ -739,20 +819,19 @@ struct Scene<'a> {
     tunnels: &'a HashSet<usize>,
     /// The roads ending at each node, and whether they arrive at it.
     road_ends: &'a HashMap<u64, Vec<(usize, bool)>>,
-    drawings: Mutex<HashMap<DrawKey, Arc<Drawing>>>,
+    drawings: RwLock<HashMap<DrawKey, Arc<Drawing>>>,
     /// What's kept of models with water: their water seen from above.
     pools: &'a HashMap<u64, Vec<Own3>>,
 }
 
 impl Scene<'_> {
     fn drawing(&self, key: DrawKey, sorted: &Sorted, prefab: &Prefab) -> Arc<Drawing> {
-        if let Some(known) = self.drawings.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        if let Some(known) = self.drawings.read().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return known.clone();
         }
         let classes = lane_classes(prefab, &sorted.reach, &key.1);
         let drawn = Arc::new(sorted.draw(&classes, &key.1, &key.2, f64::from(key.3) * REACH_STEP, prefab));
-        self.drawings.lock().unwrap_or_else(|e| e.into_inner()).insert(key, drawn.clone());
-        drawn
+        self.drawings.write().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(drawn).clone()
     }
 
     /// How far a place's ways through reach past their lanes, in [`REACH_STEP`]s: as far as the roads meeting it reach past
@@ -804,7 +883,8 @@ impl Scene<'_> {
     fn extents(&self, items: &[u32]) -> Vec<Extent> {
         // What's in a tunnel is under the map: it passes over nothing, and what passes over it is no bridge.
         let open = items.iter().filter(|&&index| !self.in_tunnel(index as usize));
-        open.filter_map(|&index| self.extent(index as usize).map(|(b, low, high)| (index as usize, b, low, high))).collect()
+        open.filter_map(|&index| self.extent(index as usize).map(|(b, low, high)| (index as usize, b, low, high)))
+            .collect()
     }
 
     /// Which of `extents` may lie over or under another.
@@ -823,7 +903,12 @@ impl Scene<'_> {
                 let (_, ba, la, ha) = extents[a as usize];
                 for &b in &list[i + 1..] {
                     let (_, bb, lb, hb) = extents[b as usize];
-                    if ba[0] <= bb[2] && ba[2] >= bb[0] && ba[1] <= bb[3] && ba[3] >= bb[1] && (ha - lb >= levels::CLEAR || hb - la >= levels::CLEAR) {
+                    if ba[0] <= bb[2]
+                        && ba[2] >= bb[0]
+                        && ba[1] <= bb[3]
+                        && ba[3] >= bb[1]
+                        && (ha - lb >= levels::CLEAR || hb - la >= levels::CLEAR)
+                    {
                         involved[a as usize] = true;
                         involved[b as usize] = true;
                     }
@@ -900,27 +985,38 @@ impl Scene<'_> {
         };
         let length = f64::from(*length);
         let steps = ((length / LINE_STEP).ceil() as usize).clamp(2, 200);
-        let stations: Vec<([f64; 3], [f64; 2])> = (0..=steps).map(|i| frame(a, b, length, i as f64 / steps as f64, true)).collect();
+        let stations: Vec<([f64; 3], [f64; 2])> =
+            (0..=steps).map(|i| frame(a, b, length, i as f64 / steps as f64, true)).collect();
         carriageways(section).into_iter().any(|(across, width)| {
-            let line: Vec<[f64; 3]> = stations.iter().map(|(p, n)| [p[0] + n[0] * across, p[1], p[2] + n[1] * across]).collect();
+            let line: Vec<[f64; 3]> =
+                stations.iter().map(|(p, n)| [p[0] + n[0] * across, p[1], p[2] + n[1] * across]).collect();
             self.tubes.steps_inside(&line, width as f32).contains(&true)
         })
     }
 
     /// Along a road, about `step` apart (as many as a road [`MOST_ROAD`] long takes, at most): where it is, and either
-    /// side of it, `past` beyond where its ground starts.
-    fn stations(&self, index: usize, step: f64, past: f64) -> Vec<([f64; 3], [[f64; 2]; 2])> {
-        let ItemData::Road { start_node, end_node, length, .. } = &self.map.items[index].data else { return Vec::new() };
-        let (Some(a), Some(b), Some((section, _))) = (self.map.nodes.get(start_node), self.map.nodes.get(end_node), self.network.roads.get(&index)) else {
+    /// side of it at two offsets (`past_a` and `past_b`) beyond where its ground starts, computing each Hermite frame once.
+    fn stations_pair(&self, index: usize, step: f64, past_a: f64, past_b: f64) -> Vec<StationPair> {
+        let ItemData::Road { start_node, end_node, length, .. } = &self.map.items[index].data else {
+            return Vec::new();
+        };
+        let (Some(a), Some(b), Some((section, _))) =
+            (self.map.nodes.get(start_node), self.map.nodes.get(end_node), self.network.roads.get(&index))
+        else {
             return Vec::new();
         };
         let length = f64::from(*length);
         let steps = ((length / step).ceil() as usize).clamp(1, (MOST_ROAD / step).ceil() as usize);
-        let [right, left] = section.ground_from.map(|from| from + past);
+        let [right_a, left_a] = section.ground_from.map(|from| from + past_a);
+        let [right_b, left_b] = section.ground_from.map(|from| from + past_b);
         (0..steps)
             .map(|i| {
                 let (p, n) = frame(a, b, length, (i as f64 + 0.5) / steps as f64, true);
-                (p, [[p[0] + n[0] * right, p[2] + n[1] * right], [p[0] - n[0] * left, p[2] - n[1] * left]])
+                (
+                    p,
+                    [[p[0] + n[0] * right_a, p[2] + n[1] * right_a], [p[0] - n[0] * left_a, p[2] - n[1] * left_a]],
+                    [[p[0] + n[0] * right_b, p[2] + n[1] * right_b], [p[0] - n[0] * left_b, p[2] - n[1] * left_b]],
+                )
             })
             .collect()
     }
@@ -929,9 +1025,17 @@ impl Scene<'_> {
     fn add_prefab_ground(&self, index: usize, faces: &mut Vec<Face>) {
         let ItemData::Prefab { nodes, origin, .. } = &self.map.items[index].data else { return };
         let Some(key) = self.keys.get(&index) else { return };
-        let (Some(sorted), Some(prefab), Some(at)) = (self.sorted.get(key), self.prefabs.get(&key.model), nodes.first().and_then(|uid| self.map.nodes.get(uid))) else { return };
+        let (Some(sorted), Some(prefab), Some(at)) =
+            (self.sorted.get(key), self.prefabs.get(&key.model), nodes.first().and_then(|uid| self.map.nodes.get(uid)))
+        else {
+            return;
+        };
         let Some(placed) = Placed::new(prefab, *origin as usize, at) else { return };
-        faces.extend(sorted.ground().map(|t| Face { t: t.map(|v| placed.world(v.map(f64::from))), kind: Kind::Quiet, near: false }));
+        faces.extend(sorted.ground().map(|t| Face {
+            t: t.map(|v| placed.world(v.map(f64::from))),
+            kind: Kind::Quiet,
+            near: false,
+        }));
     }
 
     /// An item's faces for what passes over what, a road's about `step` long.
@@ -941,7 +1045,11 @@ impl Scene<'_> {
         let item = &map.items[index];
         match &item.data {
             ItemData::Road { start_node, end_node, length, look, .. } => {
-                let (Some(a), Some(b), Some((section, _))) = (map.nodes.get(start_node), map.nodes.get(end_node), self.network.roads.get(&index)) else { return };
+                let (Some(a), Some(b), Some((section, _))) =
+                    (map.nodes.get(start_node), map.nodes.get(end_node), self.network.roads.get(&index))
+                else {
+                    return;
+                };
                 let Some(table) = tables.looks.get(*look) else { return };
                 let class = tables.definitions.road_looks.get(look).map_or(RoadClass::Local, |look| look.class);
                 let kind = roads::road_kind(table, class);
@@ -952,7 +1060,13 @@ impl Scene<'_> {
             }
             ItemData::Prefab { nodes, origin, .. } => {
                 let Some(key) = self.keys.get(&index) else { return };
-                let (Some(sorted), Some(prefab), Some(at)) = (self.sorted.get(key), self.prefabs.get(&key.model), nodes.first().and_then(|uid| map.nodes.get(uid))) else { return };
+                let (Some(sorted), Some(prefab), Some(at)) = (
+                    self.sorted.get(key),
+                    self.prefabs.get(&key.model),
+                    nodes.first().and_then(|uid| map.nodes.get(uid)),
+                ) else {
+                    return;
+                };
                 let origin = *origin as usize;
                 let Some(placed) = Placed::new(prefab, origin, at) else { return };
                 let (classes, _) = self.classes.at_prefab(index, nodes, origin, prefab.nodes.len(), self.on_node);
@@ -995,9 +1109,11 @@ impl Scene<'_> {
             let item = &self.map.items[index as usize];
             let ItemData::Prefab { nodes, origin, .. } = &item.data else { continue };
             let Some(key) = self.keys.get(&(index as usize)) else { continue };
-            let (Some(sorted), Some(prefab), Some(at)) =
-                (self.sorted.get(key), self.prefabs.get(&key.model), nodes.first().and_then(|uid| self.map.nodes.get(uid)))
-            else {
+            let (Some(sorted), Some(prefab), Some(at)) = (
+                self.sorted.get(key),
+                self.prefabs.get(&key.model),
+                nodes.first().and_then(|uid| self.map.nodes.get(uid)),
+            ) else {
                 continue;
             };
             let Some(placed) = Placed::new(prefab, *origin as usize, at) else { continue };
@@ -1030,7 +1146,11 @@ impl Scene<'_> {
         match &item.data {
             ItemData::Road { start_node, end_node, length, relief, .. } => {
                 let (Some(a), Some(b)) = (map.nodes.get(start_node), map.nodes.get(end_node)) else { return };
-                let (Some((section, _)), Some(terrain)) = (self.network.roads.get(&index), map.road_terrain.get(&item.uid)) else { return };
+                let (Some((section, _)), Some(terrain)) =
+                    (self.network.roads.get(&index), map.road_terrain.get(&item.uid))
+                else {
+                    return;
+                };
                 let length = f64::from(*length);
                 for (side, relief, inner, sign) in [
                     (&terrain.right, &relief[0], section.ground_from[0], 1.0),
@@ -1041,7 +1161,17 @@ impl Scene<'_> {
             }
             ItemData::Prefab { .. } => {
                 self.edges(index, &mut |side, relief, points, prefab, placed| {
-                    ground::edge_quads(definitions, paints, side, relief, points, &prefab.nodes, &|v| placed.world(v), wanted, out);
+                    ground::edge_quads(
+                        definitions,
+                        paints,
+                        side,
+                        relief,
+                        points,
+                        &prefab.nodes,
+                        &|v| placed.world(v),
+                        wanted,
+                        out,
+                    );
                 });
             }
             ItemData::Terrain { start_node, end_node, right, left, relief, research } => {
@@ -1071,7 +1201,9 @@ impl Scene<'_> {
             }
             odd
         };
-        let high = |ring: &[[f64; 3]]| ring.iter().map(|p| p[1]).fold((f64::MAX, f64::MIN), |(low, high), y| (low.min(y), high.max(y)));
+        let high = |ring: &[[f64; 3]]| {
+            ring.iter().map(|p| p[1]).fold((f64::MAX, f64::MIN), |(low, high), y| (low.min(y), high.max(y)))
+        };
         for &index in items {
             let index = index as usize;
             let item = &self.map.items[index];
@@ -1083,8 +1215,11 @@ impl Scene<'_> {
             }
             if let ItemData::Prefab { nodes, origin, .. } = &item.data
                 && let Some(key) = self.keys.get(&index)
-                && let (Some(sorted), Some(prefab), Some(at)) =
-                    (self.sorted.get(key), self.prefabs.get(&key.model), nodes.first().and_then(|uid| self.map.nodes.get(uid)))
+                && let (Some(sorted), Some(prefab), Some(at)) = (
+                    self.sorted.get(key),
+                    self.prefabs.get(&key.model),
+                    nodes.first().and_then(|uid| self.map.nodes.get(uid)),
+                )
                 && let Some(placed) = Placed::new(prefab, *origin as usize, at)
             {
                 let path = self.tables.definitions.prefab_models.get(&key.model).map_or("", String::as_str);
@@ -1116,8 +1251,11 @@ impl Scene<'_> {
             self.painted(index, ground::laid_over, &mut found);
             if let ItemData::Prefab { nodes, origin, .. } = &item.data
                 && let Some(key) = self.keys.get(&index)
-                && let (Some(sorted), Some(prefab), Some(at)) =
-                    (self.sorted.get(key), self.prefabs.get(&key.model), nodes.first().and_then(|uid| self.map.nodes.get(uid)))
+                && let (Some(sorted), Some(prefab), Some(at)) = (
+                    self.sorted.get(key),
+                    self.prefabs.get(&key.model),
+                    nodes.first().and_then(|uid| self.map.nodes.get(uid)),
+                )
                 && let Some(placed) = Placed::new(prefab, *origin as usize, at)
             {
                 for t in sorted.ground() {
@@ -1143,9 +1281,10 @@ impl Scene<'_> {
                     let class = tables.definitions.road_looks.get(look).map_or(RoadClass::Local, |look| look.class);
                     let Some(table) = tables.looks.get(*look) else { return };
                     let kind = roads::road_kind(table, class);
-                    let shape = roads::shape(a, b, length, section, kind, self.tubes, self.tunnels.contains(&index), &|s| {
-                        self.network.moved(place, length, s)
-                    });
+                    let shape =
+                        roads::shape(a, b, length, section, kind, self.tubes, self.tunnels.contains(&index), &|s| {
+                            self.network.moved(place, length, s)
+                        });
                     let stub = self.classes.stubs.contains(&index) || !on_the_map(item);
                     for (kind, ring) in shape.rings {
                         let near = stub && kind != Kind::Quiet;
@@ -1154,7 +1293,10 @@ impl Scene<'_> {
                 }
             }
             ItemData::Prefab { nodes, origin, .. } => {
-                let (Some(key), Some(at)) = (self.keys.get(&index), nodes.first().and_then(|uid| map.nodes.get(uid))) else { return };
+                let (Some(key), Some(at)) = (self.keys.get(&index), nodes.first().and_then(|uid| map.nodes.get(uid)))
+                else {
+                    return;
+                };
                 let (Some(sorted), Some(prefab)) = (self.sorted.get(key), self.prefabs.get(&key.model)) else { return };
                 let origin = *origin as usize;
                 let Some(placed) = Placed::new(prefab, origin, at) else { return };
@@ -1162,8 +1304,10 @@ impl Scene<'_> {
                 let (classes, far) = self.classes.at_prefab(index, nodes, origin, count, self.on_node);
                 let lanes = lane_classes(prefab, &sorted.reach, &classes);
                 let joined = classes.iter().any(Option::is_some);
-                let shown_at = |node: usize| far.get(node).copied().unwrap_or(false) || classes[node] == Some(RoadClass::Rail);
-                let linked: Vec<bool> = (0..sorted.lanes.len()).map(|lane| sorted.is_through(lane, &shown_at)).collect();
+                let shown_at =
+                    |node: usize| far.get(node).copied().unwrap_or(false) || classes[node] == Some(RoadClass::Rail);
+                let linked: Vec<bool> =
+                    (0..sorted.lanes.len()).map(|lane| sorted.is_through(lane, &shown_at)).collect();
                 let joins_far = far.iter().any(|&shown| shown);
                 let reach = if sorted.is_place { self.meeting_reach(nodes, origin, prefab, sorted) } else { 0 };
                 let drawing = self.drawing((key.clone(), classes, far, reach), sorted, prefab);
@@ -1179,7 +1323,8 @@ impl Scene<'_> {
                     };
                     for ring in rings {
                         let ring: Vec<[f64; 3]> = ring.iter().map(|v| placed.world(v.map(f64::from))).collect();
-                        let near = *near || (off_the_map && matches!(kind, Kind::Road(_) | Kind::Tunnel(_) | Kind::Rail));
+                        let near =
+                            *near || (off_the_map && matches!(kind, Kind::Road(_) | Kind::Tunnel(_) | Kind::Rail));
                         block.add(Shape { kind, near, raw: false, ring });
                     }
                 }
@@ -1189,7 +1334,13 @@ impl Scene<'_> {
                     // surface, and their lanes run clear of the bed.
                     if lanes[lane] == Some(RoadClass::Rail) {
                         let line = points.iter().map(|p| placed.world(p.map(f64::from))).collect();
-                        block.claims.push(Claim { line, class: RoadClass::Rail, near: off_the_map, band: true, tunnel: false });
+                        block.claims.push(Claim {
+                            line,
+                            class: RoadClass::Rail,
+                            near: off_the_map,
+                            band: true,
+                            tunnel: false,
+                        });
                         continue;
                     }
                     if !joined {
@@ -1200,7 +1351,8 @@ impl Scene<'_> {
                         continue;
                     }
                     // Between two shown roads a lane needs a road under it, not just a surface.
-                    let under = if linked[lane] && !sorted.is_place { &sorted.on_road[lane] } else { &sorted.surfaced[lane] };
+                    let under =
+                        if linked[lane] && !sorted.is_place { &sorted.on_road[lane] } else { &sorted.surfaced[lane] };
                     if under.iter().all(|&on| on) {
                         continue;
                     }
@@ -1240,7 +1392,8 @@ impl Scene<'_> {
                     let mut ring: Vec<[f64; 3]> = ring
                         .iter()
                         .map(|v| {
-                            let turned = rotate(q, [f64::from(v[0]) * s[0], f64::from(v[1]) * s[1], f64::from(v[2]) * s[2]]);
+                            let turned =
+                                rotate(q, [f64::from(v[0]) * s[0], f64::from(v[1]) * s[1], f64::from(v[2]) * s[2]]);
                             [p[0] + turned[0], p[1] + turned[1], p[2] + turned[2]]
                         })
                         .collect();
@@ -1259,8 +1412,12 @@ impl Scene<'_> {
         let map = self.map;
         let item = &map.items[index];
         let ItemData::Prefab { nodes, origin, relief, .. } = &item.data else { return };
-        let (Some(key), Some(at)) = (self.keys.get(&index), nodes.first().and_then(|uid| map.nodes.get(uid))) else { return };
-        let (Some(sorted), Some(prefab), Some(data)) = (self.sorted.get(key), self.prefabs.get(&key.model), map.prefab_data.get(&item.uid)) else {
+        let (Some(key), Some(at)) = (self.keys.get(&index), nodes.first().and_then(|uid| map.nodes.get(uid))) else {
+            return;
+        };
+        let (Some(sorted), Some(prefab), Some(data)) =
+            (self.sorted.get(key), self.prefabs.get(&key.model), map.prefab_data.get(&item.uid))
+        else {
             return;
         };
         let origin = *origin as usize;
@@ -1270,8 +1427,10 @@ impl Scene<'_> {
             let world = geometry::prefab_world_node(own, origin, count);
             let Some(relief) = relief.get(world) else { continue };
             let list = &prefab.nodes[own].terrain_points;
-            let mut points: Vec<[f32; 3]> =
-                list.get(sorted.variant.unwrap_or(0)).or(list.first()).map_or(Vec::new(), |list| list.iter().map(|p| p.0).collect());
+            let mut points: Vec<[f32; 3]> = list
+                .get(sorted.variant.unwrap_or(0))
+                .or(list.first())
+                .map_or(Vec::new(), |list| list.iter().map(|p| p.0).collect());
             // A corner model brings its own edge, when the terrain's columns are its.
             if let Some(fit) = sorted.fitted[own]
                 && points.len() != corner.terrain.grid.cols as usize + 1
@@ -1333,6 +1492,8 @@ pub struct Surfaces {
     pub service: Vec<service::Area>,
     /// The roads in the air, as drawn.
     pub decks: raised::Decks,
+    /// Uncompressed raised road tiles deferred until water marking when built with `defer_raised = true`.
+    pub pending_raised: Option<raised::PendingRaised>,
 }
 
 /// A road's carriageways: how far across from its middle each one's is, and how wide it is.
@@ -1356,7 +1517,9 @@ fn oneway_look_offsets(scene: &Scene) -> HashMap<u64, f32> {
         .items
         .iter()
         .filter_map(|item| match &item.data {
-            ItemData::Road { look, .. } if looks.get(*look).is_some_and(roads::Look::is_oneway_template) => Some((item.uid, *look)),
+            ItemData::Road { look, .. } if looks.get(*look).is_some_and(roads::Look::is_oneway_template) => {
+                Some((item.uid, *look))
+            }
             _ => None,
         })
         .collect();
@@ -1369,7 +1532,9 @@ fn oneway_look_offsets(scene: &Scene) -> HashMap<u64, f32> {
     for &index in indexes {
         let Some((nodes, origin, model)) = prefab_nodes(&map.items[index]) else { continue };
         let Some(prefab) = scene.prefabs.get(&model) else { continue };
-        let Some(placed) = nodes.first().and_then(|uid| map.nodes.get(uid)).and_then(|at| Placed::new(prefab, origin, at)) else {
+        let Some(placed) =
+            nodes.first().and_then(|uid| map.nodes.get(uid)).and_then(|at| Placed::new(prefab, origin, at))
+        else {
             continue;
         };
         let count = prefab.nodes.len();
@@ -1455,7 +1620,11 @@ fn cluster_lane_points(points: &[geometry::Point]) -> Option<(usize, geometry::P
     Some((count, mid))
 }
 
-fn shift_prefab_way(way: &[geometry::Point], start: Option<geometry::Point>, end: Option<geometry::Point>) -> Vec<geometry::Point> {
+fn shift_prefab_way(
+    way: &[geometry::Point],
+    start: Option<geometry::Point>,
+    end: Option<geometry::Point>,
+) -> Vec<geometry::Point> {
     const MAX_ANCHOR_SHIFT: f32 = 12.0;
     let (Some(&first), Some(&last)) = (way.first(), way.last()) else { return way.to_vec() };
     let from = start
@@ -1543,7 +1712,9 @@ fn road_lines(scene: &Scene) -> Vec<RoadLine> {
     roads.sort_unstable_by_key(|(index, _)| **index);
     for (&index, (section, _)) in roads {
         let ItemData::Road { look, start_node, end_node, length, .. } = &map.items[index].data else { continue };
-        let (Some(a), Some(b), Some(road)) = (map.nodes.get(start_node), map.nodes.get(end_node), definitions.road_looks.get(look)) else {
+        let (Some(a), Some(b), Some(road)) =
+            (map.nodes.get(start_node), map.nodes.get(end_node), definitions.road_looks.get(look))
+        else {
             continue;
         };
         // Tracks show only as surfaces: the game leaves most of them off its map, so as lines they'd be bits.
@@ -1554,11 +1725,14 @@ fn road_lines(scene: &Scene) -> Vec<RoadLine> {
         let measured = oneway_offsets.get(look).copied();
         let length = f64::from(*length);
         let steps = ((length / LINE_STEP).ceil() as usize).clamp(2, 200);
-        let stations: Vec<([f64; 3], [f64; 2])> = (0..=steps).map(|i| frame(a, b, length, i as f64 / steps as f64, true)).collect();
+        let stations: Vec<([f64; 3], [f64; 2])> =
+            (0..=steps).map(|i| frame(a, b, length, i as f64 / steps as f64, true)).collect();
         let tunnel_all = scene.tunnels.contains(&index);
         for dc in table.drivable_carriageways(section, measured) {
-            let line: Vec<[f64; 3]> = stations.iter().map(|(p, n)| [p[0] + n[0] * dc.across, p[1], p[2] + n[1] * dc.across]).collect();
-            let inside = if tunnel_all { vec![true; steps] } else { scene.tubes.steps_inside(&line, dc.surface_width as f32) };
+            let line: Vec<[f64; 3]> =
+                stations.iter().map(|(p, n)| [p[0] + n[0] * dc.across, p[1], p[2] + n[1] * dc.across]).collect();
+            let inside =
+                if tunnel_all { vec![true; steps] } else { scene.tubes.steps_inside(&line, dc.surface_width as f32) };
             let mut start = 0;
             for step in 1..=inside.len() {
                 if step == inside.len() || inside[step] != inside[start] {
@@ -1589,7 +1763,9 @@ fn road_lines(scene: &Scene) -> Vec<RoadLine> {
     for &index in indexes {
         let Some((nodes, origin, model)) = prefab_nodes(&map.items[index]) else { continue };
         let Some(prefab) = scene.prefabs.get(&model) else { continue };
-        let Some(placed) = nodes.first().and_then(|uid| map.nodes.get(uid)).and_then(|at| Placed::new(prefab, origin, at)) else {
+        let Some(placed) =
+            nodes.first().and_then(|uid| map.nodes.get(uid)).and_then(|at| Placed::new(prefab, origin, at))
+        else {
             continue;
         };
         let count = prefab.nodes.len();
@@ -1617,7 +1793,9 @@ fn road_lines(scene: &Scene) -> Vec<RoadLine> {
                     })
                     .collect();
                 let mut road = match lane_meta {
-                    Some((lanes, drive_width, oneway)) => RoadLine::junction_with_lanes(points, class, lanes, drive_width, oneway),
+                    Some((lanes, drive_width, oneway)) => {
+                        RoadLine::junction_with_lanes(points, class, lanes, drive_width, oneway)
+                    }
                     None => RoadLine::junction(points, class),
                 };
                 road.tunnel = scene.tunnels.contains(&index);
@@ -1676,6 +1854,24 @@ pub fn write(
     audit: Option<&Mutex<Audit>>,
     progress: &mut dyn FnMut(f32),
 ) -> std::io::Result<Surfaces> {
+    write_with_prefabs(files, definitions, map, bounds, dir, stop, audit, None, false, progress)
+}
+
+/// [`write`] that shares parsed [`crate::world::Prefabs`] with the caller (avoiding duplicate `.ppd` reads/parses)
+/// and can defer raised-road disk writes (`defer_raised = true`) until water marking.
+#[allow(clippy::too_many_arguments)]
+pub fn write_with_prefabs(
+    files: &GameFiles,
+    definitions: &Definitions,
+    map: &Map,
+    bounds: [f32; 4],
+    dir: &Path,
+    stop: &AtomicBool,
+    audit: Option<&Mutex<Audit>>,
+    shared_prefabs: Option<&mut crate::world::Prefabs<'_>>,
+    defer_raised: bool,
+    progress: &mut dyn FnMut(f32),
+) -> std::io::Result<Surfaces> {
     crate::phases::mark("surfaces: tables");
     let materials = Materials::default();
     let rules = Rules::load(files, &materials);
@@ -1691,13 +1887,24 @@ pub fn write(
     let threads = crate::threads::for_a_build();
     // The prefabs in reach, and what sorts each.
     let overlaps = |b: &[f32; 4], margin: f32| {
-        b[0] <= bounds[2] + margin && b[2] >= bounds[0] - margin && b[1] <= bounds[3] + margin && b[3] >= bounds[1] - margin
+        b[0] <= bounds[2] + margin
+            && b[2] >= bounds[0] - margin
+            && b[1] <= bounds[3] + margin
+            && b[3] >= bounds[1] - margin
     };
     crate::phases::mark("surfaces: junction keys");
-    let mut keys: HashMap<usize, ModelKey> = HashMap::new();
     let mut near: Vec<usize> = Vec::new();
-    let mut looks_alike: HashMap<(u64, u64), u64> = HashMap::new();
-    let mut alike: HashMap<(u64, u64), u64> = HashMap::new();
+    struct RawPrefabKey {
+        index: usize,
+        model: u64,
+        variant: u64,
+        look: u64,
+        corners: [[u64; 3]; 6],
+        parts: Vec<u64>,
+    }
+    let mut raw_keys: Vec<RawPrefabKey> = Vec::new();
+    // Preserve first-seen look order per model so canonical look selection matches sequential order identically.
+    let mut model_looks: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     for (index, item) in map.items.iter().enumerate() {
         let ItemData::Prefab { model, variant, flags, parts, .. } = &item.data else { continue };
         if !overlaps(&item.bounds, 4000.0) {
@@ -1715,25 +1922,112 @@ pub fn write(
             }
         }
         let look = data.map_or(0, |data| data.look);
-        // Looks that sort the same (most only change a texture's colour) are one look here.
-        let look = *looks_alike.entry((*model, look)).or_insert_with(|| {
-            let Some(path) = definitions.prefab_models.get(model) else { return look };
-            let Some(pmd) = files.read(path).ok().flatten() else { return look };
-            let sorts_as = faces::look_signature(files, &tables.materials, &tables.rules, &pmd, look);
-            *alike.entry((*model, sorts_as)).or_insert(look)
+        let looks_for_model = model_looks.entry(*model).or_default();
+        if !looks_for_model.contains(&look) {
+            looks_for_model.push(look);
+        }
+        raw_keys.push(RawPrefabKey {
+            index,
+            model: *model,
+            variant: *variant,
+            look,
+            corners: corner_models,
+            parts: parts.clone(),
         });
-        keys.insert(index, ModelKey { model: *model, variant: *variant, look, corners: corner_models, parts: parts.clone() });
+    }
+    // Read each unique model's `.pmd` at most once across all its looks, in parallel across worker threads.
+    let model_look_jobs: Vec<(u64, Vec<u64>)> = model_looks.into_iter().collect();
+    let looks_alike: HashMap<(u64, u64), u64> = {
+        let next = AtomicUsize::new(0);
+        let worker_count = threads.min(model_look_jobs.len().max(1));
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..worker_count)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            if stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let at = next.fetch_add(1, Ordering::Relaxed);
+                            let Some((model, looks)) = model_look_jobs.get(at) else { break };
+                            let pmd =
+                                definitions.prefab_models.get(model).and_then(|path| files.read(path).ok().flatten());
+                            let mut alike: HashMap<u64, u64> = HashMap::new();
+                            for &look in looks {
+                                let canonical = if let Some(pmd) = &pmd {
+                                    let sorts_as =
+                                        faces::look_signature(files, &tables.materials, &tables.rules, pmd, look);
+                                    *alike.entry(sorts_as).or_insert(look)
+                                } else {
+                                    look
+                                };
+                                local.push(((*model, look), canonical));
+                            }
+                        }
+                        local
+                    })
+                })
+                .collect();
+            workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+        })
+    };
+    if stop.load(Ordering::Relaxed) {
+        return Ok(Surfaces::default());
+    }
+    let mut keys: HashMap<usize, ModelKey> = HashMap::with_capacity(raw_keys.len());
+    for raw in raw_keys {
+        let look = looks_alike.get(&(raw.model, raw.look)).copied().unwrap_or(raw.look);
+        keys.insert(
+            raw.index,
+            ModelKey { model: raw.model, variant: raw.variant, look, corners: raw.corners, parts: raw.parts },
+        );
     }
     crate::phases::mark("surfaces: junction prefabs");
-    let mut prefabs: HashMap<u64, Arc<Prefab>> = HashMap::new();
+    let mut prefabs: HashMap<u64, Arc<Prefab>> =
+        shared_prefabs.as_deref().map(crate::world::Prefabs::loaded_arcs).unwrap_or_default();
+    let mut missing_models: Vec<u64> = Vec::new();
+    let mut seen_models: HashSet<u64> = prefabs.keys().copied().collect();
     for &index in &near {
         let Some((_, _, model)) = prefab_nodes(&map.items[index]) else { continue };
-        if !prefabs.contains_key(&model)
-            && let Some(path) = definitions.prefab_paths.get(&model)
-            && let Some(parsed) = files.read(path).ok().flatten().and_then(|bytes| prefab::parse(&bytes).ok())
-        {
-            prefabs.insert(model, Arc::new(parsed));
+        if seen_models.insert(model) && definitions.prefab_paths.contains_key(&model) {
+            missing_models.push(model);
         }
+    }
+    if !missing_models.is_empty() {
+        let next = AtomicUsize::new(0);
+        let worker_count = threads.min(missing_models.len());
+        let newly_parsed: HashMap<u64, Arc<Prefab>> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..worker_count)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            if stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let at = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(&model) = missing_models.get(at) else { break };
+                            if let Some(path) = definitions.prefab_paths.get(&model)
+                                && let Some(parsed) =
+                                    files.read(path).ok().flatten().and_then(|bytes| prefab::parse(&bytes).ok())
+                            {
+                                local.push((model, Arc::new(parsed)));
+                            }
+                        }
+                        local
+                    })
+                })
+                .collect();
+            workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+        });
+        if stop.load(Ordering::Relaxed) {
+            return Ok(Surfaces::default());
+        }
+        if let Some(shared) = shared_prefabs {
+            shared.insert_arcs(&newly_parsed);
+        }
+        prefabs.extend(newly_parsed);
     }
     crate::phases::mark("surfaces: junctions sorted");
     progress(share::SORTED);
@@ -1762,7 +2056,9 @@ pub fn write(
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    let (Some(prefab), Some(path)) = (prefabs.get(&key.model), definitions.prefab_models.get(&key.model)) else {
+                    let (Some(prefab), Some(path)) =
+                        (prefabs.get(&key.model), definitions.prefab_models.get(&key.model))
+                    else {
                         continue;
                     };
                     let from = SortedFrom::read(prefab, files, &tables.materials, &tables.corners, key, path);
@@ -1776,7 +2072,10 @@ pub fn write(
                 }
             });
         }
-        while crate::threads::any_working(&working) && next.load(Ordering::Relaxed) < total && !stop.load(Ordering::Relaxed) {
+        while crate::threads::any_working(&working)
+            && next.load(Ordering::Relaxed) < total
+            && !stop.load(Ordering::Relaxed)
+        {
             let sorted = sorted_count.load(Ordering::Relaxed) as f32 / total as f32;
             progress(share::SORTED + (share::LANES - share::SORTED) * sorted);
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1787,8 +2086,10 @@ pub fn write(
     }
     progress(share::LANES);
     crate::phases::mark("surfaces: lane reach, classes");
-    let sorted: HashMap<ModelKey, Arc<Sorted>> = sorted_list.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().collect();
-    let reaches: HashMap<u64, sort::LaneReach> = prefabs.iter().map(|(model, prefab)| (*model, sort::lane_reach(prefab))).collect();
+    let sorted: HashMap<ModelKey, Arc<Sorted>> =
+        sorted_list.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().collect();
+    let reaches: HashMap<u64, sort::LaneReach> =
+        prefabs.iter().map(|(model, prefab)| (*model, sort::lane_reach(prefab))).collect();
     let classes = Classes::new(map, definitions, &prefabs, &reaches, &near);
     let mut on_node: HashMap<u64, Vec<usize>> = HashMap::new();
     for &index in &near {
@@ -1825,11 +2126,13 @@ pub fn write(
                 let (position, height, direction) = (node.position, node.height, node.direction);
                 let [outer_right, outer_left] = section.outer;
                 let side = |sign: f32, outer: f64| -> f64 {
-                    road.edge(position, height, direction, sign, 0.0, outer as f32).map_or(0.0, |edge| f64::from(edge) - outer)
+                    road.edge(position, height, direction, sign, 0.0, outer as f32)
+                        .map_or(0.0, |edge| f64::from(edge) - outer)
                 };
                 let median = |sign: f32, own: Option<f64>, outer: f64| -> f64 {
                     let Some(own) = own else { return 0.0 };
-                    road.inner_edge(position, height, direction, sign, ((own + outer) / 2.0) as f32).map_or(0.0, |edge| f64::from(edge) - own)
+                    road.inner_edge(position, height, direction, sign, ((own + outer) / 2.0) as f32)
+                        .map_or(0.0, |edge| f64::from(edge) - own)
                 };
                 let (right_sign, left_sign) = if arrives { (1.0, -1.0) } else { (-1.0, 1.0) };
                 return [
@@ -1844,7 +2147,9 @@ pub fn write(
         match road_ends.get(&node_uid).map(Vec::as_slice) {
             Some([one, other]) => {
                 let (own, there) = if one.0 == index && one.1 == arrives { (*one, *other) } else { (*other, *one) };
-                by_index.get(&there.0).map_or([0.0; 4], |section_there| roads::halfway(section, own.1, section_there, there.1))
+                by_index
+                    .get(&there.0)
+                    .map_or([0.0; 4], |section_there| roads::halfway(section, own.1, section_there, there.1))
             }
             _ => [0.0; 4],
         }
@@ -1863,7 +2168,8 @@ pub fn write(
             && let (Some(a), Some(b)) = (map.nodes.get(start_node), map.nodes.get(end_node))
         {
             let steps = ((f64::from(*length) / LINE_STEP).ceil() as usize).clamp(2, 200);
-            let points: Vec<([f64; 3], [f64; 2])> = (0..=steps).map(|i| frame(a, b, f64::from(*length), i as f64 / steps as f64, false)).collect();
+            let points: Vec<([f64; 3], [f64; 2])> =
+                (0..=steps).map(|i| frame(a, b, f64::from(*length), i as f64 / steps as f64, false)).collect();
             let line: Vec<[f32; 2]> = points.iter().map(|(p, _)| [p[0] as f32, p[2] as f32]).collect();
             let heights: Vec<f32> = points.iter().map(|(p, _)| p[1] as f32).collect();
             tubes.add(&line, &heights);
@@ -1883,7 +2189,7 @@ pub fn write(
         tubes: &tubes,
         tunnels: &tunnels,
         road_ends: &road_ends,
-        drawings: Mutex::new(HashMap::new()),
+        drawings: RwLock::new(HashMap::new()),
         pools: &pools,
     };
     crate::phases::mark("surfaces: road lines");
@@ -1899,7 +2205,9 @@ pub fn write(
     for &(index, key) in &junctions {
         let (Some(sorted), Some(prefab)) = (sorted.get(key), prefabs.get(&key.model)) else { continue };
         let Some((nodes, origin, _)) = prefab_nodes(&map.items[index]) else { continue };
-        let Some(placed) = nodes.first().and_then(|uid| map.nodes.get(uid)).and_then(|at| Placed::new(prefab, origin, at)) else {
+        let Some(placed) =
+            nodes.first().and_then(|uid| map.nodes.get(uid)).and_then(|at| Placed::new(prefab, origin, at))
+        else {
             continue;
         };
         footprints.push(sorted.hull.iter().map(|v| placed.world(v.map(f64::from)).map(|c| c as f32)).collect());
@@ -1909,14 +2217,23 @@ pub fn write(
     for &(index, _) in &junctions {
         scene.edges(index, &mut |side, relief, points, prefab, placed| {
             let mut water = Vec::new();
-            ground::edge_ground(definitions, &tables.paints, side, relief, points, &prefab.nodes, &|v| placed.world(v), &mut |quad, is_water| {
-                let corners = quad.map(|c| c.map(|v| v as f32));
-                if is_water {
-                    water.push(corners);
-                } else {
-                    footprints.push(corners.to_vec());
-                }
-            });
+            ground::edge_ground(
+                definitions,
+                &tables.paints,
+                side,
+                relief,
+                points,
+                &prefab.nodes,
+                &|v| placed.world(v),
+                &mut |quad, is_water| {
+                    let corners = quad.map(|c| c.map(|v| v as f32));
+                    if is_water {
+                        water.push(corners);
+                    } else {
+                        footprints.push(corners.to_vec());
+                    }
+                },
+            );
             if !water.is_empty() {
                 edge_water.push(water);
             }
@@ -1927,7 +2244,10 @@ pub fn write(
     let mut blocks: BTreeMap<(u32, u32), Vec<u32>> = BTreeMap::new();
     for (index, item) in map.items.iter().enumerate() {
         let drawn = match &item.data {
-            ItemData::Road { .. } | ItemData::Prefab { .. } | ItemData::Terrain { .. } | ItemData::BezierPatch { .. } => true,
+            ItemData::Road { .. }
+            | ItemData::Prefab { .. }
+            | ItemData::Terrain { .. }
+            | ItemData::BezierPatch { .. } => true,
             ItemData::Model { model, .. } => pools.contains_key(model),
             _ => false,
         };
@@ -1940,8 +2260,10 @@ pub fn write(
         if matches!(&item.data, ItemData::Road { flags, .. } | ItemData::Prefab { flags, .. } if flags.secret) {
             continue;
         }
-        let [x0, y0] = tile::tile_of(item.bounds[0] as f64 - tile::REACH, item.bounds[1] as f64 - tile::REACH, BLOCK_ZOOM);
-        let [x1, y1] = tile::tile_of(item.bounds[2] as f64 + tile::REACH, item.bounds[3] as f64 + tile::REACH, BLOCK_ZOOM);
+        let [x0, y0] =
+            tile::tile_of(item.bounds[0] as f64 - tile::REACH, item.bounds[1] as f64 - tile::REACH, BLOCK_ZOOM);
+        let [x1, y1] =
+            tile::tile_of(item.bounds[2] as f64 + tile::REACH, item.bounds[3] as f64 + tile::REACH, BLOCK_ZOOM);
         for x in x0..=x1 {
             for y in y0..=y1 {
                 blocks.entry((x, y)).or_default().push(index as u32);
@@ -1979,7 +2301,6 @@ pub fn write(
     crate::phases::mark("surfaces: block pass");
     let looking_at = audit.and_then(|audit| audit.lock().unwrap_or_else(|e| e.into_inner()).looking_at);
     let total = blocks.len().max(1);
-    let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     // How far by items, not blocks: a city's block takes many times a field's (by blocks, the bar ran on through
     // fields and sat half a minute on the last cities, 2026-11-12).
@@ -1993,15 +2314,11 @@ pub fn write(
         for _ in 0..threads {
             scope.spawn(|| {
                 let _leaving = crate::threads::Leaving(&working);
-                loop {
-                    let at = next.fetch_add(1, Ordering::Relaxed);
-                    let Some((tile, items)) = blocks.get(at) else { break };
-                    // Its turn taken first (the blocks after it wait for it), then: stopped, or a block couldn't be
-                    // written, no more drawn (the first error the answer: the review of 2026-11-11, minor 2).
-                    let _room = budget.take(at, items.len(), stop);
-                    if stop.load(Ordering::Relaxed) || failure.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                while let Some((at, _room)) = budget.claim(stop) {
+                    if failure.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
                         break;
                     }
+                    let (tile, items) = &blocks[at];
                     if let Some(at) = looking_at {
                         scene.stack_at(items, at);
                     }
@@ -2022,7 +2339,9 @@ pub fn write(
                         // Roads and junctions, not the ways through a place: those are the place's.
                         let bounds = |index: usize| match &map.items[index].data {
                             ItemData::Road { .. } => true,
-                            ItemData::Prefab { .. } => keys.get(&index).and_then(|key| sorted.get(key)).is_some_and(|sorted| !sorted.is_place),
+                            ItemData::Prefab { .. } => {
+                                keys.get(&index).and_then(|key| sorted.get(key)).is_some_and(|sorted| !sorted.is_place)
+                            }
                             _ => false,
                         };
                         let roads: Vec<(u32, Vec<service::Piece>)> = items
@@ -2033,7 +2352,11 @@ pub fn write(
                             .filter(|(_, pieces)| !pieces.is_empty())
                             .collect();
                         spans.extend(paving_left);
-                        let paving = BlockPaving::new(block.quiet_pieces(&spans), roads, tile::tile_box(tile.0, tile.1, BLOCK_ZOOM));
+                        let paving = BlockPaving::new(
+                            block.quiet_pieces(&spans),
+                            roads,
+                            tile::tile_box(tile.0, tile.1, BLOCK_ZOOM),
+                        );
                         for &which in places {
                             let mut place = gathering[which as usize].lock().unwrap_or_else(|e| e.into_inner());
                             let Gathering { reach, points, left, found } = &mut *place;
@@ -2045,7 +2368,10 @@ pub fn write(
                                 let (rings, roads) = service::ground(&points, &found);
                                 drop(found);
                                 if !rings.is_empty() {
-                                    service_areas.lock().unwrap_or_else(|e| e.into_inner()).push((which, service::Area { points, rings, roads }));
+                                    service_areas
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .push((which, service::Area { points, rings, roads }));
                                 }
                             }
                         }
@@ -2063,7 +2389,11 @@ pub fn write(
                             *audit.counts.entry((place, kind)).or_default() += 1;
                             if !matches!(kind, Some(Kind::Road(_) | Kind::Tunnel(_) | Kind::Rail)) {
                                 audit.points.push((kind, at));
-                                let path = definitions.prefab_models.get(&scene.keys[&index].model).cloned().unwrap_or_default();
+                                let path = definitions
+                                    .prefab_models
+                                    .get(&scene.keys[&index].model)
+                                    .cloned()
+                                    .unwrap_or_default();
                                 let entry = audit.off_road.entry(path.clone()).or_insert((0, at));
                                 entry.0 += 1;
                                 let placement = audit.placements.entry(index).or_insert((0, 0, path, at));
@@ -2090,7 +2420,10 @@ pub fn write(
                 }
             });
         }
-        while crate::threads::any_working(&working) && done.load(Ordering::Relaxed) < total && !stop.load(Ordering::Relaxed) {
+        while crate::threads::any_working(&working)
+            && done.load(Ordering::Relaxed) < total
+            && !stop.load(Ordering::Relaxed)
+        {
             let drawn = items_done.load(Ordering::Relaxed) as f32 / all_items as f32;
             progress(share::BLOCKS + (share::SERVICE - share::BLOCKS) * drawn);
             std::thread::sleep(std::time::Duration::from_millis(200));
@@ -2104,13 +2437,14 @@ pub fn write(
     }
     let mut summary = summary.into_inner().unwrap_or_else(|e| e.into_inner());
     summary.prefab_models = sorted.len();
-    summary.prefab_drawings = scene.drawings.lock().unwrap_or_else(|e| e.into_inner()).len();
+    summary.prefab_drawings = scene.drawings.read().unwrap_or_else(|e| e.into_inner()).len();
     summary.chains = network.chains.len();
     summary.ease = network.report();
     let mut service = service_areas.into_inner().unwrap_or_else(|e| e.into_inner());
     service.sort_unstable_by_key(|&(place, _)| place);
     let service: Vec<service::Area> = service.into_iter().map(|(_, area)| area).collect();
     let mut decks = raised::Decks::default();
+    let mut pending_raised = None;
     if !stop.load(Ordering::Relaxed) {
         let rings: Vec<&Own64> = service.iter().flat_map(|area| &area.rings).collect();
         crate::phases::mark("surfaces: service tiles");
@@ -2120,16 +2454,25 @@ pub fn write(
         summary.service_tiles = tiles;
         summary.bytes += bytes;
         crate::phases::mark("surfaces: raised roads");
-        let (blocks, bytes, in_the_air) = raised::write(&scene, &heights, &blocks, dir, threads, stop, &mut |done| {
-            progress(share::RAISED + (1.0 - share::RAISED) * done)
-        })?;
-        decks = in_the_air;
-        summary.raised_blocks = blocks;
-        summary.raised_bytes = bytes;
-        summary.bytes += bytes;
+        if defer_raised {
+            let (pending, in_the_air) = raised::build(&scene, &heights, &blocks, threads, stop, &mut |done| {
+                progress(share::RAISED + (1.0 - share::RAISED) * done)
+            });
+            decks = in_the_air;
+            pending_raised = Some(pending);
+        } else {
+            let (blocks, bytes, in_the_air) =
+                raised::write(&scene, &heights, &blocks, dir, threads, stop, &mut |done| {
+                    progress(share::RAISED + (1.0 - share::RAISED) * done)
+                })?;
+            decks = in_the_air;
+            summary.raised_blocks = blocks;
+            summary.raised_bytes = bytes;
+            summary.bytes += bytes;
+        }
     }
     progress(1.0);
-    Ok(Surfaces { summary, road_lines, footprints, ground_from, edge_water, service, decks })
+    Ok(Surfaces { summary, road_lines, footprints, ground_from, edge_water, service, decks, pending_raised })
 }
 
 /// Whether a quad of painted ground lies within `reach` of `p`, near enough its height.
@@ -2138,12 +2481,19 @@ pub(crate) fn quad_near(quad: &Quad, p: &[f64; 3], reach: f64) -> bool {
         (b.0.min(c[0]), b.1.max(c[0]), b.2.min(c[2]), b.3.max(c[2]))
     });
     let (y0, y1) = quad.corners.iter().fold((f64::MAX, f64::MIN), |b, c| (b.0.min(c[1]), b.1.max(c[1])));
-    p[0] >= x0 - reach && p[0] <= x1 + reach && p[2] >= z0 - reach && p[2] <= z1 + reach && p[1] >= y0 - ON_GROUND && p[1] <= y1 + ON_GROUND
+    p[0] >= x0 - reach
+        && p[0] <= x1 + reach
+        && p[2] >= z0 - reach
+        && p[2] <= z1 + reach
+        && p[1] >= y0 - ON_GROUND
+        && p[1] <= y1 + ON_GROUND
 }
 
 /// A ring's box.
 pub(crate) fn ring_box(ring: &[[f64; 3]]) -> [f64; 4] {
-    ring.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[2]), b[2].max(p[0]), b[3].max(p[2])])
+    ring.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| {
+        [b[0].min(p[0]), b[1].min(p[2]), b[2].max(p[0]), b[3].max(p[2])]
+    })
 }
 
 #[cfg(test)]
@@ -2184,64 +2534,98 @@ mod tests {
         let blocks: Vec<((u32, u32), Vec<u32>)> = [10, 4, 4, 3, 9].iter().map(|&n| ((0, 0), vec![0; n])).collect();
         let budget = Budget::of(&blocks);
         let stop = AtomicBool::new(false);
-        let (most, now, started) = (AtomicUsize::new(0), AtomicUsize::new(0), std::sync::Barrier::new(blocks.len()));
+        let (most, now, count, started) =
+            (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), std::sync::Barrier::new(blocks.len()));
         std::thread::scope(|scope| {
-            for (turn, (_, items)) in blocks.iter().enumerate() {
-                let (budget, stop, most, now, started) = (&budget, &stop, &most, &now, &started);
+            for _ in 0..blocks.len() {
+                let (budget, stop, most, now, count, started, blocks) =
+                    (&budget, &stop, &most, &now, &count, &started, &blocks);
                 scope.spawn(move || {
                     started.wait();
-                    let _room = budget.take(turn, items.len(), stop);
-                    let held = now.fetch_add(items.len(), Ordering::SeqCst) + items.len();
-                    most.fetch_max(held, Ordering::SeqCst);
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    now.fetch_sub(items.len(), Ordering::SeqCst);
+                    while let Some((idx, _room)) = budget.claim(stop) {
+                        let items = blocks[idx].1.len();
+                        let held = now.fetch_add(items, Ordering::SeqCst) + items;
+                        most.fetch_max(held, Ordering::SeqCst);
+                        count.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                        now.fetch_sub(items, Ordering::SeqCst);
+                    }
                 });
             }
         });
-        (most.load(Ordering::SeqCst), now.load(Ordering::SeqCst) == 0 && budget.state.lock().unwrap().0 == 0)
+        (
+            most.load(Ordering::SeqCst),
+            count.load(Ordering::SeqCst) == blocks.len()
+                && now.load(Ordering::SeqCst) == 0
+                && budget.state.lock().unwrap().taken == 0,
+        )
     }
 
-    /// A block waiting for room isn't passed by the smaller ones after it: blocks start in their turn.
+    /// Smaller blocks backfill unused budget while a large head block waits, without starving the head block.
     #[test]
-    fn blocks_take_their_room_in_their_turn() {
+    fn budget_backfills_within_limit_and_prevents_starvation() {
         let _turn = crate::threads::tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        // The largest second: it waits for the first; the small ones after it, which would fit beside the first, wait
-        // for it.
-        let sizes = [6, 10, 2, 2, 2];
+        // Block 0 (size 6) starts first; block 1 (size 10) cannot fit beside it; 10 tiny blocks (size 1) follow.
+        // Up to MAX_BYPASS tiny blocks backfill beside block 0 without exceeding limit=10, then block 1 runs
+        // before the remaining tiny blocks (preventing starvation).
+        let mut sizes = vec![6, 10];
+        sizes.extend(std::iter::repeat_n(1, 10));
         let blocks: Vec<((u32, u32), Vec<u32>)> = sizes.iter().map(|&n| ((0, 0), vec![0; n])).collect();
         let budget = Budget::of(&blocks);
         let stop = AtomicBool::new(false);
         let started: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+        let peak = AtomicUsize::new(0);
+        let now = AtomicUsize::new(0);
+        // Hold block 0 first so backfill workers contend against it deterministically.
+        let (first_idx, first_room) = budget.claim(&stop).unwrap();
+        assert_eq!(first_idx, 0);
+        now.fetch_add(6, Ordering::SeqCst);
+        peak.fetch_max(6, Ordering::SeqCst);
+        started.lock().unwrap().push(first_idx);
+        let backfilled = AtomicUsize::new(0);
         std::thread::scope(|scope| {
-            // The later ones asked for first, all of them before the first gives its room back.
-            for turn in (0..blocks.len()).rev() {
-                let (budget, stop, started, items) = (&budget, &stop, &started, blocks[turn].1.len());
+            for _ in 0..4 {
+                let (budget, stop, started, peak, now, backfilled, sizes) =
+                    (&budget, &stop, &started, &peak, &now, &backfilled, &sizes);
                 scope.spawn(move || {
-                    let _room = budget.take(turn, items, stop);
-                    started.lock().unwrap().push(turn);
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    while let Some((idx, _room)) = budget.claim(stop) {
+                        let size = sizes[idx];
+                        let held = now.fetch_add(size, Ordering::SeqCst) + size;
+                        peak.fetch_max(held, Ordering::SeqCst);
+                        started.lock().unwrap().push(idx);
+                        if idx >= 2 {
+                            backfilled.fetch_add(1, Ordering::SeqCst);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(30));
+                        now.fetch_sub(size, Ordering::SeqCst);
+                    }
                 });
             }
+            // Wait long enough for backfill workers to run beside block 0, then release block 0.
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            assert!(backfilled.load(Ordering::SeqCst) > 0, "small blocks should backfill beside block 0");
+            assert!(backfilled.load(Ordering::SeqCst) <= MAX_BYPASS, "bypass cap must bound backfill");
+            now.fetch_sub(6, Ordering::SeqCst);
+            drop(first_room);
         });
-        // The first, then the largest (it waited for the first); the small ones after it only then (started at once,
-        // beside each other, in any order).
+        assert!(peak.load(Ordering::SeqCst) <= 10, "budget limit must never be exceeded");
         let started = started.into_inner().unwrap();
-        assert_eq!(started[..2], [0, 1], "{started:?}");
-        let mut rest = started[2..].to_vec();
-        rest.sort_unstable();
-        assert_eq!(rest, [2, 3, 4]);
+        assert_eq!(started.len(), blocks.len());
+        let big_pos = started.iter().position(|&idx| idx == 1).unwrap();
+        assert!(
+            big_pos <= 1 + MAX_BYPASS,
+            "head block 1 must not be starved (started at position {big_pos} in {started:?})"
+        );
     }
 
-    /// Stopped, every block's turn is taken at once (none waits for room).
+    /// Stopped, claim returns immediately without waiting for room.
     #[test]
     fn stopped_every_turn_is_taken_at_once() {
         let blocks: Vec<((u32, u32), Vec<u32>)> = [10, 10, 10].iter().map(|&n| ((0, 0), vec![0; n])).collect();
         let budget = Budget::of(&blocks);
         let stop = AtomicBool::new(true);
-        let held: Vec<Taken> = (0..3).map(|turn| budget.take(turn, 10, &stop)).collect();
-        assert_eq!(*budget.state.lock().unwrap(), (30, 3));
-        drop(held);
-        assert_eq!(budget.state.lock().unwrap().0, 0);
+        assert!(budget.claim(&stop).is_none());
+        assert_eq!(budget.state.lock().unwrap().taken, 0);
     }
 
     #[test]

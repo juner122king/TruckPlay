@@ -89,13 +89,22 @@ pub struct Quad {
 }
 
 /// The quads of a grid `wanted`, its vertices given by `vertex` (column, row).
-fn quads_of(paints: &Paints, grid: &QuadGrid, wanted: Wanted, vertex: &dyn Fn(usize, usize) -> [f64; 3], out: &mut Vec<Quad>) {
+fn quads_of(
+    paints: &Paints,
+    grid: &QuadGrid,
+    wanted: Wanted,
+    vertex: &dyn Fn(usize, usize) -> [f64; 3],
+    out: &mut Vec<Quad>,
+) {
     for col in 0..grid.cols {
         for row in 0..grid.rows {
             let paint = paints.of(grid, row, col);
             if wanted(paint) {
                 let (c, r) = (col as usize, row as usize);
-                out.push(Quad { corners: [vertex(c, r), vertex(c + 1, r), vertex(c + 1, r + 1), vertex(c, r + 1)], paint });
+                out.push(Quad {
+                    corners: [vertex(c, r), vertex(c + 1, r), vertex(c + 1, r + 1), vertex(c, r + 1)],
+                    paint,
+                });
             }
         }
     }
@@ -135,7 +144,8 @@ pub fn side_quads(
     let (steps, heights) = profile(definitions, relief);
     let edges = terrain::row_edges(steps, side.size, grid.rows);
     let cols = grid.cols as usize;
-    let frames: Vec<([f64; 3], [f64; 2])> = (0..=cols).map(|i| frame(a, b, length, i as f64 / cols as f64, true)).collect();
+    let frames: Vec<([f64; 3], [f64; 2])> =
+        (0..=cols).map(|i| frame(a, b, length, i as f64 / cols as f64, true)).collect();
     let rows = grid.rows as usize + 1;
     let mut moved: HashMap<(usize, usize), [f64; 3]> = HashMap::new();
     for &([col, row], offset) in &grid.offsets {
@@ -156,7 +166,14 @@ pub fn side_quads(
 }
 
 /// A bezier patch's quads: its rows run along its x, its columns along its z.
-pub fn patch_quads(paints: &Paints, node: &Node, control_points: &[[[f32; 3]; 4]; 4], grid: &QuadGrid, wanted: Wanted, out: &mut Vec<Quad>) {
+pub fn patch_quads(
+    paints: &Paints,
+    node: &Node,
+    control_points: &[[[f32; 3]; 4]; 4],
+    grid: &QuadGrid,
+    wanted: Wanted,
+    out: &mut Vec<Quad>,
+) {
     if grid.rows == 0 || grid.cols == 0 || !anything(paints, grid, wanted) {
         return;
     }

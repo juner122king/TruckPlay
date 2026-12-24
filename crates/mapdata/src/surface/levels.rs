@@ -26,14 +26,17 @@ pub struct Face {
 }
 
 fn box_of(t: &Triangle) -> [f64; 4] {
-    t.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, v| [b[0].min(v[0]), b[1].min(v[2]), b[2].max(v[0]), b[3].max(v[2])])
+    t.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, v| {
+        [b[0].min(v[0]), b[1].min(v[2]), b[2].max(v[0]), b[3].max(v[2])]
+    })
 }
 
 /// Where two triangles overlap on the ground: its area and its middle (Sutherland-Hodgman, zero heap allocations).
 fn overlap(a: &Triangle, b: &Triangle) -> Option<(f64, [f64; 2])> {
     let flat = |t: &Triangle| -> [[f64; 2]; 3] {
         let list = [[t[0][0], t[0][2]], [t[1][0], t[1][2]], [t[2][0], t[2][2]]];
-        let area = (list[1][0] - list[0][0]) * (list[2][1] - list[0][1]) - (list[2][0] - list[0][0]) * (list[1][1] - list[0][1]);
+        let area = (list[1][0] - list[0][0]) * (list[2][1] - list[0][1])
+            - (list[2][0] - list[0][0]) * (list[1][1] - list[0][1]);
         if area < 0.0 { [list[0], list[2], list[1]] } else { list }
     };
     let (a, b) = (flat(a), flat(b));

@@ -95,11 +95,12 @@ pub fn rectangle(x0: i32, y0: i32, x1: i32, y1: i32) -> Ring {
     [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].into_iter().map(|(x, y)| Spot::new(x, y)).collect()
 }
 
-fn distance_to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+fn distance_to_segment_sq(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let long = dx * dx + dy * dy;
     let t = if long > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / long).clamp(0.0, 1.0) } else { 0.0 };
-    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
+    let (ex, ey) = (p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+    ex * ex + ey * ey
 }
 
 /// A line's points kept where they stray more than `tolerance` from the line through their neighbours
@@ -108,20 +109,21 @@ pub fn thin_line<T: Copy>(points: &[T], at: impl Fn(&T) -> [f64; 2], tolerance: 
     if points.len() < 3 {
         return points.to_vec();
     }
+    let tol_sq = tolerance * tolerance;
     let mut keep = vec![false; points.len()];
     keep[0] = true;
     keep[points.len() - 1] = true;
     let mut stack = vec![(0, points.len() - 1)];
     while let Some((a, b)) = stack.pop() {
         let (from, to) = (at(&points[a]), at(&points[b]));
-        let (mut worst, mut index) = (0.0, 0);
+        let (mut worst_sq, mut index) = (0.0, 0);
         for (i, point) in points.iter().enumerate().take(b).skip(a + 1) {
-            let gap = distance_to_segment(at(point), from, to);
-            if gap > worst {
-                (worst, index) = (gap, i);
+            let gap_sq = distance_to_segment_sq(at(point), from, to);
+            if gap_sq > worst_sq {
+                (worst_sq, index) = (gap_sq, i);
             }
         }
-        if worst > tolerance {
+        if worst_sq > tol_sq {
             keep[index] = true;
             stack.push((a, index));
             stack.push((index, b));
@@ -157,6 +159,23 @@ pub fn thin_ring(ring: &[Spot], tolerance: f64) -> Option<Ring> {
 /// The sides of a regular polygon round a lane's point: its round end and bends.
 const ROUND: usize = 12;
 
+/// Precomputed `(cos, sin)` table for the 12-sided unit circle (`k * 30°`), avoiding per-vertex trig calls.
+const SQRT3_HALF: f64 = 0.866_025_403_784_438_6;
+const ROUND_UNIT: [[f64; 2]; ROUND] = [
+    [1.0, 0.0],
+    [SQRT3_HALF, 0.5],
+    [0.5, SQRT3_HALF],
+    [0.0, 1.0],
+    [-0.5, SQRT3_HALF],
+    [-SQRT3_HALF, 0.5],
+    [-1.0, 0.0],
+    [-SQRT3_HALF, -0.5],
+    [-0.5, -SQRT3_HALF],
+    [0.0, -1.0],
+    [0.5, -SQRT3_HALF],
+    [SQRT3_HALF, -0.5],
+];
+
 /// The area within `reach` of `lines`, on the grid `scale` units a metre.
 pub fn around_lines(lines: &[Vec<[f64; 2]>], reach: f64, scale: f64) -> Vec<Ring> {
     let spot = |x: f64, z: f64| Spot::new((x * scale).round() as i32, (z * scale).round() as i32);
@@ -178,12 +197,7 @@ pub fn around_lines(lines: &[Vec<[f64; 2]>], reach: f64, scale: f64) -> Vec<Ring
             ]));
         }
         for p in line {
-            let round: Ring = (0..ROUND)
-                .map(|k| {
-                    let turn = k as f64 / ROUND as f64 * std::f64::consts::TAU;
-                    spot(p[0] + reach * turn.cos(), p[1] + reach * turn.sin())
-                })
-                .collect();
+            let round: Ring = ROUND_UNIT.iter().map(|&[c, s]| spot(p[0] + reach * c, p[1] + reach * s)).collect();
             pieces.push(outward(round));
         }
     }

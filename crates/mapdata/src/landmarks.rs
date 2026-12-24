@@ -23,9 +23,38 @@ const LEAST_TALL: f32 = 8.0;
 /// Words in a model's own name (its folder's name taken off it: `wy_rock_springs_church` is a church) that say it's
 /// no building: terrain, a boat, a billboard, a wall, a road's way in under the ground.
 const LEFT_OUT: [&str; 32] = [
-    "mountain", "mountains", "forest", "rock", "rocks", "hill", "hills", "ridge", "cliff", "cliffs", "canyon", "vegetation", "tree",
-    "trees", "peak", "mound", "yacht", "yachts", "boat", "boats", "ship", "ships", "submarine", "empress", "advert", "billboard",
-    "bilboard", "wall", "wallpaint", "trolley", "tunnel", "underground",
+    "mountain",
+    "mountains",
+    "forest",
+    "rock",
+    "rocks",
+    "hill",
+    "hills",
+    "ridge",
+    "cliff",
+    "cliffs",
+    "canyon",
+    "vegetation",
+    "tree",
+    "trees",
+    "peak",
+    "mound",
+    "yacht",
+    "yachts",
+    "boat",
+    "boats",
+    "ship",
+    "ships",
+    "submarine",
+    "empress",
+    "advert",
+    "billboard",
+    "bilboard",
+    "wall",
+    "wallpaint",
+    "trolley",
+    "tunnel",
+    "underground",
 ];
 /// What may follow "panorama" or "skyline" in the name of a block of city that names no building.
 const NO_NAME: [&str; 9] = ["north", "south", "far", "close", "single", "ggb", "to", "sf", "part3"];
@@ -49,7 +78,8 @@ fn own_words(path: &str) -> Vec<String> {
 /// A block of city standing behind the game's roads: "panorama" or "skyline" and no building named after it, or
 /// a downtown by a letter (`ut_salt_lake_city_downtown_a`).
 fn city_block(words: &[String]) -> bool {
-    let unnamed = |word: &String| word.chars().all(|c| c.is_ascii_digit()) || word.len() <= 2 || NO_NAME.contains(&word.as_str());
+    let unnamed =
+        |word: &String| word.chars().all(|c| c.is_ascii_digit()) || word.len() <= 2 || NO_NAME.contains(&word.as_str());
     words.iter().enumerate().any(|(at, word)| {
         let tail = word.strip_prefix("panorama").or(word.strip_prefix("skyline"));
         let block = tail.is_some_and(|tail| tail.len() <= 2) && words[at + 1..].iter().all(unnamed);
@@ -60,7 +90,9 @@ fn city_block(words: &[String]) -> bool {
 /// Whether a candidate's file names a landmark, by its own words.
 fn named_one(path: &str) -> bool {
     let words = own_words(path);
-    !OWNER_LEFT_OUT.contains(&path) && !words.iter().any(|word| LEFT_OUT.contains(&word.as_str())) && !city_block(&words)
+    !OWNER_LEFT_OUT.contains(&path)
+        && !words.iter().any(|word| LEFT_OUT.contains(&word.as_str()))
+        && !city_block(&words)
 }
 
 /// The map whose landmarks are kept by place: ATS's (its `landmark` folder holds 19 models; ETS2's 2,624, placed
@@ -87,7 +119,8 @@ pub fn pick(map: &mut Map, name: &str, definitions: &mut Definitions, files: &Ga
             continue;
         }
         let pmg = path.strip_suffix(".pmd").map(|stem| format!("{stem}.pmg"));
-        let Some(model_box) = pmg.and_then(|pmg| files.read(&pmg).ok().flatten()).and_then(|pmg| model_box(&pmg)) else {
+        let Some(model_box) = pmg.and_then(|pmg| files.read(&pmg).ok().flatten()).and_then(|pmg| model_box(&pmg))
+        else {
             continue;
         };
         let size = [0, 1, 2].map(|k| model_box.max[k] - model_box.min[k]);

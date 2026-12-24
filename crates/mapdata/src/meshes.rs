@@ -27,10 +27,10 @@ use std::path::Path;
 use crate::buildings::{self, Building, Ground, Levels, Placement, PrefabLook, ShapePart};
 use crate::files::GameFiles;
 use crate::geometry::Point;
-use crate::surface::raised::Decks;
-use crate::surface::tile;
 use crate::sea;
 use crate::sector::Node;
+use crate::surface::raised::Decks;
+use crate::surface::tile;
 use crate::world::{BuildingKind, BuildingModel};
 
 /// The folder of the files, in the tiles'.
@@ -210,7 +210,7 @@ fn model_file(levels: &[Vec<[[f32; 3]; 3]>], top: f32) -> Vec<u8> {
 
 fn gzipped(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
     use std::io::Write;
-    let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(bytes.len() / 2), flate2::Compression::default());
+    let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(bytes.len() / 2), flate2::Compression::fast());
     encoder.write_all(bytes)?;
     encoder.finish()
 }
@@ -219,7 +219,9 @@ fn gzipped(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
 fn in_tile(x: f64, z: f64, tile: [u32; 2]) -> [u16; 2] {
     let [mx, my] = tile::mercator(x, z);
     let side = f64::from(1u32 << FILE_ZOOM);
-    let part = |at: f64, tile: u32| ((at * side - f64::from(tile) + PAST) / (1.0 + 2.0 * PAST) * 65535.0).round().clamp(0.0, 65535.0) as u16;
+    let part = |at: f64, tile: u32| {
+        ((at * side - f64::from(tile) + PAST) / (1.0 + 2.0 * PAST) * 65535.0).round().clamp(0.0, 65535.0) as u16
+    };
     [part(mx, tile[0]), part(my, tile[1])]
 }
 
@@ -227,7 +229,11 @@ fn in_tile(x: f64, z: f64, tile: [u32; 2]) -> [u16; 2] {
 fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
     let [w, x, y, z] = q;
     let t = [2.0 * (y * v[2] - z * v[1]), 2.0 * (z * v[0] - x * v[2]), 2.0 * (x * v[1] - y * v[0])];
-    [v[0] + w * t[0] + y * t[2] - z * t[1], v[1] + w * t[1] + z * t[0] - x * t[2], v[2] + w * t[2] + x * t[1] - y * t[0]]
+    [
+        v[0] + w * t[0] + y * t[2] - z * t[1],
+        v[1] + w * t[1] + z * t[0] - x * t[2],
+        v[2] + w * t[2] + x * t[1] - y * t[0],
+    ]
 }
 
 /// A bridge's triangles placed at `node`, scaled, as their road is drawn: each point as high over the map as it is
@@ -276,7 +282,11 @@ fn placed_bridge(triangles: &[[[f32; 3]; 3]], node: &Node, scale: [f32; 3], deck
     let tops: HashMap<usize, f32> = boxes
         .iter()
         .filter(|(_, b)| (b[2] - b[0]).hypot(b[3] - b[1]) < PIECE_REACH)
-        .filter_map(|(&root, b)| decks.over(&[[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], node.position[1]).map(|top| (root, top)))
+        .filter_map(|(&root, b)| {
+            decks
+                .over(&[[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], node.position[1])
+                .map(|top| (root, top))
+        })
         .collect();
     world
         .iter()
@@ -295,7 +305,10 @@ enum PlacedOne {
     /// A bridge's triangles, in the world.
     Bridge(Vec<[[f32; 3]; 3]>),
     /// A building: the parts of it that stay outlines (roofs lifted over lanes), and its placing in its tile.
-    Building { lifted: Vec<Building>, placing: Option<([u32; 2], Placing)> },
+    Building {
+        lifted: Vec<Building>,
+        placing: Option<([u32; 2], Placing)>,
+    },
 }
 
 /// What `placed` makes, its model made as `made` has it (`models` for its kind, `decks` for a bridge's road over it):
@@ -380,6 +393,28 @@ pub fn write(
     outlines: &mut dyn FnMut(Building),
     progress: &mut dyn FnMut(f32),
 ) -> std::io::Result<Written> {
+    write_cancellable(placements, models, prefab_models, files, decks, dir, None, outlines, progress)
+        .map(|w| w.expect("uncancellable meshes write always completes"))
+}
+
+/// [`write`], returning `Ok(None)` promptly if `stop` is triggered during model tracing, placement, or file writing.
+#[allow(clippy::too_many_arguments)]
+pub fn write_cancellable(
+    placements: &[Placement],
+    models: &HashMap<u64, BuildingModel>,
+    prefab_models: &HashMap<u64, String>,
+    files: &GameFiles,
+    decks: &Decks,
+    dir: &Path,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+    outlines: &mut dyn FnMut(Building),
+    progress: &mut dyn FnMut(f32),
+) -> std::io::Result<Option<Written>> {
+    use std::sync::atomic::Ordering;
+    let stopped = || stop.is_some_and(|s| s.load(Ordering::Relaxed));
+    if stopped() {
+        return Ok(None);
+    }
     let folder = dir.join(FOLDER);
     let model_dir = folder.join(MODELS);
     std::fs::create_dir_all(&model_dir)?;
@@ -405,79 +440,103 @@ pub fn write(
     // Each model read and traced on the build's threads, one at a time (they take long, and unevenly), told as they're
     // done (the review of 2026-11-11, M3: nothing was, for a twelfth of the build).
     let models_done = &mut |done: f32| progress(share::PLACEMENTS * done);
-    let made: HashMap<Key, Made> = crate::threads::in_order_telling(&groups, 1, |group| {
-        let (path, landmark, bridge) = match group[0].1 {
-            Key::Model(model) => {
-                let Some(building) = models.get(&model) else { return Vec::new() };
-                (building.path.as_str(), building.kind == BuildingKind::Landmark, buildings::is_bridge(&building.path))
+    let made: HashMap<Key, Made> = crate::threads::in_order_telling(
+        &groups,
+        1,
+        |group| {
+            if stopped() {
+                return Vec::new();
             }
-            Key::Prefab(model, _) => {
-                let Some(path) = prefab_models.get(&model) else { return Vec::new() };
-                (path.as_str(), false, false)
-            }
-        };
-        let Some(pmg) = path.strip_suffix(".pmd").and_then(|stem| files.read(&format!("{stem}.pmg")).ok().flatten()) else {
-            return Vec::new();
-        };
-        let Some(model_box) = buildings::model_box(&pmg) else { return Vec::new() };
-        // What each set of pieces shown and road makes: its shape, and its file's bytes if it's drawn (or a bridge's
-        // triangles).
-        type Making = Option<(buildings::ModelShape, Option<Vec<u8>>, Option<Vec<[[f32; 3]; 3]>>)>;
-        type Shown = (Option<Vec<bool>>, Option<[u32; 3]>);
-        let mut making: HashMap<Shown, Making> = HashMap::new();
-        let mut made = Vec::new();
-        for &(id, key, road) in *group {
-            let variant = match key {
-                Key::Model(_) => 0,
-                Key::Prefab(_, variant) => variant,
-            };
-            let seen = buildings::seen_pieces(files, path, &pmg, variant, &unseen);
-            let as_made = making.entry((seen, road.map(|road| road.map(f32::to_bits)))).or_insert_with_key(|(seen, _)| {
-                let triangles = buildings::shown_triangles(&pmg, seen.as_deref())?;
-                let ground = match road {
-                    Some(road) => Ground::Own(road),
-                    None => Ground::Level,
-                };
-                if bridge {
-                    let shape = buildings::ModelShape { model_box, parts: Vec::new() };
-                    return Some((shape, None, Some(merged(&triangles, if landmark { 0.0 } else { NEAR_CELL }))));
+            let (path, landmark, bridge) = match group[0].1 {
+                Key::Model(model) => {
+                    let Some(building) = models.get(&model) else { return Vec::new() };
+                    (
+                        building.path.as_str(),
+                        building.kind == BuildingKind::Landmark,
+                        buildings::is_bridge(&building.path),
+                    )
                 }
-                let (parts, levels) = buildings::trace_levelled(&model_box, &triangles, ground);
-                let shape = buildings::ModelShape { model_box, parts };
-                // A roof over lanes is left to its outline: a filling station's or a border crossing's, a place's.
-                let roofs = !matches!(key, Key::Prefab(..))
-                    && models.get(&key_model(key)).is_some_and(|building| building.kind != BuildingKind::Canopy);
-                let kept = standing(&triangles, &shape.parts, &levels, roofs);
-                let near = merged(&kept, if landmark { 0.0 } else { NEAR_CELL });
-                let far = merged(&kept, FAR_CELL);
-                let top = near.iter().flatten().fold(0.0f32, |most, v| most.max(v[1]));
-                let bytes = if near.is_empty() {
-                    None
-                } else {
-                    match gzipped(&model_file(&[near, far], top)) {
-                        Ok(bytes) => Some(bytes),
-                        Err(error) => {
-                            failed.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(error);
-                            None
-                        }
-                    }
+                Key::Prefab(model, _) => {
+                    let Some(path) = prefab_models.get(&model) else { return Vec::new() };
+                    (path.as_str(), false, false)
+                }
+            };
+            let Some(pmg) =
+                path.strip_suffix(".pmd").and_then(|stem| files.read(&format!("{stem}.pmg")).ok().flatten())
+            else {
+                return Vec::new();
+            };
+            let Some(model_box) = buildings::model_box(&pmg) else { return Vec::new() };
+            // What each set of pieces shown and road makes: its shape, and its file's bytes if it's drawn (or a bridge's
+            // triangles).
+            type Making = Option<(buildings::ModelShape, Option<Vec<u8>>, Option<Vec<[[f32; 3]; 3]>>)>;
+            type Shown = (Option<Vec<bool>>, Option<[u32; 3]>);
+            let mut making: HashMap<Shown, Making> = HashMap::new();
+            let mut made = Vec::new();
+            for &(id, key, road) in *group {
+                let variant = match key {
+                    Key::Model(_) => 0,
+                    Key::Prefab(_, variant) => variant,
                 };
-                Some((shape, bytes, None))
-            });
-            let Some((shape, bytes, near)) = as_made else { continue };
-            if let Some(bytes) = bytes
-                && let Err(error) = std::fs::write(model_dir.join(format!("{id}.bin")), bytes)
-            {
-                failed.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(error);
+                let seen = buildings::seen_pieces(files, path, &pmg, variant, &unseen);
+                let as_made =
+                    making.entry((seen, road.map(|road| road.map(f32::to_bits)))).or_insert_with_key(|(seen, _)| {
+                        let triangles = buildings::shown_triangles(&pmg, seen.as_deref())?;
+                        let ground = match road {
+                            Some(road) => Ground::Own(road),
+                            None => Ground::Level,
+                        };
+                        if bridge {
+                            let shape = buildings::ModelShape { model_box, parts: Vec::new() };
+                            return Some((
+                                shape,
+                                None,
+                                Some(merged(&triangles, if landmark { 0.0 } else { NEAR_CELL })),
+                            ));
+                        }
+                        let (parts, levels) = buildings::trace_levelled(&model_box, &triangles, ground);
+                        let shape = buildings::ModelShape { model_box, parts };
+                        // A roof over lanes is left to its outline: a filling station's or a border crossing's, a place's.
+                        let roofs = !matches!(key, Key::Prefab(..))
+                            && models
+                                .get(&key_model(key))
+                                .is_some_and(|building| building.kind != BuildingKind::Canopy);
+                        let kept = standing(&triangles, &shape.parts, &levels, roofs);
+                        let near = merged(&kept, if landmark { 0.0 } else { NEAR_CELL });
+                        let far = merged(&kept, FAR_CELL);
+                        let top = near.iter().flatten().fold(0.0f32, |most, v| most.max(v[1]));
+                        let bytes = if near.is_empty() {
+                            None
+                        } else {
+                            match gzipped(&model_file(&[near, far], top)) {
+                                Ok(bytes) => Some(bytes),
+                                Err(error) => {
+                                    failed.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(error);
+                                    None
+                                }
+                            }
+                        };
+                        Some((shape, bytes, None))
+                    });
+                let Some((shape, bytes, near)) = as_made else { continue };
+                if let Some(bytes) = bytes
+                    && let Err(error) = std::fs::write(model_dir.join(format!("{id}.bin")), bytes)
+                {
+                    failed.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(error);
+                }
+                let (drawn, bridge) = (bytes.is_some(), near.clone());
+                made.push((key, Made { id, shape: shape.clone(), drawn, bridge }));
             }
-            let (drawn, bridge) = (bytes.is_some(), near.clone());
-            made.push((key, Made { id, shape: shape.clone(), drawn, bridge }));
-        }
-        made
-    }, models_done)
+            made
+        },
+        models_done,
+    )
     .into_iter()
     .flatten()
     .collect();
+    if stopped() {
+        return Ok(None);
+    }
     progress(share::PLACEMENTS);
     if let Some(error) = failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
         return Err(error);
@@ -492,8 +551,19 @@ pub fn write(
     // was held at once: the review of 2026-11-11, M10).
     let chunks = placements.len().div_ceil(PLACEMENT_CHUNK).max(1);
     for (index, chunk) in placements.chunks(PLACEMENT_CHUNK).enumerate() {
+        if stopped() {
+            return Ok(None);
+        }
         let told = &mut |done: f32| placed((index as f32 + done) / chunks as f32);
-        let each = crate::threads::in_order_telling(chunk, 64, |one| placed_one(one, &made, models, decks), told);
+        let each = crate::threads::in_order_telling(
+            chunk,
+            64,
+            |one| if stopped() { PlacedOne::Nothing } else { placed_one(one, &made, models, decks) },
+            told,
+        );
+        if stopped() {
+            return Ok(None);
+        }
         for one in each {
             match one {
                 PlacedOne::Nothing => {}
@@ -530,14 +600,29 @@ pub fn write(
             (tile, (placings, vertices))
         })
         .collect();
+    // Pre-create unique tile column directories once so parallel workers never invoke `create_dir_all` per file.
+    let mut created_cols = std::collections::HashSet::new();
+    for (tile, _) in &tiles {
+        if created_cols.insert(tile[0]) {
+            std::fs::create_dir_all(folder.join(tile[0].to_string()))?;
+        }
+    }
     let files_done = &mut |done: f32| progress(share::FILES + (1.0 - share::FILES) * done);
-    let each = |(tile, (placings, vertices)): &([u32; 2], TileFile)| tile_file(&folder, *tile, placings, vertices);
+    let each = |(tile, (placings, vertices)): &([u32; 2], TileFile)| {
+        if stopped() {
+            return Ok(());
+        }
+        tile_file(&folder, *tile, placings, vertices)
+    };
     let put = crate::threads::in_order_telling(&tiles, 16, each, files_done);
     put.into_iter().collect::<std::io::Result<()>>()?;
+    if stopped() {
+        return Ok(None);
+    }
     let list: Vec<[u32; 2]> = tiles.iter().map(|(tile, _)| *tile).collect();
     std::fs::write(folder.join("index.json"), serde_json::to_vec(&list).map_err(std::io::Error::other)?)?;
     progress(1.0);
-    Ok(written)
+    Ok(Some(written))
 }
 
 /// Writes a tile's file of placings and bridge triangles under `folder`.
@@ -564,7 +649,6 @@ fn tile_file(folder: &Path, tile: [u32; 2], placings: &[Placing], vertices: &[[u
     }
     padded(&mut bytes);
     let path = folder.join(tile[0].to_string());
-    std::fs::create_dir_all(&path)?;
     std::fs::write(path.join(format!("{}.bin", tile[1])), gzipped(&bytes)?)
 }
 

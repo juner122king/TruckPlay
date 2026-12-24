@@ -38,7 +38,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::ground::Painted;
 use super::levels::{self, Face, FaceIndex};
@@ -121,7 +121,9 @@ fn climb_along(roads: &Roads, node: u64, first: u32) -> (f32, f32) {
             if down > most {
                 (most, far) = (down, along);
             }
-            walking.extend((roads.items_at)(next).into_iter().filter(|&other| other != item).map(|other| (other, next, along)));
+            walking.extend(
+                (roads.items_at)(next).into_iter().filter(|&other| other != item).map(|other| (other, next, along)),
+            );
         }
     }
     (most, far)
@@ -153,7 +155,12 @@ fn spread(rises: &mut HashMap<u64, f32>, height: &dyn Fn(u64) -> f32, ways: &dyn
 }
 
 /// Brings `rises` down so that a road gets to `ends`, on the ground, as [`spread`] has it fall.
-fn down_to(rises: &mut HashMap<u64, f32>, ends: Vec<u64>, height: &dyn Fn(u64) -> f32, ways: &dyn Fn(u64) -> Vec<(u64, f32)>) {
+fn down_to(
+    rises: &mut HashMap<u64, f32>,
+    ends: Vec<u64>,
+    height: &dyn Fn(u64) -> f32,
+    ways: &dyn Fn(u64) -> Vec<(u64, f32)>,
+) {
     let mut walking = ends;
     while let Some(node) = walking.pop() {
         let rise = rises.get(&node).copied().unwrap_or(0.0);
@@ -176,7 +183,10 @@ struct Joints<'a> {
 
 impl<'a> Joints<'a> {
     fn new(scene: &'a Scene<'a>, items: &[u32]) -> Self {
-        let mut joints: Vec<(u64, u32)> = items.iter().flat_map(|&item| scene.ends(item as usize).into_iter().map(move |node| (node, item))).collect();
+        let mut joints: Vec<(u64, u32)> = items
+            .iter()
+            .flat_map(|&item| scene.ends(item as usize).into_iter().map(move |node| (node, item)))
+            .collect();
         joints.sort_unstable();
         Self { scene, items: joints }
     }
@@ -233,8 +243,16 @@ impl<'a> Joints<'a> {
     /// A prefab between two pieces of a bridge is a piece of it.
     fn add_prefabs(&self, air: &mut HashMap<u32, f32>, items: &[u32]) {
         let mut found = Vec::new();
-        for &item in items.iter().filter(|item| !air.contains_key(item) && matches!(self.scene.map.items[**item as usize].data, ItemData::Prefab { .. })) {
-            let arm = |node: u64| self.items_at(node).into_iter().filter(|other| *other != item).filter_map(|other| air.get(&other).copied()).reduce(f32::max);
+        for &item in items.iter().filter(|item| {
+            !air.contains_key(item) && matches!(self.scene.map.items[**item as usize].data, ItemData::Prefab { .. })
+        }) {
+            let arm = |node: u64| {
+                self.items_at(node)
+                    .into_iter()
+                    .filter(|other| *other != item)
+                    .filter_map(|other| air.get(&other).copied())
+                    .reduce(f32::max)
+            };
             let arms: Vec<f32> = self.scene.ends(item as usize).into_iter().filter_map(arm).collect();
             if arms.len() > 1 {
                 found.push((item, arms.into_iter().fold(0.0, f32::max)));
@@ -245,14 +263,25 @@ impl<'a> Joints<'a> {
 
     /// What each node stands from, and the items that have one that rises: what crosses over a road, as high as it does,
     /// bridges, and from there down their ramps.
-    fn lows(&self, crossings: &HashMap<u32, f32>, bridges: &HashMap<u32, f32>, waters: &HashMap<u32, f32>, tunnels: &HashSet<u32>, threads: usize) -> (HashMap<u64, f32>, HashSet<u32>) {
+    fn lows(
+        &self,
+        crossings: &HashMap<u32, f32>,
+        bridges: &HashMap<u32, f32>,
+        waters: &HashMap<u32, f32>,
+        tunnels: &HashSet<u32>,
+        threads: usize,
+    ) -> (HashMap<u64, f32>, HashSet<u32>) {
         let mut nodes: Vec<u64> = bridges.keys().flat_map(|&item| self.scene.ends(item as usize)).collect();
         nodes.sort_unstable();
         nodes.dedup();
         let found: Vec<(u64, f32)> = std::thread::scope(|scope| {
             let working: Vec<_> = nodes
                 .chunks(nodes.len().div_ceil(threads).max(1))
-                .map(|nodes| scope.spawn(move || nodes.iter().map(|&node| (node, self.rise_through(node, bridges, tunnels))).collect::<Vec<_>>()))
+                .map(|nodes| {
+                    scope.spawn(move || {
+                        nodes.iter().map(|&node| (node, self.rise_through(node, bridges, tunnels))).collect::<Vec<_>>()
+                    })
+                })
                 .collect();
             // A chunk whose thread panicked ends the build with its panic: dropped, every rise in it was gone without a
             // word (the review of 2026-11-11, minor 11).
@@ -273,12 +302,19 @@ impl<'a> Joints<'a> {
         let ways = |node: u64| {
             let mut ways = Vec::new();
             for item in self.items_at(node) {
-                ways.extend(self.scene.ends(item as usize).into_iter().filter(|&next| next != node && !in_tunnel(next)).map(|next| (next, self.length(item, node, next))));
+                ways.extend(
+                    self.scene
+                        .ends(item as usize)
+                        .into_iter()
+                        .filter(|&next| next != node && !in_tunnel(next))
+                        .map(|next| (next, self.length(item, node, next))),
+                );
             }
             ways
         };
         spread(&mut rises, &|node| self.height(node), &ways);
-        let mouths: Vec<u64> = self.items.iter().filter(|(_, item)| tunnels.contains(item)).map(|&(node, _)| node).collect();
+        let mouths: Vec<u64> =
+            self.items.iter().filter(|(_, item)| tunnels.contains(item)).map(|&(node, _)| node).collect();
         down_to(&mut rises, mouths.clone(), &|node| self.height(node), &ways);
         // Over water a bridge that comes down to its ends stands as high as it is, and comes down by its first
         // junction, a tunnel or the end of the road the player sees: the land behind it is as flat as the rest of the
@@ -293,7 +329,12 @@ impl<'a> Joints<'a> {
         // How far a bridge comes down from `item` to the furthest down of its ends.
         let comes_down = |item: u32| {
             let at = |node: u64| self.items_at(node).into_iter().map(move |other| (node, other));
-            self.scene.ends(item as usize).into_iter().flat_map(at).map(|(node, other)| climb_along(&roads, node, other).0).fold(0.0f32, f32::max)
+            self.scene
+                .ends(item as usize)
+                .into_iter()
+                .flat_map(at)
+                .map(|(node, other)| climb_along(&roads, node, other).0)
+                .fold(0.0f32, f32::max)
         };
         for (&item, &water) in waters.iter().filter(|&(&item, _)| f64::from(comes_down(item)) >= levels::CLEAR) {
             for node in self.scene.ends(item as usize).into_iter().filter(|&node| !in_tunnel(node)) {
@@ -304,12 +345,26 @@ impl<'a> Joints<'a> {
         let shown_ways = |node: u64| {
             let mut ways = Vec::new();
             for item in self.items_at(node).into_iter().filter(|&item| !self.invisible(item) && !self.junction(item)) {
-                ways.extend(self.scene.ends(item as usize).into_iter().filter(|&next| next != node && !in_tunnel(next)).map(|next| (next, self.length(item, node, next))));
+                ways.extend(
+                    self.scene
+                        .ends(item as usize)
+                        .into_iter()
+                        .filter(|&next| next != node && !in_tunnel(next))
+                        .map(|next| (next, self.length(item, node, next))),
+                );
             }
             ways
         };
         spread(&mut over_water, &|node| self.height(node), &shown_ways);
-        let ends: Vec<u64> = mouths.into_iter().chain(self.items.iter().filter(|(_, item)| self.invisible(*item) || self.junction(*item)).map(|&(node, _)| node)).collect();
+        let ends: Vec<u64> = mouths
+            .into_iter()
+            .chain(
+                self.items
+                    .iter()
+                    .filter(|(_, item)| self.invisible(*item) || self.junction(*item))
+                    .map(|&(node, _)| node),
+            )
+            .collect();
         for node in &ends {
             over_water.remove(node);
         }
@@ -318,7 +373,8 @@ impl<'a> Joints<'a> {
             let most = rises.entry(node).or_insert(rise);
             *most = most.max(rise);
         }
-        let raised = rises.keys().flat_map(|&node| self.items_at(node)).filter(|item| !tunnels.contains(item)).collect();
+        let raised =
+            rises.keys().flat_map(|&node| self.items_at(node)).filter(|item| !tunnels.contains(item)).collect();
         let lows = rises.iter().map(|(&node, rise)| (node, self.height(node) - rise)).collect();
         (lows, raised)
     }
@@ -394,7 +450,9 @@ impl Decks {
         let Some(low) = self.low_near(&[[x, z]]).or(low) else { return 0.0 };
         let mut top = y - low;
         let cell = ((f64::from(x) / UNDER_CELL).floor() as i32, (f64::from(z) / UNDER_CELL).floor() as i32);
-        for [deck_y, drawn] in self.cells.get(&cell).into_iter().flatten().filter_map(|&deck| on_deck(&self.decks[deck as usize], x, z)) {
+        for [deck_y, drawn] in
+            self.cells.get(&cell).into_iter().flatten().filter_map(|&deck| on_deck(&self.decks[deck as usize], x, z))
+        {
             if y <= deck_y + 0.5 {
                 top = top.min(drawn - UNDER_ROAD);
             }
@@ -564,7 +622,9 @@ impl Mesh {
     fn vertex_with(&self, p: [f64; 3], height: f64, game: i16, kind: u8, flags: u8) -> [u8; Self::VERTEX] {
         let [x, y] = tile::mercator(p[0], p[2]);
         let side = f64::from(1u32 << FILE_ZOOM);
-        let part = |at: f64, tile: u32| ((at * side - f64::from(tile) + PAST) / (1.0 + 2.0 * PAST) * 65535.0).round().clamp(0.0, 65535.0) as u16;
+        let part = |at: f64, tile: u32| {
+            ((at * side - f64::from(tile) + PAST) / (1.0 + 2.0 * PAST) * 65535.0).round().clamp(0.0, 65535.0) as u16
+        };
         let drawn = (height * 100.0).round().clamp(0.0, 65535.0) as u16;
         let mut out = [0; Self::VERTEX];
         out[0..2].copy_from_slice(&part(x, self.tile.0).to_le_bytes());
@@ -620,7 +680,13 @@ fn meshes(tile: (u32, u32), faces: &[Face], lows: &[[f32; 3]]) -> Vec<((u32, u32
         }
     }
     let middle = |t: &[[f64; 3]; 3]| ((t[0][0] + t[1][0] + t[2][0]) / 3.0, (t[0][2] + t[1][2] + t[2][2]) / 3.0);
-    let ours: Vec<_> = shown.iter().filter(|(face, ..)| { let (x, z) = middle(&face.t); inside(x, z) }).collect();
+    let ours: Vec<_> = shown
+        .iter()
+        .filter(|(face, ..)| {
+            let (x, z) = middle(&face.t);
+            inside(x, z)
+        })
+        .collect();
     if ours.is_empty() {
         return Vec::new();
     }
@@ -679,7 +745,11 @@ fn gunzipped(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
 /// How far `at` (x, y, z) is over the nearest of `surfaces` a clear height or more under it.
 fn clear_over(at: [f64; 3], surfaces: &FaceIndex) -> Option<f32> {
     let [x, y, z] = at;
-    surfaces.heights(x, z).filter(|height| y - height >= levels::CLEAR).reduce(f64::max).map(|height| (y - height) as f32)
+    surfaces
+        .heights(x, z)
+        .filter(|height| y - height >= levels::CLEAR)
+        .reduce(f64::max)
+        .map(|height| (y - height) as f32)
 }
 
 /// How far `at` (x, y, z) is over the lowest of `roads` a clear height or more under it: the top of a stack of them stands
@@ -740,25 +810,30 @@ fn in_the_air(scene: &Scene, tile: (u32, u32), items: &[u32]) -> Found {
         scene.add_prefab_ground(item as usize, &mut ground);
         let mut part = Vec::new();
         scene.add_faces(item as usize, RAISED_FACE_STEP, &mut part);
+        let road_start = roads.len();
         roads.extend(part.iter().copied().filter(|face| Mesh::kind(face.kind).is_some()));
+        let road_end = roads.len();
         ground.extend(part.into_iter().filter(|face| face.kind == Kind::Quiet));
-        shown.push(item);
+        shown.push((item, road_start..road_end));
     }
     // The ground's and the roads' faces together, indexed in place.
-    let (on_ground, on_roads, on_surfaces, on_water) = (FaceIndex::new(&ground), FaceIndex::new(&roads), FaceIndex::both(&ground, &roads), FaceIndex::new(&water));
+    let (on_ground, on_roads, on_surfaces, on_water) =
+        (FaceIndex::new(&ground), FaceIndex::new(&roads), FaceIndex::both(&ground, &roads), FaceIndex::new(&water));
     let inside = |x: f64, z: f64| tile::tile_of(x, z, BLOCK_ZOOM) == [tile.0, tile.1];
-    for item in shown {
+    for (item, road_range) in shown {
         let index = item as usize;
-        let (mut crossing, mut bridge, mut waters): (Vec<f32>, Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut crossing, mut bridge, mut waters): (Vec<f32>, Vec<f32>, Vec<f32>) =
+            (Vec::new(), Vec::new(), Vec::new());
         let mut over_roads = |at: [f64; 3], bridge: &mut Vec<f32>| {
             if let Some(clear) = clear_over_roads(at, &on_roads) {
                 if clear <= CROSSING { crossing.push(clear) } else { bridge.push(clear) }
             }
         };
         if matches!(scene.map.items[index].data, ItemData::Road { .. }) {
-            let wide = scene.stations(index, RAISED_FACE_STEP, OUT_OVER_WATER);
-            let stations = scene.stations(index, RAISED_FACE_STEP, BESIDE).into_iter().zip(wide);
-            for ((at, sides), (_, wide)) in stations.filter(|((at, _), _)| inside(at[0], at[2])) {
+            for (at, sides, wide) in scene.stations_pair(index, RAISED_FACE_STEP, BESIDE, OUT_OVER_WATER) {
+                if !inside(at[0], at[2]) {
+                    continue;
+                }
                 over_roads(at, &mut bridge);
                 bridge.extend(in_the_air_at(at, sides, &on_ground, &on_surfaces));
                 if let [Some(a), Some(b)] = wide.map(|side| water_beside(at, side, &on_ground, &on_water)) {
@@ -767,9 +842,8 @@ fn in_the_air(scene: &Scene, tile: (u32, u32), items: &[u32]) -> Found {
                 }
             }
         } else {
-            let mut part = Vec::new();
-            scene.add_faces(index, RAISED_FACE_STEP, &mut part);
-            for [a, b, c] in part.iter().filter(|face| Mesh::kind(face.kind).is_some()).map(|face| face.t) {
+            for face in &roads[road_range] {
+                let [a, b, c] = face.t;
                 let middle = [0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0);
                 if inside(middle[0], middle[2]) {
                     over_roads(middle, &mut bridge);
@@ -798,13 +872,22 @@ pub(super) struct Heights {
 type BlockDecks = Mutex<Vec<((u32, u32), Vec<Deck>)>>;
 
 /// The files of the block `tile`, of its `items`, and the roads of it in the air as drawn, into `decks`.
-fn block(scene: &Scene, heights: &Heights, tile: (u32, u32), items: &[u32], decks: &BlockDecks) -> Vec<((u32, u32), Vec<u8>)> {
+fn block(
+    scene: &Scene,
+    heights: &Heights,
+    tile: (u32, u32),
+    items: &[u32],
+    decks: &BlockDecks,
+) -> Vec<((u32, u32), Vec<u8>)> {
     let Heights { stands, raised, air, tunnels } = heights;
     let over = |item: &u32| raised.contains(item) || air.contains_key(item);
     if !items.iter().any(over) {
         return Vec::new();
     }
-    let inside = |t: &[[f64; 3]; 3]| tile::tile_of((t[0][0] + t[1][0] + t[2][0]) / 3.0, (t[0][2] + t[1][2] + t[2][2]) / 3.0, BLOCK_ZOOM) == [tile.0, tile.1];
+    let inside = |t: &[[f64; 3]; 3]| {
+        tile::tile_of((t[0][0] + t[1][0] + t[2][0]) / 3.0, (t[0][2] + t[1][2] + t[2][2]) / 3.0, BLOCK_ZOOM)
+            == [tile.0, tile.1]
+    };
     let (mut faces, mut lows, mut found) = (Vec::new(), Vec::new(), Vec::new());
     for &item in items.iter().filter(|item| !tunnels.contains(item)) {
         let mut part = Vec::new();
@@ -818,7 +901,11 @@ fn block(scene: &Scene, heights: &Heights, tile: (u32, u32), items: &[u32], deck
                 let at = node.position;
                 let right = rotate(node.rotation.map(f64::from), [1.0, 0.0, 0.0]);
                 let long = right[0].hypot(right[2]).max(1e-9);
-                Some(([f64::from(at[0]), f64::from(at[2])], [right[0] / long, right[2] / long], stands.get(&uid).copied().unwrap_or(at[1])))
+                Some((
+                    [f64::from(at[0]), f64::from(at[2])],
+                    [right[0] / long, right[2] / long],
+                    stands.get(&uid).copied().unwrap_or(at[1]),
+                ))
             };
             scene.ends(item as usize).into_iter().filter_map(at).collect()
         } else {
@@ -827,8 +914,15 @@ fn block(scene: &Scene, heights: &Heights, tile: (u32, u32), items: &[u32], deck
         let from = lows.len();
         lows.extend(part.iter().map(|face| face.t.map(|v| between(&nodes, v))));
         if over(&item) {
-            let corner = |v: [f64; 3], low: f32| [v[0] as f32, v[2] as f32, v[1] as f32, (v[1] - f64::from(low)).max(0.0) as f32];
-            found.extend(part.iter().zip(&lows[from..]).filter(|(face, _)| inside(&face.t)).map(|(face, low)| [0, 1, 2].map(|i| corner(face.t[i], low[i]))));
+            let corner = |v: [f64; 3], low: f32| {
+                [v[0] as f32, v[2] as f32, v[1] as f32, (v[1] - f64::from(low)).max(0.0) as f32]
+            };
+            found.extend(
+                part.iter()
+                    .zip(&lows[from..])
+                    .filter(|(face, _)| inside(&face.t))
+                    .map(|(face, low)| [0, 1, 2].map(|i| corner(face.t[i], low[i]))),
+            );
         }
         faces.append(&mut part);
     }
@@ -848,7 +942,6 @@ fn each_block(
     progress: &mut dyn FnMut(f32),
     work: &BlockWork<'_>,
 ) {
-    let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     let all_items = blocks.iter().map(|(_, items)| items.len()).sum::<usize>().max(1);
     let items_done = AtomicUsize::new(0);
@@ -858,21 +951,18 @@ fn each_block(
         for _ in 0..threads {
             scope.spawn(|| {
                 let _leaving = crate::threads::Leaving(&working);
-                loop {
-                    let turn = next.fetch_add(1, Ordering::Relaxed);
-                    let Some((tile, items)) = blocks.get(turn) else { break };
-                    // Its turn taken first: the blocks after it wait for it ([`super::Budget`]).
-                    let _room = budget.take(turn, items.len(), stop);
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
+                while let Some((turn, _room)) = budget.claim(stop) {
+                    let (tile, items) = &blocks[turn];
                     work(*tile, items);
                     done.fetch_add(1, Ordering::Relaxed);
                     items_done.fetch_add(items.len(), Ordering::Relaxed);
                 }
             });
         }
-        while crate::threads::any_working(&working) && done.load(Ordering::Relaxed) < blocks.len() && !stop.load(Ordering::Relaxed) {
+        while crate::threads::any_working(&working)
+            && done.load(Ordering::Relaxed) < blocks.len()
+            && !stop.load(Ordering::Relaxed)
+        {
             progress(items_done.load(Ordering::Relaxed) as f32 / all_items as f32);
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
@@ -880,7 +970,13 @@ fn each_block(
 }
 
 /// What rises of what the map draws, by block.
-pub(super) fn heights(scene: &Scene, blocks: &[((u32, u32), Vec<u32>)], threads: usize, stop: &AtomicBool, progress: &mut dyn FnMut(f32)) -> Heights {
+pub(super) fn heights(
+    scene: &Scene,
+    blocks: &[((u32, u32), Vec<u32>)],
+    threads: usize,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(f32),
+) -> Heights {
     let mut items: Vec<u32> = blocks.iter().flat_map(|(_, items)| items.iter().copied()).collect();
     items.sort_unstable();
     items.dedup();
@@ -916,57 +1012,151 @@ pub(super) fn heights(scene: &Scene, blocks: &[((u32, u32), Vec<u32>)], threads:
     Heights { stands, raised, air, tunnels }
 }
 
-/// Writes the files of what rises under `dir`, and their list. `blocks`: what the map draws, by block: how many files,
-/// their bytes, and the roads in the air.
-pub(super) fn write(scene: &Scene, heights: &Heights, blocks: &[((u32, u32), Vec<u32>)], dir: &Path, threads: usize, stop: &AtomicBool, progress: &mut dyn FnMut(f32)) -> std::io::Result<(usize, u64, Decks)> {
-    let written: Mutex<(Vec<(u32, u32)>, u64)> = Mutex::new((Vec::new(), 0));
-    let created_dirs: Mutex<std::collections::HashSet<u32>> = Mutex::new(std::collections::HashSet::new());
-    let failure: Mutex<Option<std::io::Error>> = Mutex::new(None);
-    let dir = dir.join(FOLDER);
+/// Marks triangles over water in a single uncompressed raised-road tile buffer. Returns whether any triangle was marked.
+fn mark_tile_bytes(x: u32, y: u32, bytes: &mut [u8], water: &(dyn Fn(f32, f32) -> bool + Sync)) -> bool {
+    let units = |vertex: &[u8], at: usize| {
+        f64::from(u16::from_le_bytes([vertex[at], vertex[at + 1]])) / 65535.0 * (1.0 + 2.0 * PAST) - PAST
+    };
+    let tiles = f64::from(1u32 << FILE_ZOOM);
+    let mut marked = false;
+    for triangle in bytes[8 + 4 * BUCKETS..].as_chunks_mut::<{ 3 * Mesh::VERTEX }>().0 {
+        let middle = |at: usize| (0..3).map(|i| units(&triangle[i * Mesh::VERTEX..], at)).sum::<f64>() / 3.0;
+        let [gx, gz] = tile::ground_of((f64::from(x) + middle(0)) / tiles, (f64::from(y) + middle(2)) / tiles);
+        if water(gx as f32, gz as f32) {
+            for corner in triangle.as_chunks_mut::<{ Mesh::VERTEX }>().0 {
+                corner[9] |= OVER_WATER;
+            }
+            marked = true;
+        }
+    }
+    marked
+}
+
+/// Uncompressed raised road tile meshes held in memory until the sea grid is known so `OVER_WATER` flags
+/// can be stamped once in memory before gzipping and writing to disk (eliminating the disk gunzip/re-gzip round-trip).
+#[derive(Default)]
+pub struct PendingRaised {
+    tiles: Vec<((u32, u32), Vec<u8>)>,
+}
+
+impl PendingRaised {
+    /// Optionally stamps `OVER_WATER` flags using `water`, then gzips and writes all raised-road tiles
+    /// and `index.json` under `dir/raised`. Returns `(tile_count, total_gzipped_bytes, completed)`.
+    pub fn write_with_water(
+        self,
+        dir: &Path,
+        water: Option<&(dyn Fn(f32, f32) -> bool + Sync)>,
+        stop: &AtomicBool,
+        progress: &mut dyn FnMut(f32),
+    ) -> std::io::Result<(usize, u64, bool)> {
+        let dir = dir.join(FOLDER);
+        std::fs::create_dir_all(&dir)?;
+        let list: Vec<(u32, u32)> = self.tiles.iter().map(|&(tile, _)| tile).collect();
+        let unique_cols: HashSet<u32> = list.iter().map(|&(x, _)| x).collect();
+        for col in unique_cols {
+            std::fs::create_dir_all(dir.join(col.to_string()))?;
+        }
+        let total = self.tiles.len();
+        if total == 0 {
+            std::fs::write(dir.join("index.json"), b"[]")?;
+            progress(1.0);
+            return Ok((0, 0, !stop.load(Ordering::Relaxed)));
+        }
+        let queue = Mutex::new(self.tiles);
+        let written_bytes = AtomicU64::new(0);
+        let done = AtomicUsize::new(0);
+        let failure: Mutex<Option<std::io::Error>> = Mutex::new(None);
+        let threads = crate::threads::for_a_build().min(total);
+        let working = AtomicUsize::new(threads);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    let _leaving = crate::threads::Leaving(&working);
+                    while !stop.load(Ordering::Relaxed) && failure.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+                        let Some(((x, y), mut bytes)) = queue.lock().unwrap_or_else(|e| e.into_inner()).pop() else {
+                            break;
+                        };
+                        if let Some(water) = water {
+                            mark_tile_bytes(x, y, &mut bytes, water);
+                        }
+                        let path = dir.join(x.to_string()).join(format!("{y}.bin"));
+                        match gzipped(&bytes).and_then(|gz| {
+                            std::fs::write(&path, &gz)?;
+                            Ok(gz.len() as u64)
+                        }) {
+                            Ok(size) => {
+                                written_bytes.fetch_add(size, Ordering::Relaxed);
+                            }
+                            Err(error) => {
+                                failure.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(error);
+                            }
+                        }
+                        done.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+            while crate::threads::any_working(&working) && !stop.load(Ordering::Relaxed) {
+                progress(done.load(Ordering::Relaxed) as f32 / total as f32);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+        if let Some(error) = failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            return Err(error);
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Ok((0, 0, false));
+        }
+        std::fs::write(dir.join("index.json"), serde_json::to_vec(&list).map_err(std::io::Error::other)?)?;
+        progress(1.0);
+        Ok((list.len(), written_bytes.load(Ordering::Relaxed), true))
+    }
+}
+
+type RaisedTileBuffer = ((u32, u32), Vec<u8>);
+
+/// Builds the uncompressed raised-road tile buffers and `Decks` in memory without writing to disk yet.
+pub(super) fn build(
+    scene: &Scene,
+    heights: &Heights,
+    blocks: &[((u32, u32), Vec<u32>)],
+    threads: usize,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(f32),
+) -> (PendingRaised, Decks) {
+    let tiles: Mutex<Vec<RaisedTileBuffer>> = Mutex::new(Vec::new());
     // Each block's by its tile (by when it was drawn they'd come in the threads' order: the first of two decks as low
     // under a point is the one taken).
     let decks: BlockDecks = Mutex::new(Vec::new());
     each_block(blocks, threads, stop, progress, &|tile, items| {
-        // A block that couldn't be written: the rest aren't made (the first error the answer: the review of
-        // 2026-11-11, minor 2).
-        if failure.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
-            return;
-        }
-        for (tile, bytes) in block(scene, heights, tile, items, &decks) {
-            let folder = dir.join(tile.0.to_string());
-            let put = gzipped(&bytes).and_then(|bytes| {
-                {
-                    let mut created = created_dirs.lock().unwrap_or_else(|e| e.into_inner());
-                    if !created.contains(&tile.0) {
-                        std::fs::create_dir_all(&folder)?;
-                        created.insert(tile.0);
-                    }
-                }
-                std::fs::write(folder.join(format!("{}.bin", tile.1)), &bytes)?;
-                Ok(bytes.len())
-            });
-            match put {
-                Ok(size) => {
-                    let mut written = written.lock().unwrap_or_else(|e| e.into_inner());
-                    written.0.push(tile);
-                    written.1 += size as u64;
-                }
-                Err(error) => {
-                    failure.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(error);
-                }
-            }
+        let built = block(scene, heights, tile, items, &decks);
+        if !built.is_empty() {
+            tiles.lock().unwrap_or_else(|e| e.into_inner()).extend(built);
         }
     });
-    if let Some(error) = failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
-        return Err(error);
-    }
-    let (mut list, bytes) = written.into_inner().unwrap_or_else(|e| e.into_inner());
-    list.sort_unstable();
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join("index.json"), serde_json::to_vec(&list).map_err(std::io::Error::other)?)?;
+    let mut tiles = tiles.into_inner().unwrap_or_else(|e| e.into_inner());
+    tiles.sort_unstable_by_key(|&(tile, _)| tile);
     let mut decks = decks.into_inner().unwrap_or_else(|e| e.into_inner());
     decks.sort_unstable_by_key(|&(tile, _)| tile);
-    Ok((list.len(), bytes, Decks::new(decks.into_iter().flat_map(|(_, decks)| decks).collect())))
+    (PendingRaised { tiles }, Decks::new(decks.into_iter().flat_map(|(_, decks)| decks).collect()))
+}
+
+/// Writes the files of what rises under `dir`, and their list. `blocks`: what the map draws, by block: how many files,
+/// their bytes, and the roads in the air.
+pub(super) fn write(
+    scene: &Scene,
+    heights: &Heights,
+    blocks: &[((u32, u32), Vec<u32>)],
+    dir: &Path,
+    threads: usize,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(f32),
+) -> std::io::Result<(usize, u64, Decks)> {
+    let (pending, decks) = build(scene, heights, blocks, threads, stop, &mut |done| progress(done * 0.85));
+    if stop.load(Ordering::Relaxed) {
+        return Ok((0, 0, decks));
+    }
+    let (count, bytes, _) = pending.write_with_water(dir, None, stop, &mut |done| progress(0.85 + done * 0.15))?;
+    Ok((count, bytes, decks))
 }
 
 /// Marks in the files under `dir` what's over water (`water`: by a place on the ground, x and z).
@@ -980,27 +1170,15 @@ pub fn mark_water(
     progress: &mut dyn FnMut(f32),
 ) -> std::io::Result<bool> {
     let dir = dir.join(FOLDER);
-    let list: Vec<(u32, u32)> = serde_json::from_slice(&std::fs::read(dir.join("index.json"))?).map_err(std::io::Error::other)?;
-    let units = |vertex: &[u8], at: usize| f64::from(u16::from_le_bytes([vertex[at], vertex[at + 1]])) / 65535.0 * (1.0 + 2.0 * PAST) - PAST;
-    let tiles = f64::from(1u32 << FILE_ZOOM);
+    let list: Vec<(u32, u32)> =
+        serde_json::from_slice(&std::fs::read(dir.join("index.json"))?).map_err(std::io::Error::other)?;
     let mark = |&(x, y): &(u32, u32)| -> std::io::Result<()> {
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
         let path = dir.join(x.to_string()).join(format!("{y}.bin"));
         let mut bytes = gunzipped(&std::fs::read(&path)?)?;
-        let mut marked = false;
-        for triangle in bytes[8 + 4 * BUCKETS..].chunks_exact_mut(3 * Mesh::VERTEX) {
-            let middle = |at: usize| (0..3).map(|i| units(&triangle[i * Mesh::VERTEX..], at)).sum::<f64>() / 3.0;
-            let [gx, gz] = tile::ground_of((f64::from(x) + middle(0)) / tiles, (f64::from(y) + middle(2)) / tiles);
-            if water(gx as f32, gz as f32) {
-                for corner in triangle.chunks_exact_mut(Mesh::VERTEX) {
-                    corner[9] |= OVER_WATER;
-                }
-                marked = true;
-            }
-        }
-        if marked {
+        if mark_tile_bytes(x, y, &mut bytes, water) {
             std::fs::write(&path, gzipped(&bytes)?)?;
         }
         Ok(())
@@ -1025,7 +1203,11 @@ mod tests {
             }));
             let _ = sent.send(ended.is_err());
         });
-        assert_eq!(got.recv_timeout(std::time::Duration::from_secs(30)), Ok(true), "the work ended with the block's panic");
+        assert_eq!(
+            got.recv_timeout(std::time::Duration::from_secs(30)),
+            Ok(true),
+            "the work ended with the block's panic"
+        );
     }
 
     /// A straight strip of road along `x` from `from` to `to` at height `y(x)`, 8 m wide round `z`.
@@ -1051,7 +1233,10 @@ mod tests {
         let count = |low: f32| {
             let lows = vec![[low; 3]; faces.len()];
             let files = meshes((x, y), &faces, &lows);
-            files.iter().map(|(_, bytes)| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize).sum::<usize>()
+            files
+                .iter()
+                .map(|(_, bytes)| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
+                .sum::<usize>()
         };
         assert_eq!(count(5.0), faces.len() * 3);
         assert_eq!(count(f32::MAX), 0);
@@ -1061,7 +1246,8 @@ mod tests {
     fn file(faces: &[Face], at: (f64, f64)) -> Vec<u8> {
         let [x, y] = tile::tile_of(at.0, at.1, BLOCK_ZOOM);
         let [fx, fy] = tile::tile_of(at.0, at.1, FILE_ZOOM);
-        let lows: Vec<[f32; 3]> = faces.iter().map(|face| if face.t[0][1] > 1.0 { [0.0; 3] } else { [f32::MAX; 3] }).collect();
+        let lows: Vec<[f32; 3]> =
+            faces.iter().map(|face| if face.t[0][1] > 1.0 { [0.0; 3] } else { [f32::MAX; 3] }).collect();
         meshes((x, y), faces, &lows).into_iter().find(|(tile, _)| *tile == (fx, fy)).expect("something rises").1
     }
 
@@ -1070,7 +1256,9 @@ mod tests {
     fn walked(heights: &[f32], bridge: &[u32], node: usize) -> f32 {
         let (last, count) = (heights.len() - 1, heights.len() as u32 - 1);
         let ends = |item: u32| vec![u64::from(item), u64::from(item) + 1];
-        let items_at = |node: u64| (0..count).filter(|&item| node == u64::from(item) || node == u64::from(item) + 1).collect::<Vec<_>>();
+        let items_at = |node: u64| {
+            (0..count).filter(|&item| node == u64::from(item) || node == u64::from(item) + 1).collect::<Vec<_>>()
+        };
         let height = |node: u64| heights[node as usize];
         let length = |_: u32, _: u64, _: u64| 100.0;
         let is_bridge = |item: u32| bridge.contains(&item);
@@ -1112,7 +1300,13 @@ mod tests {
     fn spread_along(heights: &[f32], rises: &[(u64, f32)]) -> Vec<f32> {
         let mut rises: HashMap<u64, f32> = rises.iter().copied().collect();
         let last = heights.len() as u64 - 1;
-        let ways = |node: u64| [node.checked_sub(1), (node < last).then_some(node + 1)].into_iter().flatten().map(|next| (next, 100.0)).collect();
+        let ways = |node: u64| {
+            [node.checked_sub(1), (node < last).then_some(node + 1)]
+                .into_iter()
+                .flatten()
+                .map(|next| (next, 100.0))
+                .collect()
+        };
         spread(&mut rises, &|node| heights[node as usize], &ways);
         (0..=last).map(|node| rises.get(&node).copied().unwrap_or(0.0)).collect()
     }
@@ -1120,7 +1314,10 @@ mod tests {
     #[test]
     fn a_road_s_height_falls_as_it_does_down_its_ramps() {
         // Ramps at 10%: to the ground and no further, though the road goes on down.
-        assert_eq!(spread_along(&[100.0, 110.0, 120.0, 110.0, 100.0, 90.0, 80.0], &[(2, 15.0)]), [0.0, 5.0, 15.0, 5.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            spread_along(&[100.0, 110.0, 120.0, 110.0, 100.0, 90.0, 80.0], &[(2, 15.0)]),
+            [0.0, 5.0, 15.0, 5.0, 0.0, 0.0, 0.0]
+        );
     }
 
     #[test]
@@ -1134,7 +1331,13 @@ mod tests {
     fn a_road_gets_down_to_a_tunnel_as_it_gets_down_from_anything_else() {
         // 20 m up 100 m from the mouth, level: it has room for 8 m there, 16 m the next, and from there on it's as it was.
         let mut rises: HashMap<u64, f32> = [(1, 20.0), (2, 20.0), (3, 12.0), (4, 4.0)].into_iter().collect();
-        let ways = |node: u64| [node.checked_sub(1), (node < 4).then_some(node + 1)].into_iter().flatten().map(|next| (next, 100.0)).collect();
+        let ways = |node: u64| {
+            [node.checked_sub(1), (node < 4).then_some(node + 1)]
+                .into_iter()
+                .flatten()
+                .map(|next| (next, 100.0))
+                .collect()
+        };
         down_to(&mut rises, vec![0], &|_| 50.0, &ways);
         assert_eq!((1..=4).map(|node| rises[&node]).collect::<Vec<_>>(), [8.0, 16.0, 12.0, 4.0]);
     }
@@ -1156,7 +1359,8 @@ mod tests {
     fn a_road_is_in_the_air_with_no_ground_beside_it_and_something_under_it() {
         let at = [5.0, 8.0, 0.0];
         let sides = [[5.0, 7.0], [5.0, -7.0]];
-        let air = |ground: &[Face], under: &[Face]| in_the_air_at(at, sides, &FaceIndex::new(ground), &FaceIndex::new(under));
+        let air =
+            |ground: &[Face], under: &[Face]| in_the_air_at(at, sides, &FaceIndex::new(ground), &FaceIndex::new(under));
         let water = along_x(-20.0, 30.0, 0.0, |_| 0.0);
         let bank = |y: f64| along_x(-20.0, 30.0, 7.0, move |_| y);
         // Water under a bridge, and nothing else about.
@@ -1188,8 +1392,12 @@ mod tests {
     fn what_stands_under_a_road_is_no_higher_than_it_is_drawn() {
         // A deck 20 m long along x, at 30 m in the game, drawn from 10 m to 14 m.
         let corner = |x: f32, z: f32| [x, z, 30.0, 10.0 + (x / 5.0).max(0.0)];
-        let decks = Decks::new(vec![[corner(0.0, -5.0), corner(20.0, -5.0), corner(20.0, 5.0)], [corner(0.0, -5.0), corner(20.0, 5.0), corner(0.0, 5.0)]]);
-        let square = |x: f32, z: f32| vec![[x - 3.0, z - 3.0], [x + 3.0, z - 3.0], [x + 3.0, z + 3.0], [x - 3.0, z + 3.0]];
+        let decks = Decks::new(vec![
+            [corner(0.0, -5.0), corner(20.0, -5.0), corner(20.0, 5.0)],
+            [corner(0.0, -5.0), corner(20.0, 5.0), corner(0.0, 5.0)],
+        ]);
+        let square =
+            |x: f32, z: f32| vec![[x - 3.0, z - 3.0], [x + 3.0, z - 3.0], [x + 3.0, z + 3.0], [x - 3.0, z + 3.0]];
         // A column under it, just under the road where it's lowest over it.
         let top = decks.over(&square(10.0, 0.0), 0.0).unwrap();
         assert!((top - 11.4).abs() < 0.3, "{top}");
@@ -1246,7 +1454,15 @@ mod tests {
         let corner = |x: f32, z: f32| [x, z, 54.0, 0.0];
         let decks = Decks::new(vec![[corner(0.0, -5.0), corner(20.0, -5.0), corner(20.0, 5.0)]]);
         let ring = vec![[8.0, 7.0], [12.0, 7.0], [12.0, 11.0], [8.0, 11.0]];
-        let pier = |bridge: bool| Building { rings: vec![ring.clone()], height: 59.0, base: 0.0, kind: crate::world::BuildingKind::Landmark, uid: 1, ground: -5.0, bridge };
+        let pier = |bridge: bool| Building {
+            rings: vec![ring.clone()],
+            height: 59.0,
+            base: 0.0,
+            kind: crate::world::BuildingKind::Landmark,
+            uid: 1,
+            ground: -5.0,
+            bridge,
+        };
         let mut part = pier(true);
         decks.fit(&mut part);
         assert_eq!(part.height, 0.0);
@@ -1274,7 +1490,14 @@ mod tests {
         assert_eq!(last_end, vertices);
         let heights: Vec<u16> = bytes[8 + 4 * BUCKETS..]
             .chunks(Mesh::VERTEX * 3)
-            .map(|t| [0, 1, 2].map(|i| u16::from_le_bytes([t[i * Mesh::VERTEX + 4], t[i * Mesh::VERTEX + 5]])).iter().copied().max().unwrap())
+            .map(|t| {
+                [0, 1, 2]
+                    .map(|i| u16::from_le_bytes([t[i * Mesh::VERTEX + 4], t[i * Mesh::VERTEX + 5]]))
+                    .iter()
+                    .copied()
+                    .max()
+                    .unwrap()
+            })
             .collect();
         assert!(heights.contains(&700));
         let flags: HashSet<u8> = bytes[8 + 4 * BUCKETS..].chunks(Mesh::VERTEX).map(|v| v[9]).collect();
@@ -1293,7 +1516,8 @@ mod tests {
         let folder = dir.join(FOLDER).join(tile[0].to_string());
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(format!("{}.bin", tile[1])), gzipped(&file(&faces, (0.0, 40.0))).unwrap()).unwrap();
-        std::fs::write(dir.join(FOLDER).join("index.json"), serde_json::to_vec(&[(tile[0], tile[1])]).unwrap()).unwrap();
+        std::fs::write(dir.join(FOLDER).join("index.json"), serde_json::to_vec(&[(tile[0], tile[1])]).unwrap())
+            .unwrap();
         let read = || gunzipped(&std::fs::read(folder.join(format!("{}.bin", tile[1]))).unwrap()).unwrap();
         let before = read();
         assert!(!mark_water(&dir, &|x, _| x > 50.0, &AtomicBool::new(true), &mut |_| {}).unwrap());

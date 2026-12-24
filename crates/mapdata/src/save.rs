@@ -673,12 +673,7 @@ fn derive_used_truck_stars(avg_total: f32, avg_permanent: f32, odometer_km: u32)
     score.clamp(1, 5) as u8
 }
 
-fn parse_part_wear_fields(
-    u: &Unit,
-    target: &Unit,
-    damage_keys: &[&str],
-    perm_keys: &[&str],
-) -> PartWear {
+fn parse_part_wear_fields(u: &Unit, target: &Unit, damage_keys: &[&str], perm_keys: &[&str]) -> PartWear {
     let mut part = PartWear::default();
     for k in damage_keys {
         if let Some(v) = u.get(k).or_else(|| target.get(k)).and_then(parse_f32) {
@@ -699,17 +694,17 @@ fn parse_used_trucks(units: &[Unit], by_name: &HashMap<&str, &Unit>) -> (Vec<Use
 
     let assortment_units: Vec<&Unit> = units
         .iter()
-        .filter(|u| matches!(u.class.as_str(), "used_vehicle_assortment" | "used_truck_assortment")
-            || u.class.contains("used_vehicle_assortment")
-            || u.class.contains("used_truck_assortment"))
+        .filter(|u| {
+            matches!(u.class.as_str(), "used_vehicle_assortment" | "used_truck_assortment")
+                || u.class.contains("used_vehicle_assortment")
+                || u.class.contains("used_truck_assortment")
+        })
         .collect();
 
     let next_generation_game_time = assortment_units
         .iter()
         .find_map(|u| {
-            u.get("next_generation_game_time")
-                .or_else(|| u.get("next_refresh_game_time"))
-                .and_then(parse_u32)
+            u.get("next_generation_game_time").or_else(|| u.get("next_refresh_game_time")).and_then(parse_u32)
         })
         .or_else(|| economy.and_then(|u| u.get("next_used_vehicle_generation_time")).and_then(parse_u32));
 
@@ -717,10 +712,7 @@ fn parse_used_trucks(units: &[Unit], by_name: &HashMap<&str, &Unit>) -> (Vec<Use
     let mut offer_units: Vec<&Unit> = Vec::new();
 
     for u in units.iter().filter(|u| {
-        matches!(
-            u.class.as_str(),
-            "used_vehicle_offer" | "used_truck_offer" | "used_vehicle" | "used_truck"
-        )
+        matches!(u.class.as_str(), "used_vehicle_offer" | "used_truck_offer" | "used_vehicle" | "used_truck")
     }) {
         if seen_offer_names.insert(u.name.as_str()) {
             offer_units.push(u);
@@ -729,7 +721,9 @@ fn parse_used_trucks(units: &[Unit], by_name: &HashMap<&str, &Unit>) -> (Vec<Use
 
     // Collect referenced offers from `used_vehicle_assortment`, `economy`, or any `used_vehicle*` container.
     for container in assortment_units.into_iter().chain(
-        units.iter().filter(|u| u.class.contains("used_vehicle") || u.class.contains("used_truck") || u.class == "economy"),
+        units
+            .iter()
+            .filter(|u| u.class.contains("used_vehicle") || u.class.contains("used_truck") || u.class == "economy"),
     ) {
         for key in ["used_vehicles", "used_trucks", "offers", "trucks", "vehicles"] {
             for r in container.all(key).filter(|v| is_ref(v)) {
@@ -744,10 +738,7 @@ fn parse_used_trucks(units: &[Unit], by_name: &HashMap<&str, &Unit>) -> (Vec<Use
 
     let mut used_trucks = Vec::new();
     for u in &offer_units {
-        let vehicle_unit = u
-            .get("vehicle")
-            .or_else(|| u.get("truck"))
-            .and_then(|vid| by_name.get(vid).copied());
+        let vehicle_unit = u.get("vehicle").or_else(|| u.get("truck")).and_then(|vid| by_name.get(vid).copied());
         let target = vehicle_unit.unwrap_or(u);
 
         let mut accessory_paths: Vec<String> = Vec::new();
@@ -802,21 +793,15 @@ fn parse_used_trucks(units: &[Unit], by_name: &HashMap<&str, &Unit>) -> (Vec<Use
             .or_else(|| accessory_paths.iter().find_map(|p| truck_model_from_data_path(p)))
             .unwrap_or_default();
 
-        let price = u
-            .get("price")
-            .or_else(|| u.get("offer_price"))
-            .or_else(|| u.get("value"))
-            .and_then(parse_i64)
-            .unwrap_or(0);
+        let price =
+            u.get("price").or_else(|| u.get("offer_price")).or_else(|| u.get("value")).and_then(parse_i64).unwrap_or(0);
         if model.is_empty() && price <= 0 {
             continue;
         }
 
         let base_odometer = u.get("odometer").or_else(|| target.get("odometer")).and_then(parse_u32).unwrap_or(0);
-        let integrity_odometer_km = u
-            .get("integrity_odometer")
-            .or_else(|| target.get("integrity_odometer"))
-            .and_then(parse_u32);
+        let integrity_odometer_km =
+            u.get("integrity_odometer").or_else(|| target.get("integrity_odometer")).and_then(parse_u32);
         let odometer_km = integrity_odometer_km.unwrap_or(base_odometer).max(base_odometer);
 
         // Merge flat component wear fields from the offer / vehicle unit (ETS2/ATS 1.49–1.54+ conventions).
@@ -862,12 +847,8 @@ fn parse_used_trucks(units: &[Unit], by_name: &HashMap<&str, &Unit>) -> (Vec<Use
         breakdown.wheels.merge_damage(wheels_flat.damage);
         breakdown.wheels.merge_permanent(wheels_flat.permanent);
 
-        let top_damage = u
-            .get("wear")
-            .or_else(|| target.get("wear"))
-            .and_then(parse_f32)
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0);
+        let top_damage =
+            u.get("wear").or_else(|| target.get("wear")).and_then(parse_f32).unwrap_or(0.0).clamp(0.0, 1.0);
         let top_permanent = ["wear_unfixable", "wear_permanent", "permanent_wear"]
             .iter()
             .filter_map(|k| u.get(k).or_else(|| target.get(k)).and_then(parse_f32))
@@ -877,11 +858,8 @@ fn parse_used_trucks(units: &[Unit], by_name: &HashMap<&str, &Unit>) -> (Vec<Use
         let wear = breakdown.max_damage().max(top_damage).clamp(0.0, 1.0);
         let permanent_wear = breakdown.max_permanent().max(top_permanent).clamp(0.0, 1.0);
 
-        let avg_total = if breakdown.avg_total() > 0.0 {
-            breakdown.avg_total()
-        } else {
-            (wear + permanent_wear).clamp(0.0, 1.0)
-        };
+        let avg_total =
+            if breakdown.avg_total() > 0.0 { breakdown.avg_total() } else { (wear + permanent_wear).clamp(0.0, 1.0) };
         let avg_perm = if breakdown.avg_permanent() > 0.0 { breakdown.avg_permanent() } else { permanent_wear };
 
         let explicit_stars = ["stars", "rating", "offer_rating", "condition_stars"]
@@ -927,7 +905,11 @@ fn parse_used_trucks(units: &[Unit], by_name: &HashMap<&str, &Unit>) -> (Vec<Use
             })
             .collect();
         if !suspicious.is_empty() {
-            Some(format!("found {} used-related unit(s) with 0 parsed offers: {}", suspicious.len(), suspicious.join("; ")))
+            Some(format!(
+                "found {} used-related unit(s) with 0 parsed offers: {}",
+                suspicious.len(),
+                suspicious.join("; ")
+            ))
         } else {
             None
         }
@@ -935,10 +917,7 @@ fn parse_used_trucks(units: &[Unit], by_name: &HashMap<&str, &Unit>) -> (Vec<Use
         None
     };
 
-    (
-        used_trucks,
-        UsedTruckMarketMeta { save_game_time, next_generation_game_time, diagnostic },
-    )
+    (used_trucks, UsedTruckMarketMeta { save_game_time, next_generation_game_time, diagnostic })
 }
 
 fn parse_u64(value: &str) -> Option<u64> {

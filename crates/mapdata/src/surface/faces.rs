@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 
 use crate::buildings::{unseen_material, visible_pieces};
 use crate::files::GameFiles;
@@ -28,17 +28,16 @@ pub struct Material {
 /// Materials read once each: models share them.
 #[derive(Default)]
 pub struct Materials {
-    known: Mutex<HashMap<String, Arc<Material>>>,
+    known: RwLock<HashMap<String, Arc<Material>>>,
 }
 
 impl Materials {
     pub fn get(&self, files: &GameFiles, path: &str) -> Arc<Material> {
-        if let Some(known) = self.known.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+        if let Some(known) = self.known.read().unwrap_or_else(|e| e.into_inner()).get(path) {
             return known.clone();
         }
         let read = Arc::new(read_material(files, path));
-        self.known.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_owned(), read.clone());
-        read
+        self.known.write().unwrap_or_else(|e| e.into_inner()).entry(path.to_owned()).or_insert(read).clone()
     }
 }
 

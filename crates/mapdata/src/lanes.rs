@@ -395,7 +395,16 @@ mod tests {
     use crate::prefab::{NavCurve, PrefabNode};
 
     fn node(position: Point, direction: Point, curves_in: Vec<usize>, curves_out: Vec<usize>) -> PrefabNode {
-        PrefabNode { height: 0.0, position, direction, rise: 0.0, lanes: 0, curves_in, curves_out, terrain_points: Vec::new() }
+        PrefabNode {
+            height: 0.0,
+            position,
+            direction,
+            rise: 0.0,
+            lanes: 0,
+            curves_in,
+            curves_out,
+            terrain_points: Vec::new(),
+        }
     }
 
     fn lane(start: Point, end: Point, next: Vec<usize>) -> NavCurve {
@@ -494,7 +503,10 @@ mod tests {
         let road = [-7.75, -3.25, 3.25, 7.75];
         assert_eq!(carriageways_of(&road), None);
         assert_eq!(directions_of(&road), Some(Carriageways { left: -5.5, left_lanes: 2, right: 5.5, right_lanes: 2 }));
-        assert_eq!(directions_of(&[-2.25, 2.25]), Some(Carriageways { left: -2.25, left_lanes: 1, right: 2.25, right_lanes: 1 }));
+        assert_eq!(
+            directions_of(&[-2.25, 2.25]),
+            Some(Carriageways { left: -2.25, left_lanes: 1, right: 2.25, right_lanes: 1 })
+        );
         assert_eq!(directions_of(&[2.25, 6.75]), None);
         assert_eq!(carriageways_of(&[-2.25, 2.25]), None);
         assert_eq!(carriageways_of(&[-2.25, 2.25, 6.75]), None);

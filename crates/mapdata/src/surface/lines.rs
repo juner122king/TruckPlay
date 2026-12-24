@@ -348,7 +348,9 @@ mod tests {
     }
 
     fn road(z: f64, y: f64, across: bool) -> Vec<[f64; 3]> {
-        (0..30).map(|i| if across { [50.0, y, -60.0 + 4.0 * f64::from(i)] } else { [-30.0 + 8.0 * f64::from(i), y, z] }).collect()
+        (0..30)
+            .map(|i| if across { [50.0, y, -60.0 + 4.0 * f64::from(i)] } else { [-30.0 + 8.0 * f64::from(i), y, z] })
+            .collect()
     }
 
     #[test]
@@ -366,13 +368,7 @@ mod tests {
 
     #[test]
     fn road_features_encode_drivable_metadata_only_at_detailed_zooms() {
-        let ramp = RoadLine::junction_with_lanes(
-            vec![[0.0, 0.0], [0.0, -50.0]],
-            RoadClass::Motorway,
-            1,
-            4.5,
-            true,
-        );
+        let ramp = RoadLine::junction_with_lanes(vec![[0.0, 0.0], [0.0, -50.0]], RoadClass::Motorway, 1, 4.5, true);
         let features = road_features(vec![ramp]);
         assert_eq!(features.len(), 2);
         let detailed = features.iter().find(|f| f.minzoom > GENERAL_ROADS_ZOOM).unwrap();

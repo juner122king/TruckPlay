@@ -3,92 +3,20 @@
 //! on the standard output; anything that ends it unasked (a panic, a native crash, memory that couldn't be had) on
 //! the standard error, which WestPlay keeps in its log.
 //!
-//! Its memory allocator is chosen as it starts, before anything is allocated ([`Chosen`]): mimalloc when WestPlay
-//! asks for a faster build (`WESTPLAY_MAP_ALLOCATOR=mimalloc`), Windows' own otherwise. A process keeps the one it
-//! started with: memory one allocator gave is only ever handed back to it.
+//! Uses `mimalloc` directly as its global allocator to eliminate multi-threaded allocation contention across build
+//! workers without per-allocation runtime dispatch overhead.
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::fmt::Write as _;
 use std::io::{BufRead, Write};
-use std::sync::atomic::{AtomicU8, Ordering};
 
-use westplay_setup::map_builder::{self, ALLOCATOR_VARIABLE, Failure, MIMALLOC, Request, Said};
+use westplay_setup::map_builder::{self, Failure, Request, Said};
 use westplay_shared::crash;
 use windows::Win32::Storage::FileSystem::{FlushFileBuffers, WriteFile};
 use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
 use windows::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
-use windows::Win32::System::Environment::GetEnvironmentVariableW;
-use windows::core::PCWSTR;
 
 #[global_allocator]
-static ALLOCATOR: Chosen = Chosen;
-
-/// The allocator this process was started with: 0 not chosen yet, 1 Windows', 2 mimalloc.
-static CHOSEN: AtomicU8 = AtomicU8::new(0);
-
-/// Windows' allocator or mimalloc, as the process was started ([`ALLOCATOR_VARIABLE`]), the same for its whole life.
-struct Chosen;
-
-impl Chosen {
-    #[inline]
-    fn mimalloc() -> bool {
-        // Default to mimalloc in both normal and fast builds: cuts multi-threaded allocation contention
-        // drastically (e.g. building models 50 s -> 6 s) while the short-lived child process returns all
-        // pages to the OS on exit.
-        let chosen = match CHOSEN.load(Ordering::Acquire) {
-            0 => {
-                let _ = variable_is(ALLOCATOR_VARIABLE, MIMALLOC);
-                CHOSEN.store(2, Ordering::Release);
-                2
-            }
-            chosen => chosen,
-        };
-        chosen == 2
-    }
-}
-
-/// Whether the environment variable `name` is `value`, read with no memory allocated (the allocator isn't chosen
-/// yet when it's read).
-fn variable_is(name: &str, value: &str) -> bool {
-    let mut wide_name = [0u16; 64];
-    for (at, unit) in name.encode_utf16().take(63).enumerate() {
-        wide_name[at] = unit;
-    }
-    let mut found = [0u16; 64];
-    // SAFETY: `wide_name` is nul-terminated (one unit at least left 0), and `found` a local the call writes into.
-    let length = unsafe { GetEnvironmentVariableW(PCWSTR(wide_name.as_ptr()), Some(&mut found)) } as usize;
-    length < found.len() && found[..length].iter().copied().eq(value.encode_utf16())
-}
-
-// SAFETY: every call goes to the one allocator chosen before the first allocation and kept after, so memory is only
-// ever handed back to the allocator that gave it; each is a sound GlobalAlloc, called with the caller's arguments.
-unsafe impl GlobalAlloc for Chosen {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: as GlobalAlloc's contract, passed on.
-        unsafe { if Self::mimalloc() { mimalloc::MiMalloc.alloc(layout) } else { System.alloc(layout) } }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: as GlobalAlloc's contract, passed on.
-        unsafe { if Self::mimalloc() { mimalloc::MiMalloc.alloc_zeroed(layout) } else { System.alloc_zeroed(layout) } }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: as GlobalAlloc's contract, passed on to the allocator that gave `ptr`.
-        unsafe { if Self::mimalloc() { mimalloc::MiMalloc.dealloc(ptr, layout) } else { System.dealloc(ptr, layout) } }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        // SAFETY: as GlobalAlloc's contract, passed on to the allocator that gave `ptr`.
-        unsafe {
-            if Self::mimalloc() {
-                mimalloc::MiMalloc.realloc(ptr, layout, new_size)
-            } else {
-                System.realloc(ptr, layout, new_size)
-            }
-        }
-    }
-}
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// The build's latest panic of its own, its message and where (`at file:line`): a panic on a build's thread panics the
 /// thread waiting on it too, whose payload ("a scoped thread panicked") is all `catch_unwind` gets, and said nothing of
@@ -224,20 +152,6 @@ unsafe extern "system" fn on_crash(info: *const EXCEPTION_POINTERS) -> i32 {
         }
     }
     CONTINUE_SEARCH
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_a_variable_without_memory() {
-        // SAFETY: the test's own process, its variables set before anything reads them here.
-        unsafe { std::env::set_var("WESTPLAY_TEST_VARIABLE", "mimalloc") };
-        assert!(variable_is("WESTPLAY_TEST_VARIABLE", "mimalloc"));
-        assert!(!variable_is("WESTPLAY_TEST_VARIABLE", "mimallo"));
-        assert!(!variable_is("WESTPLAY_TEST_MISSING", "mimalloc"));
-    }
 }
 
 #[cfg(test)]

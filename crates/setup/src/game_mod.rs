@@ -18,6 +18,7 @@
 //! The mod is a zip, as `.scs` mods may be. (Ported from the Python script that built it before, and checked
 //! against it: the same patch byte for byte, and the same mod from the same game.)
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -300,6 +301,13 @@ impl std::fmt::Display for BuildError {
 
 impl std::error::Error for BuildError {}
 
+/// Entry to deflate into the generated `.scs` zip archive. `TransparentDds` streams its DX10 header and
+/// zero pixel rows straight into the compressor without allocating a multi-megabyte heap buffer.
+pub(crate) enum ZipEntry {
+    Bytes(Vec<u8>),
+    TransparentDds { width: u32, height: u32 },
+}
+
 /// The mod built from `game` (the installed game, mounted), as the bytes of its `.scs` file; the tablet at the
 /// game's trucks' slots for it and at `mod_trucks` (the installed mods': `tablet::mod_trucks`); the cab's mark in the
 /// dashboard scripts of `cab_marks` (`cab_mark::for_tablet`). Nothing of a mod's (owner 2026-11-16: WestPlay works on
@@ -309,21 +317,52 @@ pub fn build(
     mod_trucks: &[crate::tablet::Spot],
     cab_marks: &cab_mark::Marks,
 ) -> Result<(Vec<u8>, Built), BuildError> {
-    let mut files: Vec<(String, Vec<u8>)> = vec![
-        ("manifest.sii".into(), manifest().into_bytes()),
-        ("description.txt".into(), b"WestPlay screens. Requires the WestPlay app and plugin.\n".to_vec()),
-    ];
+    build_with_discovered(game, None, mod_trucks, cab_marks, None)
+}
+
+/// [`build`] reusing optional pre-scanned vanilla tablet spots (`own_trucks`) and pre-discovered full-LCD
+/// clusters (`discovered_clusters`), avoiding duplicate scans across `game_screens_current` and `build`.
+pub fn build_with_discovered(
+    game: &GameFiles,
+    own_trucks: Option<&[crate::tablet::Spot]>,
+    mod_trucks: &[crate::tablet::Spot],
+    cab_marks: &cab_mark::Marks,
+    discovered_clusters: Option<crate::cluster_mod::Discovered>,
+) -> Result<(Vec<u8>, Built), BuildError> {
+    let mut files: BTreeMap<String, ZipEntry> = BTreeMap::new();
+    files.insert("manifest.sii".into(), ZipEntry::Bytes(manifest().into_bytes()));
+    files.insert(
+        "description.txt".into(),
+        ZipEntry::Bytes(b"WestPlay screens. Requires the WestPlay app and plugin.\n".to_vec()),
+    );
     let mut built = Built::default();
+    let add_layout_assets = |files: &mut BTreeMap<String, ZipEntry>, texture: &str, rows: u32| {
+        files.insert(format!("{SCREEN_DIR}/{texture}.mat"), ZipEntry::Bytes(material(texture).into_bytes()));
+        files.insert(
+            format!("{SCREEN_DIR}/{texture}.tobj"),
+            ZipEntry::Bytes(tobj(&format!("/{SCREEN_DIR}/{texture}.dds"))),
+        );
+        files.insert(
+            format!("{SCREEN_DIR}/{texture}.dds"),
+            ZipEntry::TransparentDds { width: SCREEN_WIDTH, height: rows },
+        );
+    };
+    let insert_bytes = |files: &mut BTreeMap<String, ZipEntry>, items: Vec<(String, Vec<u8>)>| {
+        for (path, bytes) in items {
+            files.insert(path, ZipEntry::Bytes(bytes));
+        }
+    };
     for (index, layout) in screen_layouts().iter().enumerate() {
         let texture = texture_name(layout);
         let rows = ScreenLayout::texture_height(index);
-        files.push((format!("{SCREEN_DIR}/{texture}.mat"), material(&texture).into_bytes()));
-        files.push((format!("{SCREEN_DIR}/{texture}.tobj"), tobj(&format!("/{SCREEN_DIR}/{texture}.dds"))));
-        files.push((format!("{SCREEN_DIR}/{texture}.dds"), transparent_dds(SCREEN_WIDTH, rows)));
         // WestPlay's tablet: its model shows the texture (no script draws it), whole or missing.
         if layout.id == TABLET {
             let screen = format!("/{SCREEN_DIR}/{texture}.tobj");
-            let trucks = crate::tablet::trucks(game).map(|own| {
+            let own = match own_trucks {
+                Some(spots) => Ok(spots.to_vec()),
+                None => crate::tablet::trucks(game),
+            };
+            let trucks = own.map(|own| {
                 let all: std::collections::BTreeSet<crate::tablet::Spot> =
                     own.into_iter().chain(mod_trucks.iter().cloned()).collect();
                 all.into_iter().collect::<Vec<_>>()
@@ -335,7 +374,8 @@ pub fn build(
             });
             match made {
                 Ok(tablet) => {
-                    files.extend(tablet);
+                    add_layout_assets(&mut files, &texture, rows);
+                    insert_bytes(&mut files, tablet);
                     built.patched.push(layout.id);
                 }
                 Err(_) => built.missing.push(layout.id),
@@ -347,7 +387,8 @@ pub fn build(
             match layout.gps_scripts {
                 [script] => match own_screen_files(game, own, script, &texture, rows) {
                     Ok(own_files) => {
-                        files.extend(own_files);
+                        add_layout_assets(&mut files, &texture, rows);
+                        insert_bytes(&mut files, own_files);
                         built.patched.push(layout.id);
                     }
                     Err(_) => built.missing.push(layout.id),
@@ -356,29 +397,37 @@ pub fn build(
             }
             continue;
         }
-        // Each of its scripts the game has (a layout whose scripts it has none of is missing).
+        // Each of its scripts the game has (a layout whose scripts it has none of is missing — skip packing its DDS).
         let scripts = game_screen_scripts(game, index)?;
         if scripts.is_empty() {
             built.missing.push(layout.id);
         } else {
-            files.extend(scripts);
+            add_layout_assets(&mut files, &texture, rows);
+            insert_bytes(&mut files, scripts);
             built.patched.push(layout.id);
         }
     }
     // The cab's mark: its texture, fully transparent, and the dashboard scripts with it, listed.
     let mark = cab_mark::TEXTURE;
-    files.push((format!("{SCREEN_DIR}/{mark}.mat"), material(mark).into_bytes()));
-    files.push((format!("{SCREEN_DIR}/{mark}.tobj"), tobj(&format!("/{SCREEN_DIR}/{mark}.dds"))));
-    files.push((format!("{SCREEN_DIR}/{mark}.dds"), transparent_dds(CAB_MARK_WIDTH, CAB_MARK_HEIGHT)));
+    files.insert(format!("{SCREEN_DIR}/{mark}.mat"), ZipEntry::Bytes(material(mark).into_bytes()));
+    files.insert(format!("{SCREEN_DIR}/{mark}.tobj"), ZipEntry::Bytes(tobj(&format!("/{SCREEN_DIR}/{mark}.dds"))));
+    files.insert(
+        format!("{SCREEN_DIR}/{mark}.dds"),
+        ZipEntry::TransparentDds { width: CAB_MARK_WIDTH, height: CAB_MARK_HEIGHT },
+    );
     // The parking camera's mark (in the GPS scripts with a camera): its texture, fully transparent.
     let parking = PARKING_MARK;
-    files.push((format!("{SCREEN_DIR}/{parking}.mat"), material(parking).into_bytes()));
-    files.push((format!("{SCREEN_DIR}/{parking}.tobj"), tobj(&format!("/{SCREEN_DIR}/{parking}.dds"))));
-    files.push((format!("{SCREEN_DIR}/{parking}.dds"), transparent_dds(PARKING_MARK_WIDTH, PARKING_MARK_HEIGHT)));
-    files.push((cab_mark::LIST.to_owned(), cab_marks.list().into_bytes()));
+    files.insert(format!("{SCREEN_DIR}/{parking}.mat"), ZipEntry::Bytes(material(parking).into_bytes()));
+    files
+        .insert(format!("{SCREEN_DIR}/{parking}.tobj"), ZipEntry::Bytes(tobj(&format!("/{SCREEN_DIR}/{parking}.dds"))));
+    files.insert(
+        format!("{SCREEN_DIR}/{parking}.dds"),
+        ZipEntry::TransparentDds { width: PARKING_MARK_WIDTH, height: PARKING_MARK_HEIGHT },
+    );
+    files.insert(cab_mark::LIST.to_owned(), ZipEntry::Bytes(cab_marks.list().into_bytes()));
     // Discover all vanilla full-LCD digital instrument clusters and compose them cleanly with cab marks so no
     // dashboard script is ever emitted twice in the archive.
-    let clusters = crate::cluster_mod::discover(game);
+    let clusters = discovered_clusters.unwrap_or_else(|| crate::cluster_mod::discover(game));
     let cluster_paths: std::collections::BTreeSet<String> =
         clusters.scripts.iter().map(|(path, _)| path.clone()).collect();
     let cab_mark_paths: std::collections::BTreeSet<&str> =
@@ -389,9 +438,11 @@ pub fn build(
         } else {
             script.clone()
         };
-        files.push((path.clone(), merged.into_bytes()));
+        files.insert(path.clone(), ZipEntry::Bytes(merged.into_bytes()));
     }
-    files.extend(clusters.asset_files());
+    for (path, entry) in clusters.asset_entries() {
+        files.insert(path, entry);
+    }
     for (path, bytes) in &cab_marks.scripts {
         if !cluster_paths.contains(path) {
             let patched = std::str::from_utf8(bytes)
@@ -399,7 +450,7 @@ pub fn build(
                 .and_then(|text| crate::cluster_mod::patch_page_markers(text).ok())
                 .filter(|(_, count)| *count >= 2)
                 .map(|(text, _)| text.into_bytes());
-            files.push((path.clone(), patched.unwrap_or_else(|| bytes.clone())));
+            files.insert(path.clone(), ZipEntry::Bytes(patched.unwrap_or_else(|| bytes.clone())));
         }
     }
     built.cab_marks = cab_marks.scripts.len();
@@ -407,12 +458,14 @@ pub fn build(
     // The 7" screen at a size it shows sharp, if its interiors are as read (else the game's size stays, and
     // the build says why).
     match sharp_screen_files(game) {
-        Ok(sharp) => files.extend(sharp),
+        Ok(sharp) => insert_bytes(&mut files, sharp),
         Err(why) => built.not_sharp = Some(why),
     }
     for path in SHARP_SCREENS {
         match sharp_screens_file(game, path) {
-            Ok(Some(sharp)) => files.push(((*path).to_owned(), sharp)),
+            Ok(Some(sharp)) => {
+                files.insert((*path).to_owned(), ZipEntry::Bytes(sharp));
+            }
             Ok(None) => {}
             Err(why) => {
                 built.not_sharp.get_or_insert(why);
@@ -421,12 +474,11 @@ pub fn build(
     }
     // The coaches' screens drawn sharp, where their screens are WestPlay's.
     let (sized, why) = bus_screens_files(game, &built.patched);
-    files.extend(sized);
+    insert_bytes(&mut files, sized);
     if let Some(why) = why {
         built.not_sharp.get_or_insert(why);
     }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok((zip(&files), built))
+    Ok((zip_entries(&files), built))
 }
 
 /// The layout at `index`'s GPS scripts as the mod has them, of a screen the game draws itself (not the tablet, a mod
@@ -486,6 +538,17 @@ fn bus_screens_files(game: &GameFiles, patched: &[&str]) -> (Vec<(String, Vec<u8
 /// the mod was made (a player's Coaches DLC, 2026-11-15: the coaches showed the game's navigation), or a game update
 /// changes a script.
 pub fn game_screens_current(game: &GameFiles, built: &Path) -> bool {
+    let clusters = crate::cluster_mod::discover(game);
+    game_screens_current_with_clusters(game, built, &clusters)
+}
+
+/// [`game_screens_current`] using pre-discovered full-LCD cluster layouts so a rebuild can reuse the same
+/// discovery result without scanning all vehicle interiors twice.
+pub fn game_screens_current_with_clusters(
+    game: &GameFiles,
+    built: &Path,
+    clusters: &crate::cluster_mod::Discovered,
+) -> bool {
     let Ok(archive) = Archive::open(built) else { return false };
     let ours = GameFiles::new(vec![Mount::Archive(archive)]);
     let same = |path: &str, bytes: Option<&Vec<u8>>| ours.read(path).ok().flatten().as_ref() == bytes;
@@ -505,7 +568,6 @@ pub fn game_screens_current(game: &GameFiles, built: &Path) -> bool {
     let bus_ok = BUS_SCREENS
         .iter()
         .all(|&(path, _)| same(path, sized.iter().find(|(at, _)| at == path).map(|(_, bytes)| bytes)));
-    let clusters = crate::cluster_mod::discover(game);
     let cluster_manifest = clusters.manifest().into_bytes();
     bus_ok && same(crate::cluster_mod::MANIFEST, Some(&cluster_manifest))
 }
@@ -562,15 +624,7 @@ pub(crate) fn tobj(dds_path: &str) -> Vec<u8> {
     bytes
 }
 
-/// A fully transparent `width` x `height` texture: a DDS with a DX10 header, B8G8R8A8_UNORM_SRGB (91), the
-/// format the plugin copies WestPlay's frames into.
-pub(crate) fn transparent_dds(width: u32, height: u32) -> Vec<u8> {
-    screen_dds(width, height, &vec![0; (width * height * 4) as usize])
-}
-
-/// A `width` x `height` texture of `pixels` (blue, green, red, alpha each, row by row), laid out as the screens'
-/// ([`transparent_dds`]).
-pub(crate) fn screen_dds(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+fn dds_header(width: u32, height: u32) -> [u8; 148] {
     let mut header = [0u8; 148];
     header[0..4].copy_from_slice(b"DDS ");
     for (at, value) in [(4, 124u32), (8, 0x1007), (12, height), (16, width), (76, 32), (80, 0x4), (108, 0x1000)] {
@@ -580,8 +634,25 @@ pub(crate) fn screen_dds(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
     for (at, value) in [(128, 91u32), (132, 3), (136, 0), (140, 1), (144, 0)] {
         header[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
-    let mut bytes = header.to_vec();
-    bytes.extend(pixels);
+    header
+}
+
+/// A fully transparent `width` x `height` texture: a DDS with a DX10 header, B8G8R8A8_UNORM_SRGB (91), the
+/// format the plugin copies WestPlay's frames into (single allocation).
+pub(crate) fn transparent_dds(width: u32, height: u32) -> Vec<u8> {
+    let pixel_bytes = (width as usize) * (height as usize) * 4;
+    let mut bytes = Vec::with_capacity(148 + pixel_bytes);
+    bytes.extend_from_slice(&dds_header(width, height));
+    bytes.resize(148 + pixel_bytes, 0);
+    bytes
+}
+
+/// A `width` x `height` texture of `pixels` (blue, green, red, alpha each, row by row), laid out as the screens'
+/// ([`transparent_dds`]).
+pub(crate) fn screen_dds(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(148 + pixels.len());
+    bytes.extend_from_slice(&dds_header(width, height));
+    bytes.extend_from_slice(pixels);
     bytes
 }
 
@@ -641,77 +712,29 @@ fn field<'a>(lines: &[&'a str], block: &Block, name: &str) -> Option<&'a str> {
 /// screen's bottom edge (2026-11-03). The rest of the script stays as it is.
 pub fn patch_gps_script(text: &str, texture: &str, shown: Option<&ShownPart>, rows: u32) -> Result<String, String> {
     let lifted = lift_parking_camera(text)?;
-    let text = lifted.as_str();
-    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let lines: Vec<&str> = text.split(newline).collect();
-    let blocks = blocks(&lines);
-    let group = blocks
-        .iter()
-        .find(|block| block.kind == "ui::group" && field(&lines, block, "id") == Some(SCREEN_ON_GROUP))
-        .ok_or("no group with id 100")?;
-    let count: usize =
-        field(&lines, group, "my_children").unwrap_or("0").parse().map_err(|_| "my_children isn't a count")?;
-    let coord = |name| field(&lines, group, name).ok_or_else(|| format!("the group has no {name}"));
-    let number = |text: &str| text.parse::<f64>().map_err(|_| format!("the group's coordinate {text}"));
-    let (l, r, t, b) =
-        (number(coord("coords_l")?)?, number(coord("coords_r")?)?, number(coord("coords_t")?)?, number(coord("coords_b")?)?);
+    let newline = if lifted.contains("\r\n") { "\r\n" } else { "\n" };
+    let (group_name, camera_name) = {
+        let lines: Vec<&str> = lifted.split(newline).collect();
+        let blocks = blocks(&lines);
+        let group = blocks
+            .iter()
+            .find(|block| block.kind == "ui::group" && field(&lines, block, "id") == Some(SCREEN_ON_GROUP))
+            .ok_or("no group with id 100")?;
+        let camera = parking_camera(&lines, &blocks).map(|c| c.name.to_owned());
+        (group.name.to_owned(), camera)
+    };
     let whole = ShownPart { left: 0.0, right: 1.0, top: 0.0, bottom: 1.0 };
     let part = shown.unwrap_or(&whole);
-    // Its coordinates go up the screen: the top is the larger. The frame's rows on the part, the texture's
-    // reaching below it by its extra rows.
-    let (top, bottom) = (t - (t - b) * part.top, t - (t - b) * part.bottom);
-    let bottom = top - (top - bottom) * f64::from(rows) / f64::from(SCREEN_HEIGHT);
-    let at = |value: f64| format!("{}", value.round() as i64);
-    let (left, right, top, bottom) = (at(l + (r - l) * part.left), at(l + (r - l) * part.right), at(top), at(bottom));
-    let element = "_nameless.westplay.screen";
-
-    let mut body = Vec::new();
-    for line in &lines[group.start + 1..group.end] {
-        let trimmed = line.trim();
-        let line = if trimmed.starts_with("my_children:") {
-            format!(" my_children: {}", count + 1)
-        } else {
-            (*line).to_owned()
-        };
-        let after = if count == 0 {
-            trimmed.starts_with("my_children:")
-        } else {
-            trimmed.starts_with(&format!("my_children[{}]:", count - 1))
-        };
-        body.push(line);
-        if after {
-            body.push(format!(" my_children[{count}]: {element}"));
-        }
-    }
-    let screen = [
-        String::new(),
-        format!("ui::text : {element} {{"),
-        format!(" text: \"<img src=/{SCREEN_DIR}/{texture}.mat xscale=stretch yscale=stretch>\""),
-        format!(" coords_l: {left}"),
-        format!(" coords_r: {right}"),
-        format!(" coords_t: {top}"),
-        format!(" coords_b: {bottom}"),
-        " area_l: 1".into(),
-        " area_r: 0".into(),
-        " area_t: 0".into(),
-        " area_b: 1".into(),
-        " id: 0".into(),
-        format!(" layer: {SCREEN_LAYER}"),
-        " tab: -1".into(),
-        " pointer: -1".into(),
-        format!(" my_parent: {}", group.name),
-        "}".into(),
-    ];
-    let last_end = blocks.last().map(|block| block.end).ok_or("no blocks")?;
-    let mut patched: Vec<String> = lines[..=group.start].iter().map(|line| (*line).to_owned()).collect();
-    patched.extend(body);
-    patched.extend(lines[group.end..=last_end].iter().map(|line| (*line).to_owned()));
-    patched.extend(screen);
-    patched.extend(lines[last_end + 1..].iter().map(|line| (*line).to_owned()));
-    let patched = patched.join(newline);
+    let patched = add_to(&lifted, &group_name, "_nameless.westplay.screen", texture, |[l, r, t, b]| {
+        // Its coordinates go up the screen: the top is the larger. The frame's rows on the part, the texture's
+        // reaching below it by its extra rows.
+        let (top, bottom) = (t - (t - b) * part.top, t - (t - b) * part.bottom);
+        let bottom = top - (top - bottom) * f64::from(rows) / f64::from(SCREEN_HEIGHT);
+        [l + (r - l) * part.left, l + (r - l) * part.right, top, bottom]
+    })?;
     // The parking camera's mark in its group, drawn with it: the screen under the camera then (no clicks to it).
-    match parking_camera(&lines, &blocks) {
-        Some(camera) => add_to(&patched, camera.name, "_nameless.westplay.parking", PARKING_MARK, mark_corner),
+    match camera_name {
+        Some(camera) => add_to(&patched, &camera, "_nameless.westplay.parking", PARKING_MARK, mark_corner),
         None => Ok(patched),
     }
 }
@@ -903,6 +926,7 @@ pub(crate) fn add_to(
     let lines: Vec<&str> = text.split(newline).collect();
     let blocks = blocks(&lines);
     let window = blocks.iter().find(|block| block.name == parent).ok_or_else(|| format!("no block {parent}"))?;
+    let has_children_field = field(&lines, window, "my_children").is_some();
     let count: usize =
         field(&lines, window, "my_children").unwrap_or("0").parse().map_err(|_| "my_children isn't a count")?;
     let coord = |name| -> Result<f64, String> {
@@ -914,21 +938,45 @@ pub(crate) fn add_to(
     let at = |value: f64| format!("{}", value.round() as i64);
 
     let mut body = Vec::new();
-    for line in &lines[window.start + 1..window.end] {
-        let trimmed = line.trim();
-        let line = if trimmed.starts_with("my_children:") {
-            format!(" my_children: {}", count + 1)
-        } else {
-            (*line).to_owned()
-        };
-        let after = if count == 0 {
-            trimmed.starts_with("my_children:")
-        } else {
-            trimmed.starts_with(&format!("my_children[{}]:", count - 1))
-        };
-        body.push(line);
-        if after {
-            body.push(format!(" my_children[{count}]: {element}"));
+    let mut inserted_child = false;
+    if has_children_field {
+        let last_child_prefix = (count > 0).then(|| format!("my_children[{}]:", count - 1));
+        for line in &lines[window.start + 1..window.end] {
+            let trimmed = line.trim();
+            let line = if trimmed.starts_with("my_children:") {
+                format!(" my_children: {}", count + 1)
+            } else {
+                (*line).to_owned()
+            };
+            let after = match &last_child_prefix {
+                None => trimmed.starts_with("my_children:"),
+                Some(prefix) => trimmed.starts_with(prefix),
+            };
+            body.push(line);
+            if after {
+                body.push(format!(" my_children[{count}]: {element}"));
+                inserted_child = true;
+            }
+        }
+        if !inserted_child {
+            return Err(format!(
+                "block {parent} has my_children: {count} without my_children[{}]",
+                count.saturating_sub(1)
+            ));
+        }
+    } else {
+        for line in &lines[window.start + 1..window.end] {
+            let trimmed = line.trim();
+            if !inserted_child && trimmed.starts_with("my_parent:") {
+                body.push(" my_children: 1".to_owned());
+                body.push(format!(" my_children[0]: {element}"));
+                inserted_child = true;
+            }
+            body.push((*line).to_owned());
+        }
+        if !inserted_child {
+            body.push(" my_children: 1".to_owned());
+            body.push(format!(" my_children[0]: {element}"));
         }
     }
     let image = [
@@ -960,14 +1008,43 @@ pub(crate) fn add_to(
 }
 
 /// A zip of `files` (path, contents), deflated, as the game reads `.scs` mods.
+#[cfg(test)]
 pub(crate) fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let entries: BTreeMap<String, ZipEntry> =
+        files.iter().map(|(path, bytes)| (path.clone(), ZipEntry::Bytes(bytes.clone()))).collect();
+    zip_entries(&entries)
+}
+
+/// Deflates `files` into a ZIP archive, streaming [`ZipEntry::TransparentDds`] straight through CRC + Deflate
+/// using a fixed 64 KB zero chunk so transparent textures never allocate multi-megabyte zero buffers.
+fn zip_entries(files: &BTreeMap<String, ZipEntry>) -> Vec<u8> {
+    static ZERO_CHUNK: [u8; 65_536] = [0; 65_536];
     let (mut data, mut directory) = (Vec::new(), Vec::new());
-    for (path, contents) in files {
+    for (path, entry) in files {
         let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-        encoder.write_all(contents).expect("deflating to memory");
-        let packed = encoder.finish().expect("deflating to memory");
         let mut crc = flate2::Crc::new();
-        crc.update(contents);
+        let uncompressed_len: u32 = match entry {
+            ZipEntry::Bytes(contents) => {
+                encoder.write_all(contents).expect("deflating to memory");
+                crc.update(contents);
+                contents.len() as u32
+            }
+            ZipEntry::TransparentDds { width, height } => {
+                let header = dds_header(*width, *height);
+                encoder.write_all(&header).expect("deflating dds header");
+                crc.update(&header);
+                let mut remaining = (*width as usize) * (*height as usize) * 4;
+                let total = header.len() + remaining;
+                while remaining > 0 {
+                    let chunk = &ZERO_CHUNK[..remaining.min(ZERO_CHUNK.len())];
+                    encoder.write_all(chunk).expect("deflating zero pixels");
+                    crc.update(chunk);
+                    remaining -= chunk.len();
+                }
+                total as u32
+            }
+        };
+        let packed = encoder.finish().expect("deflating to memory");
         let local = data.len() as u32;
         // Version 2.0, no flags, deflated, no time.
         let common = |out: &mut Vec<u8>| {
@@ -977,7 +1054,7 @@ pub(crate) fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
             out.extend([0u8; 4]);
             out.extend(crc.sum().to_le_bytes());
             out.extend((packed.len() as u32).to_le_bytes());
-            out.extend((contents.len() as u32).to_le_bytes());
+            out.extend(uncompressed_len.to_le_bytes());
             out.extend((path.len() as u16).to_le_bytes());
             out.extend(0u16.to_le_bytes());
         };
@@ -1446,7 +1523,10 @@ ui::text : _nameless.black {
     fn marks_each_display_of_a_dashboard_that_has_them() {
         let script = "SiiNunit\n{\nui::window : _nameless.wnd {\n my_children: 2\n my_children[0]: _nameless.d1\n my_children[1]: _nameless.small\n coords_l: 0\n coords_r: 1440\n coords_t: 540\n coords_b: 0\n my_parent: null\n}\n\nui::group : _nameless.d1 {\n my_children: 0\n coords_l: 0\n coords_r: 1440\n coords_t: 540\n coords_b: 0\n my_parent: _nameless.wnd\n}\n\nui::group : _nameless.small {\n my_children: 0\n coords_l: 0\n coords_r: 100\n coords_t: 540\n coords_b: 0\n my_parent: _nameless.wnd\n}\n\n}\n";
         let patched = patch_dashboard_script(script, "cab_mark").unwrap();
-        assert!(patched.contains("ui::group : _nameless.d1 {\n my_children: 1\n my_children[0]: _nameless.westplay.cab0\n"), "{patched}");
+        assert!(
+            patched.contains("ui::group : _nameless.d1 {\n my_children: 1\n my_children[0]: _nameless.westplay.cab0\n"),
+            "{patched}"
+        );
         assert!(patched.contains("my_parent: _nameless.d1\n"), "{patched}");
         // Not in a group that covers only part of the window.
         assert!(!patched.contains("my_parent: _nameless.small\n}\n\nui::text"), "{patched}");
@@ -1771,5 +1851,43 @@ ui::text : _nameless.black {
         assert_eq!(archive.read("c.txt").unwrap(), Some(vec![7u8; 5000]));
         drop(archive);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn patch_gps_script_handles_missing_my_children_and_rejects_broken_children_list() {
+        // Group with no `my_children:` field at all: adds both `my_children: 1` and `my_children[0]:`.
+        let no_children = "SiiNunit\n{\nui::window : _nameless.1 {\n my_children: 1\n my_children[0]: _nameless.2\n}\n\nui::group : _nameless.2 {\n coords_l: 0\n coords_r: 800\n coords_t: 480\n coords_b: 0\n id: 100\n my_parent: _nameless.1\n}\n\n}\n";
+        let patched = patch_gps_script(no_children, "screen_generic", None, SCREEN_HEIGHT).unwrap();
+        assert!(
+            patched.contains(" my_children: 1\n my_children[0]: _nameless.westplay.screen\n my_parent: _nameless.1\n"),
+            "{patched}"
+        );
+        assert!(patched.contains("ui::text : _nameless.westplay.screen {"), "{patched}");
+
+        // Group declaring `my_children: 2` while missing `my_children[1]:`: returns an explicit error.
+        let broken = SCRIPT.replace(" my_children[1]: _nameless.4\n", "");
+        assert!(patch_gps_script(&broken, "screen_generic", None, SCREEN_HEIGHT).is_err());
+    }
+
+    #[test]
+    fn build_omits_dds_assets_for_layouts_absent_from_the_game() {
+        let root = std::env::temp_dir().join(format!("westplay-missing-dds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let files = GameFiles::new(vec![Mount::Folder(root.clone())]);
+        let (bytes, built) = build(&files, &[], &cab_mark::Marks::default()).unwrap();
+        assert!(built.missing.contains(&"daf-2021"));
+        assert!(built.missing.contains(&"ford-f150-2023"));
+        let out = root.join("westplay.scs");
+        std::fs::write(&out, bytes).unwrap();
+        let archive = Archive::open(&out).unwrap();
+        assert!(archive.read("material/ui/westplay/screen_daf_2021.dds").unwrap().is_none());
+        assert!(archive.read("material/ui/westplay/screen_ford_f150_2023.dds").unwrap().is_none());
+        // Present window screen (`ob-gps`) still gets its streaming TransparentDds matching exact bytes.
+        let ob_dds = archive.read("material/ui/westplay/screen_ob_gps.dds").unwrap().unwrap();
+        let ob_idx = screen_layouts().iter().position(|l| l.id == "ob-gps").unwrap();
+        assert_eq!(ob_dds, transparent_dds(SCREEN_WIDTH, ScreenLayout::texture_height(ob_idx)));
+        drop(archive);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

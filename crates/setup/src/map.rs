@@ -14,8 +14,10 @@
 //! Players run WestPlay first, for its first setup, then the game; a map to build again (the game updated, a
 //! map mod changed) waits until the game is closed, the cab keeping the map it has meanwhile.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use westplay_mapdata::archive::Archive;
@@ -94,6 +96,16 @@ pub fn folder_for(maps: &Path, game: &Game, profile: &Profile) -> PathBuf {
 
 /// What the map `profile` plays would be built from now.
 pub fn source(game: &Game, profile: &Profile, language: Option<&str>) -> serde_json::Value {
+    source_with_stamps(game, profile, language, input_stamp(game, profile), profile_stamp(&profile.dir))
+}
+
+fn source_with_stamps(
+    game: &Game,
+    profile: &Profile,
+    language: Option<&str>,
+    inputs_stamp: String,
+    profile_written: serde_json::Value,
+) -> serde_json::Value {
     let mods: Vec<_> = profile
         .mods
         .iter()
@@ -106,8 +118,8 @@ pub fn source(game: &Game, profile: &Profile, language: Option<&str>) -> serde_j
         "builder": BUILDER_VERSION,
         "kind": game.kind,
         "installation": normal_path(&game.dir),
-        "inputs": input_stamp(game, profile),
-        "profileWritten": profile_stamp(&profile.dir),
+        "inputs": inputs_stamp,
+        "profileWritten": profile_written,
         "game": game.version.map(|version| version.to_string()),
         "dlcs": game.dlcs,
         "map": profile.map,
@@ -159,7 +171,7 @@ pub fn profile_stamp(dir: &Path) -> serde_json::Value {
             .map(|t| t.as_nanos().to_string())
     )
 }
-pub fn input_stamp(game: &Game, profile: &Profile) -> String {
+fn input_paths(game: &Game, profile: &Profile) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&game.dir)
         .into_iter()
         .flatten()
@@ -170,16 +182,48 @@ pub fn input_stamp(game: &Game, profile: &Profile) -> String {
     paths.sort();
     paths.push(game.dir.join(game.kind.executable()));
     paths.extend(profile.mods.iter().filter_map(|m| m.files.clone()));
-    westplay_mapdata::dependencies::input_stamp(&paths)
+    paths
 }
+
+pub fn input_stamp(game: &Game, profile: &Profile) -> String {
+    westplay_mapdata::dependencies::input_stamp(&input_paths(game, profile))
+}
+
+type GuardCacheKey = (PathBuf, u64, Option<SystemTime>);
+
+/// Reads ATS DLC guard strings from `amtrucks.exe`, cached by `(path, len, mtime)` so repeated cache checks
+/// and builds do not re-read the ~50 MB executable on every invocation.
+pub fn ats_dlc_guards(game: &Game) -> Option<Vec<String>> {
+    if game.kind != game::Kind::Ats {
+        return None;
+    }
+    let exe_path = game.dir.join(game.kind.executable());
+    let meta = std::fs::metadata(&exe_path).ok()?;
+    let key: GuardCacheKey = (exe_path.clone(), meta.len(), meta.modified().ok());
+    static CACHE: OnceLock<Mutex<HashMap<GuardCacheKey, Option<Vec<String>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return cached.clone();
+    }
+    let guards = std::fs::read(&exe_path).ok().and_then(|exe| westplay_mapdata::dlc::read_guards(&exe));
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() >= 16 {
+        map.clear();
+    }
+    map.insert(key, guards.clone());
+    guards
+}
+
 pub fn semantic_source(game: &Game, profile: &Profile, language: Option<&str>) -> serde_json::Value {
-    let guards = if game.kind == game::Kind::Ats {
-        std::fs::read(game.dir.join(game.kind.executable()))
-            .ok()
-            .and_then(|exe| westplay_mapdata::dlc::read_guards(&exe))
-    } else {
-        None
-    };
+    semantic_source_with_guards(game, profile, language, ats_dlc_guards(game))
+}
+
+fn semantic_source_with_guards(
+    game: &Game,
+    profile: &Profile,
+    language: Option<&str>,
+    guards: Option<Vec<String>>,
+) -> serde_json::Value {
     json!({ "builder": BUILDER_VERSION, "kind": game.kind, "map": profile.map, "language": language, "guards": guards })
 }
 
@@ -217,11 +261,11 @@ pub fn check_cache_controlled(
     if deps.version != westplay_mapdata::dependencies::VERSION || !deps.stable || deps.queries.is_empty() {
         return Ok(CacheCheck::Unverified);
     }
-    let before = input_stamp(game, profile);
-    let profile_before = profile_stamp(&profile.dir);
     if manifest["source"]["semantic"] != semantic_source(game, profile, language) {
         return Ok(CacheCheck::Changed("mapContextChanged".into()));
     }
+    let before = input_stamp(game, profile);
+    let profile_before = profile_stamp(&profile.dir);
     // Omitted packages belong to this same atomic manifest. Retry only if their state changes.
     let omitted = manifest["source"]["omitted"].as_array();
     let mut skipped = Vec::new();
@@ -433,31 +477,29 @@ pub fn build_controlled(
         return Err(BuildError::GameRunning);
     }
     let out = folder_for(maps, game, profile);
-    let initial = input_stamp(game, profile);
+    let paths = input_paths(game, profile);
+    let initial = westplay_mapdata::dependencies::input_stamp(&paths);
     let initial_profile = profile_stamp(&profile.dir);
+    // ATS's map holds every state, each guarded by its DLC: drawn only as the player's game has it (its guards'
+    // list read from its executable, cached by `(path, len, mtime)`; unread, the map drawn whole and the host says so).
+    let dlc_guards = ats_dlc_guards(game);
+    let mut external_inputs = paths;
+    external_inputs.push(profile.dir.join("profile.sii"));
     let mut options = Options {
         map: profile.map.clone(),
         language: language.map(str::to_owned),
         around: None,
         source: Some({
-            let mut source = source(game, profile, language);
-            source["semantic"] = semantic_source(game, profile, language);
+            let mut source = source_with_stamps(game, profile, language, initial.clone(), initial_profile.clone());
+            source["semantic"] = semantic_source_with_guards(game, profile, language, dlc_guards.clone());
             source
         }),
         stop,
         commit_file,
-        external_inputs: std::iter::once(game.dir.clone())
-            .chain(std::iter::once(profile.dir.join("profile.sii")))
-            .chain(profile.mods.iter().filter_map(|m| m.files.clone()))
-            .collect(),
+        external_inputs,
         game_zone: Some(game.kind.sdk_time_zone()),
         sea_by_nearest: game.kind == game::Kind::Ats,
-        // ATS's map holds every state, each guarded by its DLC: drawn only as the player's game has it (its guards'
-        // list read from its executable; unread, the map drawn whole and the host says so).
-        dlc_guards: (game.kind == game::Kind::Ats)
-            .then(|| std::fs::read(game.dir.join(game.kind.executable())).ok())
-            .flatten()
-            .and_then(|exe| westplay_mapdata::dlc::read_guards(&exe)),
+        dlc_guards,
         left_out: None,
         water_held: false,
     };

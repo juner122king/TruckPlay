@@ -11,6 +11,7 @@
 //! header's: within 1.7–2.9 m of the game's own bounds of `flats_close_01_be_lux` at four places in Berlin).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::area;
 use crate::files::GameFiles;
@@ -241,7 +242,9 @@ pub fn model_shape(pmg: &[u8]) -> Option<ModelShape> {
 /// `.../kiel_overpass_01_de.pmd`; ATS's `panorama/ca_san_francisco/ca_sf_ggb_pillar_1.pmd`, the Golden Gate's tower,
 /// and `ca_sf_ggb_abutment_1.pmd`).
 pub fn is_bridge(path: &str) -> bool {
-    path.rsplit('/').next().is_some_and(|file| ["bridge", "viaduct", "overpass", "pillar", "abutment"].iter().any(|name| file.contains(name)))
+    path.rsplit('/').next().is_some_and(|file| {
+        ["bridge", "viaduct", "overpass", "pillar", "abutment"].iter().any(|name| file.contains(name))
+    })
 }
 
 fn shape_over(pmg: &[u8], ground: Ground) -> Option<ModelShape> {
@@ -752,19 +755,25 @@ pub fn trace_levelled(model_box: &ModelBox, triangles: &[[[f32; 3]; 3]], ground:
     let mut parts: Vec<ShapePart> = parts.into_iter().map(|(_, part)| part).collect();
     // A part left out leaves its hole in what's round it, and the map would show through a solid roof. A hole is open
     // ground, a courtyard, only if the model has nothing there, or a part that's kept.
-    let covers = |part: &ShapePart, p: Point| contains(&part.rings[0], p) && !part.rings[1..].iter().any(|hole| contains(hole, p));
+    let covers = |part: &ShapePart, p: Point| {
+        contains(&part.rings[0], p) && !part.rings[1..].iter().any(|hole| contains(hole, p))
+    };
     for index in 0..parts.len() {
         let left_out = |hole: &Vec<Point>| {
-            let ([x_low, z_low], [x_high, z_high]) = hole.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(low, high), p| {
-                ([low[0].min(p[0]), low[1].min(p[1])], [high[0].max(p[0]), high[1].max(p[1])])
-            });
+            let ([x_low, z_low], [x_high, z_high]) =
+                hole.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(low, high), p| {
+                    ([low[0].min(p[0]), low[1].min(p[1])], [high[0].max(p[0]), high[1].max(p[1])])
+                });
             let (mut all, mut lost) = (0, 0);
             for row in ((z_low - z0) / cell) as usize..=(((z_high - z0) / cell) as usize).min(rows - 1) {
                 for col in ((x_low - x0) / cell) as usize..=(((x_high - x0) / cell) as usize).min(cols - 1) {
                     let p = [x0 + (col as f32 + 0.5) * cell, z0 + (row as f32 + 0.5) * cell];
                     if contains(hole, p) {
                         all += 1;
-                        lost += usize::from(solid[at(row, col)] && !parts.iter().enumerate().any(|(other, part)| other != index && covers(part, p)));
+                        lost += usize::from(
+                            solid[at(row, col)]
+                                && !parts.iter().enumerate().any(|(other, part)| other != index && covers(part, p)),
+                        );
                     }
                 }
             }
@@ -997,6 +1006,21 @@ pub fn structure_buildings(
     files: &GameFiles,
     bounds: [f32; 4],
 ) -> Vec<Building> {
+    structure_buildings_cancellable(map, sets, files, bounds, None).expect("uncancellable structure_buildings")
+}
+
+/// [`structure_buildings`] that stops early and returns `None` when `stop` is set.
+pub fn structure_buildings_cancellable(
+    map: &Map,
+    sets: &HashMap<u64, StructureSet>,
+    files: &GameFiles,
+    bounds: [f32; 4],
+    stop: Option<&AtomicBool>,
+) -> Option<Vec<Building>> {
+    let is_stopped = || stop.is_some_and(|s| s.load(Ordering::Relaxed));
+    if is_stopped() {
+        return None;
+    }
     // Each set's walls' heights in each variation they're in, on the build's threads (one set at a time, before:
     // the review of 2026-11-11, minor 8).
     let unseen = UnseenMaterials::default();
@@ -1008,8 +1032,16 @@ pub fn structure_buildings(
         .collect();
     pairs.sort_unstable();
     pairs.dedup();
-    let height = |&(model, variation): &(u64, u64)| wall_height(&sets[&model], variation, files, &unseen);
+    let height = |&(model, variation): &(u64, u64)| {
+        if is_stopped() {
+            return None;
+        }
+        wall_height(&sets[&model], variation, files, &unseen)
+    };
     let found = crate::threads::in_order_telling(&pairs, 1, height, &mut |_| {});
+    if is_stopped() {
+        return None;
+    }
     let heights: HashMap<(u64, u64), Option<f32>> = pairs.into_iter().zip(found).collect();
     // Each set's walls joined on their own: a mall's fronts run along a warehouse set's walls, their ends
     // meeting at the same places (one taken for the other, neither closed).
@@ -1021,10 +1053,22 @@ pub fn structure_buildings(
         lines.push(road_curve(start, end));
         walls.push((wall.uid, height, [start.position[0], start.position[2]], start.position[1]));
     }
+    if is_stopped() {
+        return None;
+    }
     // And each set's buildings, on the threads too, in the sets' order.
     let sets: Vec<&(Vec<Vec<Point>>, Vec<Wall>)> = by_set.values().collect();
-    let each = |(lines, walls): &&(Vec<Vec<Point>>, Vec<Wall>)| set_buildings(lines, walls, bounds);
-    crate::threads::in_order_telling(&sets, 1, each, &mut |_| {}).into_iter().flatten().collect()
+    let each = |(lines, walls): &&(Vec<Vec<Point>>, Vec<Wall>)| {
+        if is_stopped() {
+            return Vec::new();
+        }
+        set_buildings(lines, walls, bounds)
+    };
+    let buildings = crate::threads::in_order_telling(&sets, 1, each, &mut |_| {}).into_iter().flatten().collect();
+    if is_stopped() {
+        return None;
+    }
+    Some(buildings)
 }
 
 /// A structure set's wall as its buildings need it: its item's uid, its height, where it starts, and how high
@@ -1049,7 +1093,15 @@ fn set_buildings(lines: &[Vec<Point>], walls: &[Wall], bounds: [f32; 4]) -> Vec<
             continue;
         }
         let height = line.pieces.iter().map(|&piece| walls[piece].1).fold(0.0, f32::max);
-        buildings.push(Building { rings: vec![ring], height, base: 0.0, kind: BuildingKind::Building, uid, ground, bridge: false });
+        buildings.push(Building {
+            rings: vec![ring],
+            height,
+            base: 0.0,
+            kind: BuildingKind::Building,
+            uid,
+            ground,
+            bridge: false,
+        });
     }
     buildings
 }
@@ -1360,7 +1412,12 @@ mod tests {
         let roof = shape.parts.iter().find(|part| part.bottom > 0.0).expect("the roof");
         assert_eq!(roof.rings.len(), 1, "{roof:?}");
         let mut faces = Vec::new();
-        for (from, to) in [([0.0, 0.0], [40.0, 10.0]), ([0.0, 30.0], [40.0, 40.0]), ([0.0, 10.0], [10.0, 30.0]), ([30.0, 10.0], [40.0, 30.0])] {
+        for (from, to) in [
+            ([0.0, 0.0], [40.0, 10.0]),
+            ([0.0, 30.0], [40.0, 40.0]),
+            ([0.0, 10.0], [10.0, 30.0]),
+            ([30.0, 10.0], [40.0, 30.0]),
+        ] {
             faces.extend(box_faces([from[0], 0.0, from[1]], [to[0], 8.0, to[1]], true, false));
         }
         let shape = model_shape(&pmg(&faces)).unwrap();

@@ -22,6 +22,10 @@ const STREAMS: usize = 32;
 const PAST_END: usize = STREAMS * 4 * 4;
 const TILE_SIZE: usize = 65536;
 const CODEC_ID: u8 = 4;
+/// Fast-path lookup table width for canonical Huffman symbols (9 bits = 512 entries, fits in L1 cache).
+const LUT_BITS: u32 = 9;
+const LUT_SIZE: usize = 1 << LUT_BITS;
+const LUT_MASK: u64 = (LUT_SIZE as u64) - 1;
 
 /// Unpacks a tile stream that should come to `size` bytes; `None` if it isn't one, or doesn't unpack.
 pub fn decompress(data: &[u8], size: usize) -> Option<Vec<u8>> {
@@ -103,6 +107,7 @@ impl<'a> Tile<'a> {
         self.turn = (self.turn + 1) % STREAMS;
     }
 
+    #[inline]
     fn take(&mut self, n: u32) -> Option<u32> {
         let s = self.turn;
         if n > self.count[s] {
@@ -120,8 +125,24 @@ impl<'a> Tile<'a> {
         Some(value)
     }
 
-    /// The next symbol of `code` from the current stream: the code's bits come first-bit-first.
+    /// The next symbol of `code` from the current stream: fast 9-bit LUT path, canonical fallback for >9-bit codes.
+    #[inline]
     fn symbol(&mut self, code: &Huffman) -> Option<u16> {
+        let s = self.turn;
+        let entry = code.lut[(self.bits[s] & LUT_MASK) as usize];
+        if entry != 0 {
+            let len = entry >> 16;
+            if len <= self.count[s] {
+                let real = self.count[s] - self.filler[s];
+                if len > real {
+                    self.past_end = true;
+                    self.filler[s] -= len - real;
+                }
+                self.bits[s] >>= len;
+                self.count[s] -= len;
+                return Some((entry & 0xFFFF) as u16);
+            }
+        }
         let (mut value, mut first, mut index) = (0i32, 0i32, 0i32);
         for length in 1..=15 {
             value |= self.take(1)? as i32;
@@ -186,8 +207,12 @@ impl<'a> Tile<'a> {
                                 let slot = usize::from(symbol - 257);
                                 let (base, extra) = *LENGTHS.get(slot)?;
                                 let length = base as usize + self.take(extra)? as usize;
+                                let next_len = out.len().checked_add(length)?;
+                                if next_len > size {
+                                    return None;
+                                }
                                 self.waiting[self.turn] = Some((out.len(), length));
-                                out.resize(out.len() + length, 0);
+                                out.resize(next_len, 0);
                             }
                         }
                         self.next_turn();
@@ -217,8 +242,22 @@ impl<'a> Tile<'a> {
         let (base, extra) = *DISTANCES.get(usize::from(self.symbol(distances)?))?;
         let distance = base as usize + self.take(extra)? as usize;
         let from = to.checked_sub(distance)?;
-        for i in 0..length {
-            out[to + i] = out[from + i];
+        if length == 0 {
+            return Some(());
+        }
+        if distance >= length {
+            out.copy_within(from..from + length, to);
+        } else if distance == 1 {
+            let byte = out[from];
+            out[to..to + length].fill(byte);
+        } else {
+            out.copy_within(from..from + distance, to);
+            let mut copied = distance;
+            while copied < length {
+                let chunk = copied.min(length - copied);
+                out.copy_within(to..to + chunk, to + copied);
+                copied += chunk;
+            }
         }
         Some(())
     }
@@ -265,10 +304,12 @@ impl<'a> Tile<'a> {
     }
 }
 
-/// A canonical Huffman code: how many codes of each length, and the symbols by code.
+/// A canonical Huffman code: how many codes of each length, the symbols by code, and a 9-bit lookup table.
 struct Huffman {
     counts: [u16; 16],
     symbols: Vec<u16>,
+    /// Packed `(length << 16) | symbol` for codes of length `1..=LUT_BITS` (0 = > LUT_BITS or invalid).
+    lut: [u32; LUT_SIZE],
 }
 
 impl Huffman {
@@ -290,7 +331,30 @@ impl Huffman {
                 *slot += 1;
             }
         }
-        Some(Huffman { counts, symbols })
+        let mut lut = [0u32; LUT_SIZE];
+        let mut code = 0u32;
+        let mut sym_idx = 0usize;
+        for length in 1..=15u32 {
+            let count = usize::from(counts[length as usize]);
+            if length <= LUT_BITS {
+                let step = 1usize << length;
+                for &sym in &symbols[sym_idx..sym_idx + count] {
+                    let rev = (code.reverse_bits() >> (32 - length)) as usize;
+                    let packed = (length << 16) | u32::from(sym);
+                    let mut idx = rev;
+                    while idx < LUT_SIZE {
+                        lut[idx] = packed;
+                        idx += step;
+                    }
+                    code += 1;
+                }
+            } else {
+                code += count as u32;
+            }
+            sym_idx += count;
+            code <<= 1;
+        }
+        Some(Huffman { counts, symbols, lut })
     }
 }
 
@@ -508,5 +572,127 @@ mod tests {
         let code = Huffman::new(&[3, 3, 3, 3, 3, 2, 4, 4]).unwrap();
         assert_eq!(code.counts[2..5], [1, 5, 2]);
         assert_eq!(code.symbols, [5, 0, 1, 2, 3, 4, 6, 7]);
+        // F = 00 (rev 00) -> every entry with low 2 bits 00 decodes to symbol 5, length 2.
+        assert_eq!(code.lut[0b00], (2 << 16) | 5);
+        assert_eq!(code.lut[0b100], (2 << 16) | 5);
+        // H = 1111 (rev 1111) -> symbol 7, length 4.
+        assert_eq!(code.lut[0b1111], (4 << 16) | 7);
+    }
+
+    /// Encodes a fixed-Huffman (BTYPE=01) tile whose 32 interleaved streams emit `ops` in turn order.
+    fn fixed_tile(ops: &[(u32, u32)]) -> Vec<u8> {
+        let mut streams: Vec<Vec<(u32, u32)>> = vec![Vec::new(); STREAMS];
+        // Header on stream 0: BFINAL=1, BTYPE=01 -> bits 1, 1, 0 -> 0b011 = 3.
+        streams[0].push((0b011, 3));
+        for (idx, &(value, bits)) in ops.iter().enumerate() {
+            streams[idx % STREAMS].push((value, bits));
+        }
+        let mut packed: Vec<Vec<u32>> = streams
+            .iter()
+            .map(|codes| {
+                let mut words = Vec::new();
+                let (mut acc, mut n) = (0u64, 0u32);
+                for &(value, bits) in codes {
+                    acc |= u64::from(value) << n;
+                    n += bits;
+                    while n >= 32 {
+                        words.push(acc as u32);
+                        acc >>= 32;
+                        n -= 32;
+                    }
+                }
+                words.push(acc as u32);
+                words.reverse();
+                words
+            })
+            .collect();
+        let mut left = [0u32; STREAMS];
+        let mut out = Vec::new();
+        let mut read = |stream: usize, left: &mut [u32; STREAMS], out: &mut Vec<u8>| {
+            if left[stream] < 32 {
+                out.extend(packed[stream].pop().unwrap_or(0).to_le_bytes());
+                left[stream] += 32;
+            }
+        };
+        for stream in 0..STREAMS {
+            read(stream, &mut left, &mut out);
+        }
+        left[0] -= 3;
+        read(0, &mut left, &mut out);
+        for (idx, &(_, bits)) in ops.iter().enumerate() {
+            let s = idx % STREAMS;
+            left[s] -= bits;
+            read(s, &mut left, &mut out);
+        }
+        let next = ops.len() % STREAMS;
+        for k in 0..STREAMS {
+            read((next + k) % STREAMS, &mut left, &mut out);
+        }
+        out
+    }
+
+    fn rev_bits(code: u32, len: u32) -> u32 {
+        code.reverse_bits() >> (32 - len)
+    }
+
+    #[test]
+    fn corrupt_copy_length_past_tile_size_is_rejected_without_oversizing() {
+        // Fixed Huffman code for symbol 285 (DEFLATE64 length = 3 + 16 extra bits):
+        // symbols 280..=287 have 8-bit canonical codes 0b1100_0000..=0b1100_0111 -> 285 is 0b1100_0101.
+        let sym285 = rev_bits(0b1100_0101, 8);
+        // Emit literal 'A' (65 -> 8-bit code 48+65=113), then symbol 285 with extra=60000 (far past size=16).
+        let lit_a = rev_bits(48 + 65, 8);
+        let eob = rev_bits(0, 7);
+        let ops = [(lit_a, 8), (sym285 | (60_000 << 8), 24), (eob, 7)];
+        let data = tile_stream(&fixed_tile(&ops), 16);
+        assert_eq!(decompress_within_a_second(data, 16), None);
+    }
+
+    #[test]
+    fn fixed_block_decodes_overlapping_and_rle_copies_with_lut() {
+        // Emit 'A', 'B', then on stream 2 copy length 10 (symbol 264 -> 7-bit code 8) with distance 2 (dist code 1 -> 5-bit 0b00001)
+        // on stream 2's next turn (32 turns later after EOB).
+        let lit_a = rev_bits(48 + b'A' as u32, 8);
+        let lit_b = rev_bits(48 + b'B' as u32, 8);
+        let len10 = rev_bits(264 - 256, 7); // symbol 264 -> length 10, 0 extra bits
+        let eob = rev_bits(0, 7);
+        let dist2 = rev_bits(1, 5); // distance code 1 -> distance 2
+        // EOB stops the main loop on stream 3, then the final round drains waiting copies across all 32 streams.
+        let mut streams: Vec<Vec<(u32, u32)>> = vec![Vec::new(); STREAMS];
+        streams[0].push((0b011, 3));
+        streams[0].push((lit_a, 8));
+        streams[1].push((lit_b, 8));
+        streams[2].push((len10, 7));
+        streams[2].push((dist2, 5));
+        streams[3].push((eob, 7));
+        let mut packed: Vec<Vec<u32>> = streams
+            .iter()
+            .map(|codes| {
+                let mut words = Vec::new();
+                let (mut acc, mut n) = (0u64, 0u32);
+                for &(value, bits) in codes {
+                    acc |= u64::from(value) << n;
+                    n += bits;
+                    while n >= 32 {
+                        words.push(acc as u32);
+                        acc >>= 32;
+                        n -= 32;
+                    }
+                }
+                words.push(acc as u32);
+                words.reverse();
+                words
+            })
+            .collect();
+        let mut tile = Vec::new();
+        for stream in packed.iter_mut().take(STREAMS) {
+            tile.extend(stream.pop().unwrap_or(0).to_le_bytes());
+        }
+        // Stream 0 took 3 bits, refill word 2 if needed -> not < 32? Wait: starts at 32, -3 = 29 < 32!
+        tile.extend(packed[0].pop().unwrap_or(0).to_le_bytes());
+        // Pad with plenty of 0 words for post-block refills.
+        tile.extend(std::iter::repeat_n(0u8, STREAMS * 8));
+        let data = tile_stream(&tile, 12);
+        assert_eq!(decompress_within_a_second(data, 12), Some(b"ABABABABABAB".to_vec()));
     }
 }

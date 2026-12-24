@@ -136,12 +136,11 @@ impl UsedTruckDefResolver {
         }
 
         // Compose a clean full display name when data.sii gave only model or localized string.
-        if let Some(display) = spec.display_name.clone() {
-            if let Some(brand) = spec.brand_name.as_deref()
-                && !display.to_ascii_lowercase().starts_with(&brand.to_ascii_lowercase())
-            {
-                spec.display_name = Some(format!("{brand} {display}"));
-            }
+        if let Some(display) = spec.display_name.clone()
+            && let Some(brand) = spec.brand_name.as_deref()
+            && !display.to_ascii_lowercase().starts_with(&brand.to_ascii_lowercase())
+        {
+            spec.display_name = Some(format!("{brand} {display}"));
         }
         // Only expose reference price when enough parts resolved to represent a real new-truck configuration.
         if priced_count >= 3 && reference_price > 0 {
@@ -233,19 +232,18 @@ fn parse_u32_attr(val: &str) -> Option<u32> {
 }
 
 fn parse_accessory_unit(path: &str, unit: &Unit, strings: &Strings) -> CachedAccessoryDef {
-    let mut def = CachedAccessoryDef::default();
-    def.price = unit.get("price").and_then(parse_i64_attr).filter(|&p| p >= 0);
-    def.name = unit.get("name").and_then(|s| resolve_text(s, strings));
+    let mut def = CachedAccessoryDef {
+        price: unit.get("price").and_then(parse_i64_attr).filter(|&p| p >= 0),
+        name: unit.get("name").and_then(|s| resolve_text(s, strings)),
+        ..Default::default()
+    };
 
     let lower = path.to_ascii_lowercase();
     if lower.ends_with("/data.sii") || unit.class == "accessory_truck_data" {
         let brand_raw = unit.get("brand_id").or_else(|| unit.get("brand")).map(str::trim);
         if let Some(b) = brand_raw.filter(|b| !b.is_empty()) {
-            let clean_id = b
-                .strip_prefix("@@brand_")
-                .and_then(|s| s.strip_suffix("@@"))
-                .unwrap_or(b)
-                .to_ascii_lowercase();
+            let clean_id =
+                b.strip_prefix("@@brand_").and_then(|s| s.strip_suffix("@@")).unwrap_or(b).to_ascii_lowercase();
             def.brand_id = Some(clean_id.clone());
             def.brand_name = unit
                 .get("brand")
@@ -265,11 +263,7 @@ fn parse_accessory_unit(path: &str, unit: &Unit, strings: &Strings) -> CachedAcc
         def.retarder = unit.get("retarder").and_then(parse_u32_attr).is_some_and(|r| r > 0);
     } else if lower.contains("/chassis/") || unit.class == "accessory_chassis_data" {
         def.tank_liters = unit.get("tank_size").and_then(parse_u32_attr).filter(|&v| v > 0);
-        def.axle_config = def
-            .name
-            .as_deref()
-            .and_then(extract_axle_config)
-            .or_else(|| extract_axle_config(path));
+        def.axle_config = def.name.as_deref().and_then(extract_axle_config).or_else(|| extract_axle_config(path));
     }
     def
 }
@@ -294,10 +288,7 @@ fn extract_horsepower_from_unit(unit: &Unit, strings: &Strings, path: &str) -> O
 
 fn extract_hp_number(text: &str) -> Option<u32> {
     let lower = text.to_ascii_lowercase();
-    let tokens: Vec<&str> = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .collect();
+    let tokens: Vec<&str> = lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).collect();
     // Look for `<num> hp/ps/bhp/马力` or `hp <num>`.
     for pair in tokens.windows(2) {
         if matches!(pair[1], "hp" | "ps" | "bhp" | "cv" | "ch")
@@ -363,10 +354,7 @@ fn extract_hp_from_path(path: &str) -> Option<u32> {
 
 fn extract_gears_from_text(text: &str) -> Option<u32> {
     let lower = text.to_ascii_lowercase();
-    let tokens: Vec<&str> = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .collect();
+    let tokens: Vec<&str> = lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).collect();
     for tok in tokens {
         if let Ok(v) = tok.parse::<u32>()
             && matches!(v, 6 | 8 | 10 | 12 | 13 | 14 | 16 | 18)

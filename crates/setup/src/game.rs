@@ -284,6 +284,8 @@ fn running_processes(names: &[&str]) -> bool {
         let length = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
         let name = String::from_utf16_lossy(&entry.szExeFile[..length]);
         if names.iter().any(|wanted| name.eq_ignore_ascii_case(wanted)) && entry.cntThreads > 0 {
+            // SAFETY: `OpenProcess`, `WaitForSingleObject`, and `CloseHandle` operate on a valid PID from the
+            // process snapshot; any opened handle is closed before leaving the block.
             let is_alive = unsafe {
                 if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, entry.th32ProcessID) {
                     let alive = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;

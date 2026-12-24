@@ -221,7 +221,10 @@ mod tests {
     fn reads_the_one_list_of_guards_in_the_executable() {
         let mut exe = b"\x01\x02.bat\0\0\0dlc_nv\0dlc_az\0\0\0\0dlc_wa_and_or\0dlc_tx\0dlc_\0".to_vec();
         exe.extend_from_slice(b"\0\0xdlc_ca\0dlc_nope\0dlc_xx_and\0");
-        assert_eq!(read_guards(&exe), Some(vec!["dlc_nv".into(), "dlc_az".into(), "dlc_wa_and_or".into(), "dlc_tx".into()]));
+        assert_eq!(
+            read_guards(&exe),
+            Some(vec!["dlc_nv".into(), "dlc_az".into(), "dlc_wa_and_or".into(), "dlc_tx".into()])
+        );
         // Two lists: which is the game's isn't known.
         exe.extend_from_slice(b"\0dlc_ut\0dlc_id\0");
         assert_eq!(read_guards(&exe), None);
