@@ -15,15 +15,15 @@ async function setup() {
   vi.stubGlobal('window', { chrome: { webview: { postMessage: (message: PageMessage) => messages.push(message) } } })
   const { useCabin, useLive } = await import('../../state/store')
   const session = await import('../ximalaya/ximalaya')
-  const { ximalayaPlayer, pauseXimalayaWithGame } = await import('../ximalaya/pauseWithGame')
+  const { ximalayaPlayer, safariPlayer } = await import('../media/players')
+  const { pauseMusicWithGame } = await import('../musicWithGame')
   const { oneAtATime } = await import('../oneAtATime')
-  const { safariPlayer } = await import('../safari/pauseWithGame')
   const { receivePlaying } = await import('../safari/safari')
   const radio = await import('./radio')
   useLive.setState({ gameShown: true, telemetry: null, menuGone: false })
   useCabin.setState({ power: { ...useCabin.getState().power, observed: true, phase: 'on' } })
   session.useXimalaya.setState(session.useXimalaya.getInitialState())
-  stops.push(pauseXimalayaWithGame(), oneAtATime([ximalayaPlayer, safariPlayer]))
+  stops.push(pauseMusicWithGame(ximalayaPlayer), oneAtATime([ximalayaPlayer, safariPlayer]))
   const commands = () => messages.filter((message) => message.type === 'ximalaya').map((message) => message.command)
   return { messages, commands, session, radio, useCabin, useLive, receivePlaying }
 }

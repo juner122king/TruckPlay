@@ -150,9 +150,13 @@ function useStagePosition(): { time: number; duration: number } {
 
   useEffect(() => {
     if (!active || fullscreen) return
-    setNow(performance.now())
-    const timer = setInterval(() => setNow(performance.now()), 100)
-    return () => clearInterval(timer)
+    const tick = () => setNow(performance.now())
+    const immediate = setTimeout(tick, 0)
+    const timer = setInterval(tick, 100)
+    return () => {
+      clearTimeout(immediate)
+      clearInterval(timer)
+    }
   }, [active, fullscreen])
 
   return {
@@ -167,8 +171,26 @@ export function DouyinApp() {
 
   const { playbackId, playbackStatus, playbackArtwork, ...state } = useDouyin(
     useShallow((s) => ({
-      ...s,
-      playback: null,
+      tab: s.tab,
+      channelId: s.channelId,
+      librarySection: s.librarySection,
+      feeds: s.feeds,
+      searchQuery: s.searchQuery,
+      searchResults: s.searchResults,
+      searchStatus: s.searchStatus,
+      searchError: s.searchError,
+      recentSearches: s.recentSearches,
+      likedVideos: s.likedVideos,
+      watchedHistory: s.watchedHistory,
+      signedIn: s.signedIn,
+      signingIn: s.signingIn,
+      profile: s.profile,
+      current: s.current,
+      queue: s.queue,
+      playing: s.playing,
+      open: s.open,
+      crop: s.crop,
+      returnToPlayer: s.returnToPlayer,
       playbackId: s.playback?.id ?? null,
       playbackStatus: s.playback?.status ?? null,
       playbackArtwork: s.playback?.artwork ?? null,

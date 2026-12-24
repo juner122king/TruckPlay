@@ -60,4 +60,3 @@ export {
   toggleMute,
 } from './playback'
 export { clearFeedCache } from './usePaginatedFeed'
-export { MOCK_VIDEOS } from './mock'

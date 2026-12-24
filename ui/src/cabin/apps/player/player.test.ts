@@ -31,9 +31,9 @@ describe('Player', () => {
 
   it('shows embedded cover first, else captured video poster, else null', () => {
     expect(coverOf({ file: 'a.mp3', seconds: 1, cover: '0011.jpg' })).toBe('https://westplay.music-covers/0011.jpg')
-    expect(coverOf({ file: 'clip.mp4', kind: 'video', seconds: 10 }, { 'clip.mp4': 'data:image/jpeg;base64,abc' })).toBe(
-      'data:image/jpeg;base64,abc',
-    )
+    expect(
+      coverOf({ file: 'clip.mp4', kind: 'video', seconds: 10 }, { 'clip.mp4': 'data:image/jpeg;base64,abc' }),
+    ).toBe('data:image/jpeg;base64,abc')
     expect(
       coverOf(
         { file: 'clip.mp4', kind: 'video', seconds: 10, cover: 'embedded.jpg' },
@@ -149,15 +149,10 @@ describe('Player', () => {
   })
 
   it('stops video playback completely and ignores stale host reports until confirmed or restarted', () => {
-    receiveFolder(
-      'C:\\Docs\\ETS2\\music',
-      [],
-      'C:\\Docs\\ETS2\\videos',
-      [
-        { file: 'clip1.mp4', kind: 'video', seconds: 180 },
-        { file: 'clip2.mp4', kind: 'video', seconds: 90 },
-      ],
-    )
+    receiveFolder('C:\\Docs\\ETS2\\music', [], 'C:\\Docs\\ETS2\\videos', [
+      { file: 'clip1.mp4', kind: 'video', seconds: 180 },
+      { file: 'clip2.mp4', kind: 'video', seconds: 90 },
+    ])
 
     playVideo(0, false)
     usePlayer.setState({ hole: { x: 10, y: 10, width: 320, height: 180, radius: 12 } })

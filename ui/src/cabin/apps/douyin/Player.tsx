@@ -78,9 +78,13 @@ function useDouyinPosition(visible: boolean, intervalMs: number): { time: number
 
   useEffect(() => {
     if (!visible || !active) return
-    setNow(performance.now())
-    const timer = setInterval(() => setNow(performance.now()), intervalMs)
-    return () => clearInterval(timer)
+    const tick = () => setNow(performance.now())
+    const immediate = setTimeout(tick, 0)
+    const timer = setInterval(tick, intervalMs)
+    return () => {
+      clearTimeout(immediate)
+      clearInterval(timer)
+    }
   }, [visible, active, intervalMs])
 
   const time = positionOf(playback, active ? now : (playback?.at ?? now))

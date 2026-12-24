@@ -331,6 +331,19 @@ export function timeframeStart(timeframe: ClearTimeframe, now: number): number {
   }
 }
 
+/** Each clear timeframe's localized label. */
+export function timeframeName(
+  timeframe: ClearTimeframe,
+  text: { safari: { lastHour: string; todayOnly: string; todayAndYesterday: string; allHistory: string } },
+): string {
+  return {
+    lastHour: text.safari.lastHour,
+    today: text.safari.todayOnly,
+    todayAndYesterday: text.safari.todayAndYesterday,
+    allHistory: text.safari.allHistory,
+  }[timeframe]
+}
+
 /** The answer to a page's dialog. */
 export function answer(accept: boolean, text?: string): void {
   const { dialog } = useSafari.getState()

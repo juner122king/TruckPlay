@@ -1,15 +1,16 @@
 /* ============================================================================
- * WestPlay NetEase Cloud Music CarPlay / iOS 26 UI
- * Full-width browsing + floating glass top bar & mini-player + fullscreen vinyl
+ * WestPlay Shared Domestic Music CarPlay Liquid Glass UI (NetEase & QQ Music)
+ * Semantic --cnm-* theme tokens + floating glass bar & mini-player
+ * + fullscreen Vinyl / Synced Lyrics / Inline Queue Now Playing
  * ============================================================================ */
 
-@property --ne-fade-start {
+@property --cnm-fade-start {
   syntax: '<length>';
   inherits: false;
   initial-value: 0px;
 }
 
-@property --ne-fade-end {
+@property --cnm-fade-end {
   syntax: '<length>';
   inherits: false;
   initial-value: 0px;
@@ -18,68 +19,68 @@
 /* --------------------------------------------------------------------------
  * 1. Design Tokens & Root Container
  * -------------------------------------------------------------------------- */
-.shell .netease-app,
-.shell .ne-now {
-  --ne-key: #ff3b4e;
-  --ne-key-strong: #e60026;
-  --ne-key-soft: rgb(230 0 38 / 0.16);
-  --ne-key-border: rgb(255 59 78 / 0.36);
+.shell .cnm-app,
+.shell .cnm-now {
+  --cnm-key: #1ecc94;
+  --cnm-key-strong: #31c27c;
+  --cnm-key-soft: rgb(30 204 148 / 0.16);
+  --cnm-key-border: rgb(49 194 124 / 0.38);
 
-  --ne-label: var(--apple-label);
-  --ne-dim: var(--apple-label-secondary);
-  --ne-faint: var(--apple-label-tertiary);
-  --ne-fill: var(--apple-fill-tertiary);
-  --ne-fill-hover: var(--apple-fill-secondary);
-  --ne-pressed: var(--apple-fill);
-  --ne-rule: var(--apple-separator);
-  --ne-surface: rgb(255 255 255 / 0.05);
-  --ne-surface-hover: rgb(255 255 255 / 0.09);
-  --ne-card-bg: var(--apple-card);
-  --ne-card-raised: var(--apple-card-raised);
+  --cnm-label: var(--apple-label);
+  --cnm-dim: var(--apple-label-secondary);
+  --cnm-faint: var(--apple-label-tertiary);
+  --cnm-fill: var(--apple-fill-tertiary);
+  --cnm-fill-hover: var(--apple-fill-secondary);
+  --cnm-pressed: var(--apple-fill);
+  --cnm-rule: var(--apple-separator);
+  --cnm-surface: rgb(255 255 255 / 0.05);
+  --cnm-surface-hover: rgb(255 255 255 / 0.09);
+  --cnm-card-bg: var(--apple-card);
+  --cnm-card-raised: var(--apple-card-raised);
 
-  --ne-tile: 196px;
-  --ne-corner: 16px;
-  --ne-corner-small: 10px;
-  --ne-bar: 76px;
-  --ne-bar-inset: max(0px, calc((var(--panel-radius) - var(--ne-bar) / 2) * var(--corner-inset)));
-  --ne-corner-clear: calc(var(--panel-radius) * var(--corner-inset) + 12px);
-  --ne-gutter: 24px;
+  --cnm-tile: 196px;
+  --cnm-corner: 16px;
+  --cnm-corner-small: 10px;
+  --cnm-bar: 76px;
+  --cnm-bar-inset: max(0px, calc((var(--panel-radius) - var(--cnm-bar) / 2) * var(--corner-inset)));
+  --cnm-corner-clear: calc(var(--panel-radius) * var(--corner-inset) + 12px);
+  --cnm-gutter: 24px;
 }
 
-.shell.appearance-light .netease-app,
-.shell.appearance-light .ne-now {
-  --ne-key: #d90024;
-  --ne-key-strong: #c80021;
-  --ne-key-soft: rgb(217 0 36 / 0.11);
-  --ne-key-border: rgb(217 0 36 / 0.3);
-  --ne-surface: rgb(0 0 0 / 0.04);
-  --ne-surface-hover: rgb(0 0 0 / 0.075);
+.shell.appearance-light .cnm-app,
+.shell.appearance-light .cnm-now {
+  --cnm-key: #15a866;
+  --cnm-key-strong: #12985b;
+  --cnm-key-soft: rgb(21 168 102 / 0.11);
+  --cnm-key-border: rgb(21 168 102 / 0.32);
+  --cnm-surface: rgb(0 0 0 / 0.04);
+  --cnm-surface-hover: rgb(0 0 0 / 0.075);
 }
 
-.shell .netease-app,
-.shell .ne-now,
-.shell .ne-bar {
-  --ne-type-title: calc(46px * var(--text-scale, 1));
-  --ne-type-section: calc(28px * var(--text-scale, 1));
-  --ne-type-name: calc(22px * var(--text-scale, 1));
-  --ne-type-sub: calc(18px * var(--text-scale, 1));
-  --ne-type-label: calc(15px * var(--text-scale, 1));
+.shell .cnm-app,
+.shell .cnm-now,
+.shell .cnm-bar {
+  --cnm-type-title: calc(46px * var(--text-scale, 1));
+  --cnm-type-section: calc(28px * var(--text-scale, 1));
+  --cnm-type-name: calc(22px * var(--text-scale, 1));
+  --cnm-type-sub: calc(18px * var(--text-scale, 1));
+  --cnm-type-label: calc(15px * var(--text-scale, 1));
 }
 
-.shell .netease-app {
+.shell .cnm-app {
   display: flex;
   flex-direction: column;
   overflow: hidden;
   border-radius: var(--panel-radius);
   background: var(--app-background);
-  color: var(--ne-label);
+  color: var(--cnm-label);
   isolation: isolate;
   container-type: size;
-  container-name: netease;
+  container-name: cnm;
 }
 
-.shell .netease-app button,
-.shell .ne-now button {
+.shell .cnm-app button,
+.shell .cnm-now button {
   transition:
     background-color 160ms var(--motion-ease),
     border-color 160ms var(--motion-ease),
@@ -88,37 +89,37 @@
     opacity 160ms var(--motion-ease);
 }
 
-.shell .netease-app button.glass,
-.shell .ne-now button.glass {
+.shell .cnm-app button.glass,
+.shell .cnm-now button.glass {
   background: var(--glass);
 }
 
-.shell .netease-app :is(button, input):focus-visible,
-.shell .ne-now :is(button, input):focus-visible {
-  outline: 3px solid var(--ne-key);
+.shell .cnm-app :is(button, input):focus-visible,
+.shell .cnm-now :is(button, input):focus-visible {
+  outline: 3px solid var(--cnm-key);
   outline-offset: 2px;
 }
 
-.shell .netease-app button:disabled,
-.shell .ne-now button:disabled {
+.shell .cnm-app button:disabled,
+.shell .cnm-now button:disabled {
   opacity: 0.38;
   cursor: default;
 }
 
 /* --------------------------------------------------------------------------
- * 2. Floating Top Navigation Bar (matching MusicApp barLayout)
+ * 2. Floating Top Navigation Bar
  * -------------------------------------------------------------------------- */
-.shell .ne-bar {
+.shell .cnm-bar {
   --text-scale: 1;
-  --ne-bar-inset: max(0px, calc((var(--panel-radius) - var(--ne-bar) / 2) * var(--corner-inset)));
+  --cnm-bar-inset: max(0px, calc((var(--panel-radius) - var(--cnm-bar) / 2) * var(--corner-inset)));
   position: relative;
   z-index: 4;
   flex: none;
-  height: var(--ne-bar);
-  margin: var(--ne-bar-inset) var(--ne-bar-inset) 0;
+  height: var(--cnm-bar);
+  margin: var(--cnm-bar-inset) var(--cnm-bar-inset) 0;
 }
 
-.shell .ne-bar-side {
+.shell .cnm-bar-side {
   position: absolute;
   top: 0;
   left: 0;
@@ -128,53 +129,53 @@
   height: 100%;
 }
 
-.shell .ne-bar-side.end {
+.shell .cnm-bar-side.end {
   left: auto;
   right: 0;
 }
 
-.shell .ne-round {
+.shell .cnm-round {
   display: grid;
   place-items: center;
   flex: none;
   width: 64px;
   height: 64px;
   border-radius: 50%;
-  color: var(--ne-label);
+  color: var(--cnm-label);
 }
 
-.shell .ne-round:active {
+.shell .cnm-round:active {
   scale: 0.93;
 }
 
-.shell .ne-tabs {
+.shell .cnm-tabs {
   position: relative;
   height: 100%;
   pointer-events: none;
 }
 
-.shell .ne-tab-bar {
+.shell .cnm-tab-bar {
   position: absolute;
   top: 0;
-  height: var(--ne-bar);
+  height: var(--cnm-bar);
   overflow: hidden;
-  border-radius: calc(var(--ne-bar) / 2);
+  border-radius: calc(var(--cnm-bar) / 2);
   pointer-events: auto;
 }
 
-.shell .ne-bar:not(.ready) .ne-tab-bar,
-.shell .ne-bar:not(.ready) .ne-search {
+.shell .cnm-bar:not(.ready) .cnm-tab-bar,
+.shell .cnm-bar:not(.ready) .cnm-search {
   visibility: hidden;
 }
 
-.shell .ne-bar.ready .ne-tab-bar,
-.shell .ne-bar.ready .ne-search {
+.shell .cnm-bar.ready .cnm-tab-bar,
+.shell .cnm-bar.ready .cnm-search {
   transition:
     transform 420ms var(--motion-ease),
     clip-path 420ms var(--motion-ease);
 }
 
-.shell .ne-tab-list {
+.shell .cnm-tab-list {
   display: flex;
   gap: 4px;
   width: max-content;
@@ -183,30 +184,30 @@
   transition: opacity 200ms var(--motion-ease);
 }
 
-.shell .ne-tabs.searching .ne-tab-list {
+.shell .cnm-tabs.searching .cnm-tab-list {
   opacity: 0;
   pointer-events: none;
 }
 
-.shell .netease-app button.ne-close-search {
+.shell .cnm-app button.cnm-close-search {
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
-  width: var(--ne-bar);
+  width: var(--cnm-bar);
   opacity: 0;
   pointer-events: none;
-  color: var(--ne-label);
+  color: var(--cnm-label);
   transition: opacity 200ms var(--motion-ease);
 }
 
-.shell .ne-tabs.searching button.ne-close-search {
+.shell .cnm-tabs.searching button.cnm-close-search {
   opacity: 1;
   pointer-events: auto;
   transition-delay: 160ms;
 }
 
-.shell .ne-tab {
+.shell .cnm-tab {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -215,150 +216,149 @@
   min-width: 96px;
   height: 100%;
   padding-inline: 18px;
-  border-radius: calc((var(--ne-bar) - 12px) / 2);
+  border-radius: calc((var(--cnm-bar) - 12px) / 2);
   font-size: 16px;
   font-weight: 650;
   line-height: 1.1;
-  color: var(--ne-label);
+  color: var(--cnm-label);
   white-space: nowrap;
 }
 
-.shell .ne-tab.on {
-  color: var(--ne-key);
+.shell .cnm-tab.on {
+  color: var(--cnm-key);
   background: color-mix(in srgb, var(--text) 14%, transparent);
 }
 
-.shell .ne-tab:active {
+.shell .cnm-tab:active {
   background: color-mix(in srgb, var(--text) 20%, transparent);
   scale: 0.96;
 }
 
-/* Search circle expanding to glass input field */
-.shell .ne-search {
+.shell .cnm-search {
   position: absolute;
   top: 0;
   display: flex;
   align-items: center;
-  height: var(--ne-bar);
-  border-radius: calc(var(--ne-bar) / 2);
+  height: var(--cnm-bar);
+  border-radius: calc(var(--cnm-bar) / 2);
   overflow: hidden;
   pointer-events: auto;
 }
 
-.shell .ne-search.open {
+.shell .cnm-search.open {
   padding-inline: 10px;
 }
 
-.shell .ne-search.open .text-field {
-  animation: ne-field-in 260ms var(--motion-ease) 120ms both;
+.shell .cnm-search.open .text-field {
+  animation: cnm-field-in 260ms var(--motion-ease) 120ms both;
 }
 
-@keyframes ne-field-in {
+@keyframes cnm-field-in {
   from {
     opacity: 0;
   }
 }
 
-.shell .ne-search-button {
+.shell .cnm-search-button {
   display: grid;
   flex: none;
   place-items: center;
-  width: var(--ne-bar);
+  width: var(--cnm-bar);
   height: 100%;
-  color: var(--ne-label);
+  color: var(--cnm-label);
 }
 
-.shell .netease-app .text-field {
+.shell .cnm-app .text-field {
   flex: 1;
   min-inline-size: 0;
-  height: calc(var(--ne-bar) - 16px);
+  height: calc(var(--cnm-bar) - 16px);
   border-radius: 999px;
   background: transparent;
-  font-size: var(--ne-type-sub);
+  font-size: var(--cnm-type-sub);
 }
 
-.shell .netease-app .text-field.typing {
+.shell .cnm-app .text-field.typing {
   box-shadow: none;
 }
 
-.shell .netease-app .text-field > svg {
+.shell .cnm-app .text-field > svg {
   width: 28px;
   height: 28px;
-  color: var(--ne-dim);
+  color: var(--cnm-dim);
 }
 
-.shell .netease-app .text-field-caret {
-  background: var(--ne-key);
+.shell .cnm-app .text-field-caret {
+  background: var(--cnm-key);
 }
 
 /* Account controls */
-.shell .ne-sign-in {
+.shell .cnm-sign-in {
   min-height: 58px;
   padding-inline: 22px;
   border-radius: 999px;
-  font-size: var(--ne-type-sub);
+  font-size: var(--cnm-type-sub);
   font-weight: 700;
-  color: var(--ne-key);
+  color: var(--cnm-key);
   white-space: nowrap;
 }
 
-.shell .ne-signing-pill {
+.shell .cnm-signing-pill {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   min-height: 52px;
   padding-inline: 18px;
   border-radius: 999px;
-  font-size: var(--ne-type-label);
+  font-size: var(--cnm-type-label);
   font-weight: 650;
-  color: var(--ne-key);
+  color: var(--cnm-key);
   white-space: nowrap;
 }
 
-.shell .ne-spinner {
+.shell .cnm-spinner {
   flex: none;
   width: 18px;
   height: 18px;
-  border: 2.5px solid var(--ne-key-border);
-  border-top-color: var(--ne-key);
+  border: 2.5px solid var(--cnm-key-border);
+  border-top-color: var(--cnm-key);
   border-radius: 50%;
-  animation: ne-spin 0.8s linear infinite;
+  animation: cnm-spin 0.8s linear infinite;
 }
 
-@keyframes ne-spin {
+@keyframes cnm-spin {
   to {
     transform: rotate(360deg);
   }
 }
 
-.shell .ne-account {
+.shell .cnm-account {
   position: relative;
 }
 
-.shell .netease-app button.ne-me {
+.shell .cnm-app button.cnm-me {
   position: relative;
   display: grid;
   place-items: center;
   width: 64px;
   height: 64px;
   border-radius: 50%;
-  color: var(--ne-dim);
+  color: var(--cnm-dim);
 }
 
-.shell .ne-me.vip {
+.shell .cnm-me.vip {
   box-shadow:
-    inset 0 0 0 2px var(--ne-key),
+    inset 0 0 0 2px var(--cnm-key),
     var(--shadow-raised);
 }
 
-.shell .ne-me img {
+.shell .cnm-me img {
   width: 100%;
   height: 100%;
   border-radius: 50%;
   object-fit: cover;
 }
 
-.shell .ne-me-vip-dot {
+.shell .cnm-me-vip-dot {
   position: absolute;
   right: -1px;
   bottom: -1px;
@@ -367,12 +367,12 @@
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: var(--ne-key-strong);
+  background: var(--cnm-key-strong);
   color: #fff;
   box-shadow: 0 2px 6px rgb(0 0 0 / 0.45);
 }
 
-.shell .ne-account-menu {
+.shell .cnm-account-menu {
   position: absolute;
   top: calc(100% + 12px);
   right: 0;
@@ -380,55 +380,55 @@
   min-width: 260px;
   padding: 10px;
   border-radius: 24px;
-  background: var(--ne-card-raised);
+  background: var(--cnm-card-raised);
   box-shadow: var(--shadow-raised-large);
-  animation: ne-pop-in 180ms var(--motion-ease) both;
+  animation: cnm-pop-in 180ms var(--motion-ease) both;
 }
 
-@keyframes ne-pop-in {
+@keyframes cnm-pop-in {
   from {
     opacity: 0;
     scale: 0.94;
   }
 }
 
-.shell .ne-account-profile {
+.shell .cnm-account-profile {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 10px 14px 12px;
-  border-bottom: 1px solid var(--ne-rule);
+  border-bottom: 1px solid var(--cnm-rule);
   margin-bottom: 6px;
 }
 
-.shell .ne-account-name {
-  font-size: var(--ne-type-sub);
+.shell .cnm-account-name {
+  font-size: var(--cnm-type-sub);
   font-weight: 700;
-  color: var(--ne-label);
+  color: var(--cnm-label);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.shell .ne-account-tier {
+.shell .cnm-account-tier {
   display: inline-flex;
   align-items: center;
   align-self: flex-start;
   gap: 5px;
   padding: 3px 10px;
   border-radius: 999px;
-  background: var(--ne-fill);
-  color: var(--ne-dim);
+  background: var(--cnm-fill);
+  color: var(--cnm-dim);
   font-size: calc(13px * var(--text-scale, 1));
   font-weight: 650;
 }
 
-.shell .ne-account-tier.vip {
-  background: var(--ne-key-soft);
-  color: var(--ne-key);
+.shell .cnm-account-tier.vip {
+  background: var(--cnm-key-soft);
+  color: var(--cnm-key);
 }
 
-.shell .ne-account-signout {
+.shell .cnm-account-signout {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -436,148 +436,148 @@
   min-height: 52px;
   padding-inline: 14px;
   border-radius: 16px;
-  font-size: var(--ne-type-sub);
+  font-size: var(--cnm-type-sub);
   font-weight: 650;
   color: var(--apple-red);
   text-align: left;
 }
 
-.shell .ne-account-signout:hover,
-.shell .ne-account-signout:active {
-  background: var(--ne-fill);
+.shell .cnm-account-signout:hover,
+.shell .cnm-account-signout:active {
+  background: var(--cnm-fill);
 }
 
 /* --------------------------------------------------------------------------
  * 3. Scrollable Main Viewport & Notices
  * -------------------------------------------------------------------------- */
-.shell .ne-scroll {
+.shell .cnm-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  margin-top: calc(-1 * (var(--ne-bar) + var(--ne-bar-inset)));
-  padding: calc(var(--ne-bar) + var(--ne-bar-inset) + 20px) max(var(--ne-gutter), var(--ne-corner-clear))
-    max(48px, var(--ne-corner-clear));
+  margin-top: calc(-1 * (var(--cnm-bar) + var(--cnm-bar-inset)));
+  padding: calc(var(--cnm-bar) + var(--cnm-bar-inset) + 20px) max(var(--cnm-gutter), var(--cnm-corner-clear))
+    max(48px, var(--cnm-corner-clear));
   scrollbar-width: none;
   mask-image: linear-gradient(
-    transparent calc(var(--ne-bar-inset) + 8px),
-    #000 calc(var(--ne-bar) + var(--ne-bar-inset) + 18px)
+    transparent calc(var(--cnm-bar-inset) + 8px),
+    #000 calc(var(--cnm-bar) + var(--cnm-bar-inset) + 18px)
   );
 }
 
-.shell .ne-scroll.has-mini {
+.shell .cnm-scroll.has-mini {
   padding-bottom: 132px;
 }
 
-.shell .ne-scroll::-webkit-scrollbar {
+.shell .cnm-scroll::-webkit-scrollbar {
   display: none;
 }
 
-.shell .ne-qr-notice {
+.shell .cnm-qr-notice {
   display: flex;
   align-items: center;
   gap: 14px;
   padding: 14px 18px;
   border-radius: 18px;
   margin-bottom: 16px;
-  border: 1px solid var(--ne-key-border);
-  background: var(--ne-key-soft);
+  border: 1px solid var(--cnm-key-border);
+  background: var(--cnm-key-soft);
 }
 
-.shell .ne-qr-icon {
+.shell .cnm-qr-icon {
   display: grid;
   place-items: center;
   flex: none;
   width: 44px;
   height: 44px;
   border-radius: 12px;
-  background: var(--ne-key-soft);
-  color: var(--ne-key);
+  background: var(--cnm-key-soft);
+  color: var(--cnm-key);
 }
 
-.shell .ne-qr-copy {
+.shell .cnm-qr-copy {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
 }
 
-.shell .ne-qr-copy strong {
-  font-size: var(--ne-type-sub);
+.shell .cnm-qr-copy strong {
+  font-size: var(--cnm-type-sub);
   font-weight: 700;
-  color: var(--ne-label);
+  color: var(--cnm-label);
 }
 
-.shell .ne-qr-copy span {
-  font-size: var(--ne-type-label);
-  color: var(--ne-dim);
+.shell .cnm-qr-copy span {
+  font-size: var(--cnm-type-label);
+  color: var(--cnm-dim);
 }
 
-.shell .ne-notice {
+.shell .cnm-notice {
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 10px 14px 10px 16px;
   border-radius: 18px;
-  border: 1px solid var(--ne-key-border);
-  background: color-mix(in srgb, var(--ne-key-strong) 18%, var(--apple-card));
+  border: 1px solid var(--cnm-key-border);
+  background: color-mix(in srgb, var(--cnm-key-strong) 18%, var(--apple-card));
 }
 
-.shell .ne-inline-notice {
+.shell .cnm-inline-notice {
   margin-bottom: 16px;
 }
 
-.shell .ne-notice-icon {
+.shell .cnm-notice-icon {
   display: grid;
   place-items: center;
   flex: none;
-  color: var(--ne-key);
+  color: var(--cnm-key);
 }
 
-.shell .ne-notice-text {
+.shell .cnm-notice-text {
   flex: 1;
   min-width: 0;
-  font-size: var(--ne-type-label);
+  font-size: var(--cnm-type-label);
   font-weight: 550;
   line-height: 1.35;
-  color: var(--ne-label);
+  color: var(--cnm-label);
 }
 
-.shell .ne-notice-actions {
+.shell .cnm-notice-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   flex: none;
 }
 
-.shell .ne-notice-signin {
+.shell .cnm-notice-signin {
   min-height: 36px;
   padding: 0 14px;
   border-radius: 999px;
-  background: var(--ne-key-strong);
+  background: var(--cnm-key-strong);
   color: #fff;
   font-size: calc(14px * var(--text-scale, 1));
   font-weight: 650;
 }
 
-.shell .ne-notice-close {
+.shell .cnm-notice-close {
   display: grid;
   place-items: center;
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  color: var(--ne-dim);
+  color: var(--cnm-dim);
 }
 
-.shell .ne-notice-close:hover {
-  background: var(--ne-fill);
-  color: var(--ne-label);
+.shell .cnm-notice-close:hover {
+  background: var(--cnm-fill);
+  color: var(--cnm-label);
 }
 
 /* --------------------------------------------------------------------------
  * 4. Page Headers, Hero Bento Cards, Sections & Secondary Pills
  * -------------------------------------------------------------------------- */
-.shell .ne-page-head {
+.shell .cnm-page-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -585,48 +585,47 @@
   margin-bottom: 18px;
 }
 
-.shell .ne-page-title {
+.shell .cnm-page-title {
   margin: 0;
-  font-size: var(--ne-type-title);
+  font-size: var(--cnm-type-title);
   font-weight: 800;
   letter-spacing: -0.02em;
   line-height: 1.06;
 }
 
-.shell .ne-greeting-pill {
+.shell .cnm-greeting-pill {
   padding: 6px 14px;
   border-radius: 999px;
-  background: var(--ne-fill);
-  color: var(--ne-dim);
-  font-size: var(--ne-type-label);
+  background: var(--cnm-fill);
+  color: var(--cnm-dim);
+  font-size: var(--cnm-type-label);
   font-weight: 650;
 }
 
-.shell .ne-sync-badge {
-  font-size: var(--ne-type-label);
+.shell .cnm-sync-badge {
+  font-size: var(--cnm-type-label);
   font-weight: 600;
-  color: var(--ne-key);
+  color: var(--cnm-key);
 }
 
-.shell .ne-search-go {
+.shell .cnm-search-go {
   min-height: 44px;
   padding: 0 20px;
   border-radius: 999px;
-  background: var(--ne-key-strong);
+  background: var(--cnm-key-strong);
   color: #fff;
-  font-size: var(--ne-type-label);
+  font-size: var(--cnm-type-label);
   font-weight: 650;
 }
 
-/* 4 Quick-Mode Bento Cards */
-.shell .ne-hero-grid {
+.shell .cnm-hero-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 28px;
 }
 
-.shell .ne-hero-card {
+.shell .cnm-hero-card {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -638,37 +637,37 @@
   box-shadow: var(--shadow-raised);
 }
 
-.shell .ne-hero-card:hover {
+.shell .cnm-hero-card:hover {
   filter: brightness(1.06);
 }
 
-.shell .ne-hero-card:active {
+.shell .cnm-hero-card:active {
   scale: 0.97;
 }
 
-.shell .ne-hero-card.hero-daily {
-  background: linear-gradient(135deg, #d81b36 0%, #6f0d1b 100%);
+.shell .cnm-hero-card.hero-daily {
+  background: linear-gradient(135deg, #1ecc94 0%, #0b6e4b 100%);
 }
 
-.shell .ne-hero-card.hero-roaming {
-  background: linear-gradient(135deg, #2563eb 0%, #1e1b4b 100%);
+.shell .cnm-hero-card.hero-radio {
+  background: linear-gradient(135deg, #0ea5e9 0%, #0c4a6e 100%);
 }
 
-.shell .ne-hero-card.hero-heartbeat {
-  background: linear-gradient(135deg, #0d9488 0%, #064e3b 100%);
+.shell .cnm-hero-card.hero-soar {
+  background: linear-gradient(135deg, #f59e0b 0%, #78350f 100%);
 }
 
-.shell .ne-hero-card.hero-soar {
-  background: linear-gradient(135deg, #d97706 0%, #5c2807 100%);
+.shell .cnm-hero-card.hero-trend {
+  background: linear-gradient(135deg, #10b981 0%, #115e59 100%);
 }
 
-.shell .ne-hero-top {
+.shell .cnm-hero-top {
   display: flex;
   align-items: center;
   gap: 10px;
 }
 
-.shell .ne-hero-icon {
+.shell .cnm-hero-icon {
   display: grid;
   place-items: center;
   width: 40px;
@@ -677,40 +676,39 @@
   background: rgb(255 255 255 / 0.16);
 }
 
-.shell .ne-hero-badge {
-  font-size: var(--ne-type-sub);
+.shell .cnm-hero-badge {
+  font-size: var(--cnm-type-sub);
   font-weight: 750;
   letter-spacing: -0.01em;
 }
 
-.shell .ne-hero-sub {
+.shell .cnm-hero-sub {
   margin-top: 12px;
   font-size: calc(14px * var(--text-scale, 1));
   font-weight: 550;
-  color: rgb(255 255 255 / 0.84);
+  color: rgb(255 255 255 / 0.86);
   line-height: 1.3;
 }
 
-.shell .ne-section {
+.shell .cnm-section {
   margin-top: 28px;
 }
 
-.shell .ne-section-head {
+.shell .cnm-section-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   margin-bottom: 14px;
 }
 
-.shell .ne-section-head h2 {
+.shell .cnm-section-head h2 {
   margin: 0;
-  font-size: var(--ne-type-section);
+  font-size: var(--cnm-type-section);
   font-weight: 750;
   letter-spacing: -0.01em;
 }
 
-/* Single-Row Scrollable Category Pills with Registered Scroll-Driven Edge Fades */
-.shell .ne-sub-tabs {
+.shell .cnm-sub-tabs {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -724,15 +722,15 @@
   --fade-size: 28px;
   mask:
     linear-gradient(black, black) no-clip subtract,
-    linear-gradient(to right, black, transparent) 0 0 / var(--ne-fade-start) 100% no-repeat no-clip,
-    linear-gradient(to right, transparent, black) 100% 0 / var(--ne-fade-end) 100% no-repeat no-clip;
+    linear-gradient(to right, black, transparent) 0 0 / var(--cnm-fade-start) 100% no-repeat no-clip,
+    linear-gradient(to right, transparent, black) 100% 0 / var(--cnm-fade-end) 100% no-repeat no-clip;
 }
 
 @supports (animation-timeline: scroll()) {
-  .shell .ne-sub-tabs {
+  .shell .cnm-sub-tabs {
     animation:
-      ne-reveal-fade-start linear both,
-      ne-hide-fade-end linear both;
+      cnm-reveal-fade-start linear both,
+      cnm-hide-fade-end linear both;
     animation-timeline: scroll(self inline);
     animation-range:
       0 var(--fade-size),
@@ -740,23 +738,23 @@
   }
 }
 
-@keyframes ne-reveal-fade-start {
+@keyframes cnm-reveal-fade-start {
   to {
-    --ne-fade-start: var(--fade-size);
+    --cnm-fade-start: var(--fade-size);
   }
 }
 
-@keyframes ne-hide-fade-end {
+@keyframes cnm-hide-fade-end {
   from {
-    --ne-fade-end: var(--fade-size);
+    --cnm-fade-end: var(--fade-size);
   }
 }
 
-.shell .ne-sub-tabs::-webkit-scrollbar {
+.shell .cnm-sub-tabs::-webkit-scrollbar {
   display: none;
 }
 
-.shell .ne-pill {
+.shell .cnm-pill {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -764,67 +762,67 @@
   min-height: 44px;
   padding: 0 20px;
   border-radius: 999px;
-  font-size: var(--ne-type-sub);
+  font-size: var(--cnm-type-sub);
   font-weight: 600;
   white-space: nowrap;
   scroll-snap-align: start;
   border: 1px solid transparent;
 }
 
-.shell .ne-pill.brand {
-  background: var(--ne-key-soft);
-  border-color: var(--ne-key-border);
-  color: var(--ne-key);
+.shell .cnm-pill.brand {
+  background: var(--cnm-key-soft);
+  border-color: var(--cnm-key-border);
+  color: var(--cnm-key);
 }
 
-.shell .ne-pill.brand.active {
-  background: var(--ne-key-strong);
-  border-color: var(--ne-key-strong);
+.shell .cnm-pill.brand.active {
+  background: var(--cnm-key-strong);
+  border-color: var(--cnm-key-strong);
   color: #fff;
 }
 
-.shell .ne-pill.genre {
-  background: var(--ne-fill);
-  color: var(--ne-label);
+.shell .cnm-pill.genre {
+  background: var(--cnm-fill);
+  color: var(--cnm-label);
 }
 
-.shell .ne-pill.genre:hover {
-  background: var(--ne-fill-hover);
+.shell .cnm-pill.genre:hover {
+  background: var(--cnm-fill-hover);
 }
 
-.shell .ne-pill.genre.active {
-  background: var(--ne-label);
+.shell .cnm-pill.genre.active {
+  background: var(--cnm-label);
   color: var(--app-background);
 }
 
-.shell .ne-pill:active {
+.shell .cnm-pill:active {
   scale: 0.96;
 }
 
 /* --------------------------------------------------------------------------
- * 5. Playlists Grid & Collection Detail Header
+ * 5. Playlists / Radios / Artists Grids & Collection Detail Header
  * -------------------------------------------------------------------------- */
-.shell .ne-playlists-grid {
+.shell .cnm-playlists-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(var(--ne-tile), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--cnm-tile), 1fr));
   gap: 24px 18px;
 }
 
-.shell .ne-pl-card {
+.shell .cnm-pl-card {
   display: flex;
   flex-direction: column;
   min-width: 0;
   text-align: left;
-  color: var(--ne-label);
+  color: var(--cnm-label);
 }
 
-.shell .ne-pl-thumb {
+.shell .cnm-pl-thumb {
   position: relative;
   width: 100%;
   aspect-ratio: 1;
-  border-radius: var(--ne-corner);
+  border-radius: var(--cnm-corner);
   overflow: hidden;
-  background: var(--ne-fill);
+  background: var(--cnm-fill);
   margin-bottom: 10px;
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
   transition:
@@ -832,34 +830,34 @@
     box-shadow 180ms var(--motion-ease);
 }
 
-.shell.appearance-light .ne-pl-thumb {
+.shell.appearance-light .cnm-pl-thumb {
   box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08);
 }
 
-.shell .ne-pl-card:hover .ne-pl-thumb {
+.shell .cnm-pl-card:hover .cnm-pl-thumb {
   box-shadow: var(--shadow-raised);
 }
 
-.shell .ne-pl-card:active .ne-pl-thumb {
+.shell .cnm-pl-card:active .cnm-pl-thumb {
   scale: 0.96;
 }
 
-.shell .ne-pl-thumb img {
+.shell .cnm-pl-thumb img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.shell .ne-cover-fallback {
+.shell .cnm-cover-fallback {
   display: grid;
   place-items: center;
   width: 100%;
   height: 100%;
-  color: var(--ne-dim);
+  color: var(--cnm-dim);
 }
 
-.shell .ne-pl-play-count {
+.shell .cnm-pl-play-count {
   position: absolute;
   top: 8px;
   right: 8px;
@@ -876,8 +874,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.shell .ne-pl-title {
-  font-size: var(--ne-type-sub);
+.shell .cnm-pl-title {
+  font-size: var(--cnm-type-sub);
   font-weight: 650;
   line-height: 1.3;
   overflow: hidden;
@@ -886,48 +884,47 @@
   -webkit-box-orient: vertical;
 }
 
-.shell .ne-pl-sub {
+.shell .cnm-pl-sub {
   margin-top: 3px;
-  font-size: var(--ne-type-label);
-  color: var(--ne-dim);
+  font-size: var(--cnm-type-label);
+  color: var(--cnm-dim);
 }
 
-.shell .ne-artist-card {
+.shell .cnm-artist-card {
   align-items: center;
   text-align: center;
 }
 
-.shell .ne-artist-thumb {
+.shell .cnm-artist-thumb {
   border-radius: 50%;
 }
 
-/* Loading skeletons */
-.shell .ne-pl-skeleton {
+.shell .cnm-pl-skeleton {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.shell .ne-pl-skel-cover {
+.shell .cnm-pl-skel-cover {
   aspect-ratio: 1;
-  border-radius: var(--ne-corner);
-  background: var(--ne-fill);
-  animation: ne-pulse 1.4s ease-in-out infinite alternate;
+  border-radius: var(--cnm-corner);
+  background: var(--cnm-fill);
+  animation: cnm-pulse 1.4s ease-in-out infinite alternate;
 }
 
-.shell .ne-pl-skel-cover.round {
+.shell .cnm-pl-skel-cover.round {
   border-radius: 50%;
 }
 
-.shell .ne-pl-skel-line {
+.shell .cnm-pl-skel-line {
   width: 78%;
   height: 18px;
   border-radius: 6px;
-  background: var(--ne-fill);
-  animation: ne-pulse 1.4s ease-in-out infinite alternate;
+  background: var(--cnm-fill);
+  animation: cnm-pulse 1.4s ease-in-out infinite alternate;
 }
 
-@keyframes ne-pulse {
+@keyframes cnm-pulse {
   from {
     opacity: 0.5;
   }
@@ -936,41 +933,40 @@
   }
 }
 
-/* Collection Detail Header */
-.shell .ne-collection-head {
+.shell .cnm-collection-head {
   display: flex;
   align-items: center;
   gap: 24px;
   margin-bottom: 24px;
 }
 
-.shell .ne-collection-cover {
+.shell .cnm-collection-cover {
   flex: none;
   width: 196px;
   aspect-ratio: 1;
-  border-radius: var(--ne-corner);
+  border-radius: var(--cnm-corner);
   overflow: hidden;
-  background: var(--ne-fill);
+  background: var(--cnm-fill);
   box-shadow: var(--shadow-raised);
 }
 
-.shell .ne-collection-cover.round {
+.shell .cnm-collection-cover.round {
   border-radius: 50%;
 }
 
-.shell .ne-collection-cover img {
+.shell .cnm-collection-cover img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.shell .ne-collection-meta {
+.shell .cnm-collection-meta {
   flex: 1;
   min-width: 0;
 }
 
-.shell .ne-collection-title {
+.shell .cnm-collection-title {
   margin: 0 0 8px;
   font-size: calc(36px * var(--text-scale, 1));
   font-weight: 800;
@@ -978,26 +974,26 @@
   letter-spacing: -0.02em;
 }
 
-.shell .ne-collection-sub {
+.shell .cnm-collection-sub {
   display: flex;
   align-items: center;
   gap: 8px;
   margin: 0 0 18px;
-  font-size: var(--ne-type-sub);
+  font-size: var(--cnm-type-sub);
   font-weight: 600;
-  color: var(--ne-dim);
+  color: var(--cnm-dim);
 }
 
-.shell .ne-collection-actions,
-.shell .ne-roaming-actions {
+.shell .cnm-collection-actions,
+.shell .cnm-feature-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
 
-.shell .ne-btn-primary,
-.shell .ne-btn-secondary {
+.shell .cnm-btn-primary,
+.shell .cnm-btn-secondary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1005,52 +1001,51 @@
   min-height: 48px;
   padding: 0 22px;
   border-radius: 999px;
-  font-size: var(--ne-type-sub);
+  font-size: var(--cnm-type-sub);
   font-weight: 700;
 }
 
-.shell .ne-btn-primary {
-  background: var(--ne-key-strong);
+.shell .cnm-btn-primary {
+  background: var(--cnm-key-strong);
   color: #fff;
-  box-shadow: 0 6px 18px rgb(230 0 38 / 0.35);
+  box-shadow: 0 6px 18px var(--cnm-btn-shadow);
 }
 
-.shell .ne-btn-primary.large {
+.shell .cnm-btn-primary.large {
   min-height: 54px;
   padding: 0 28px;
-  font-size: var(--ne-type-name);
+  font-size: var(--cnm-type-name);
 }
 
-.shell .ne-btn-primary:hover {
+.shell .cnm-btn-primary:hover {
   filter: brightness(1.08);
 }
 
-.shell .ne-btn-secondary {
-  background: var(--ne-fill);
-  color: var(--ne-label);
+.shell .cnm-btn-secondary {
+  background: var(--cnm-fill);
+  color: var(--cnm-label);
 }
 
-.shell .ne-btn-secondary:hover {
-  background: var(--ne-fill-hover);
+.shell .cnm-btn-secondary:hover {
+  background: var(--cnm-fill-hover);
 }
 
-.shell .ne-btn-primary:active,
-.shell .ne-btn-secondary:active {
+.shell .cnm-btn-primary:active,
+.shell .cnm-btn-secondary:active {
   scale: 0.96;
 }
 
-/* Roaming & Empty States */
-.shell .ne-roaming-hero {
+.shell .cnm-feature-hero {
   display: flex;
   align-items: center;
   gap: 22px;
   padding: 24px;
   border-radius: 24px;
-  background: linear-gradient(135deg, rgb(37 99 235 / 0.22) 0%, rgb(230 0 38 / 0.16) 100%);
-  border: 1px solid var(--ne-rule);
+  background: var(--cnm-feature-hero-bg);
+  border: 1px solid var(--cnm-rule);
 }
 
-.shell .ne-roaming-badge {
+.shell .cnm-feature-badge {
   display: grid;
   place-items: center;
   flex: none;
@@ -1058,23 +1053,23 @@
   height: 78px;
   border-radius: 22px;
   background: rgb(255 255 255 / 0.12);
-  color: var(--ne-label);
+  color: var(--cnm-label);
 }
 
-.shell .ne-roaming-info h2 {
+.shell .cnm-feature-info h2 {
   margin: 0 0 6px;
-  font-size: var(--ne-type-section);
+  font-size: var(--cnm-type-section);
   font-weight: 750;
 }
 
-.shell .ne-roaming-info p {
+.shell .cnm-feature-info p {
   margin: 0 0 16px;
-  font-size: var(--ne-type-sub);
-  color: var(--ne-dim);
+  font-size: var(--cnm-type-sub);
+  color: var(--cnm-dim);
   line-height: 1.4;
 }
 
-.shell .ne-empty-card {
+.shell .cnm-empty-card {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1082,50 +1077,50 @@
   text-align: center;
   padding: 56px 24px;
   border-radius: 24px;
-  background: var(--ne-surface);
+  background: var(--cnm-surface);
 }
 
-.shell .ne-empty-emblem {
+.shell .cnm-empty-emblem {
   margin-bottom: 14px;
 }
 
-.shell .ne-empty-card h2 {
+.shell .cnm-empty-card h2 {
   margin: 0 0 8px;
-  font-size: var(--ne-type-section);
+  font-size: var(--cnm-type-section);
   font-weight: 750;
 }
 
-.shell .ne-empty-card p {
+.shell .cnm-empty-card p {
   margin: 0 0 22px;
-  max-width: 440px;
-  font-size: var(--ne-type-sub);
-  color: var(--ne-dim);
+  max-width: 460px;
+  font-size: var(--cnm-type-sub);
+  color: var(--cnm-dim);
   line-height: 1.45;
 }
 
-.shell .ne-search-tags {
+.shell .cnm-search-tags {
   display: flex;
   flex-direction: column;
   gap: 10px;
   margin-bottom: 8px;
 }
 
-.shell .ne-tags-label {
-  font-size: var(--ne-type-label);
+.shell .cnm-tags-label {
+  font-size: var(--cnm-type-label);
   font-weight: 650;
-  color: var(--ne-dim);
+  color: var(--cnm-dim);
 }
 
 /* --------------------------------------------------------------------------
- * 6. CarPlay Song List (non-nested interactive buttons, >= 44px hit targets)
+ * 6. CarPlay Song List
  * -------------------------------------------------------------------------- */
-.shell .ne-song-list {
+.shell .cnm-song-list {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 
-.shell .ne-song-row {
+.shell .cnm-song-row {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1134,19 +1129,19 @@
   transition: background-color 150ms var(--motion-ease);
 }
 
-.shell .ne-song-row:hover {
-  background: var(--ne-surface-hover);
+.shell .cnm-song-row:hover {
+  background: var(--cnm-surface-hover);
 }
 
-.shell .ne-song-row.is-playing {
-  background: var(--ne-key-soft);
+.shell .cnm-song-row.is-playing {
+  background: var(--cnm-key-soft);
 }
 
-.shell .ne-song-row.is-unplayable {
+.shell .cnm-song-row.is-unplayable {
   opacity: 0.54;
 }
 
-.shell .ne-song-main {
+.shell .cnm-song-main {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1156,64 +1151,64 @@
   padding: 4px 6px;
   border-radius: 12px;
   text-align: left;
-  color: var(--ne-label);
+  color: var(--cnm-label);
 }
 
-.shell .ne-song-idx {
+.shell .cnm-song-idx {
   flex: none;
   width: 30px;
   display: grid;
   place-items: center;
 }
 
-.shell .ne-idx-num {
-  font-size: var(--ne-type-sub);
+.shell .cnm-idx-num {
+  font-size: var(--cnm-type-sub);
   font-weight: 650;
-  color: var(--ne-faint);
+  color: var(--cnm-faint);
   font-variant-numeric: tabular-nums;
 }
 
-.shell .ne-idx-num.top {
-  color: var(--ne-key);
+.shell .cnm-idx-num.top {
+  color: var(--cnm-key);
   font-weight: 800;
 }
 
-.shell .ne-sound-bars {
+.shell .cnm-sound-bars {
   display: inline-flex;
   align-items: flex-end;
   gap: 2.5px;
   height: 16px;
 }
 
-.shell .ne-sound-bars i {
+.shell .cnm-sound-bars i {
   display: block;
   width: 3px;
   border-radius: 1.5px;
-  background: var(--ne-key);
+  background: var(--cnm-key);
 }
 
-.shell .ne-sound-bars i.b1 {
+.shell .cnm-sound-bars i.b1 {
   height: 7px;
 }
-.shell .ne-sound-bars i.b2 {
+.shell .cnm-sound-bars i.b2 {
   height: 14px;
 }
-.shell .ne-sound-bars i.b3 {
+.shell .cnm-sound-bars i.b3 {
   height: 9px;
 }
 
-.shell .ne-sound-bars i.anim {
-  animation: ne-bar-wave 0.75s ease-in-out infinite alternate;
+.shell .cnm-sound-bars i.anim {
+  animation: cnm-bar-wave 0.75s ease-in-out infinite alternate;
 }
 
-.shell .ne-sound-bars i.b2.anim {
+.shell .cnm-sound-bars i.b2.anim {
   animation-delay: 0.2s;
 }
-.shell .ne-sound-bars i.b3.anim {
+.shell .cnm-sound-bars i.b3.anim {
   animation-delay: 0.4s;
 }
 
-@keyframes ne-bar-wave {
+@keyframes cnm-bar-wave {
   from {
     height: 4px;
   }
@@ -1222,29 +1217,29 @@
   }
 }
 
-.shell .ne-song-thumb {
+.shell .cnm-song-thumb {
   flex: none;
   width: 56px;
   height: 56px;
-  border-radius: var(--ne-corner-small);
+  border-radius: var(--cnm-corner-small);
   overflow: hidden;
-  background: var(--ne-fill);
+  background: var(--cnm-fill);
   display: grid;
   place-items: center;
 }
 
-.shell .ne-song-thumb img {
+.shell .cnm-song-thumb img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.shell .ne-song-thumb-fallback {
-  color: var(--ne-dim);
+.shell .cnm-song-thumb-fallback {
+  color: var(--cnm-dim);
 }
 
-.shell .ne-song-body {
+.shell .cnm-song-body {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1252,28 +1247,28 @@
   gap: 2px;
 }
 
-.shell .ne-song-title-row {
+.shell .cnm-song-title-row {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
 
-.shell .ne-song-title {
-  font-size: var(--ne-type-name);
+.shell .cnm-song-title {
+  font-size: var(--cnm-type-name);
   font-weight: 650;
-  color: var(--ne-label);
+  color: var(--cnm-label);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.shell .ne-song-row.is-playing .ne-song-title {
-  color: var(--ne-key);
+.shell .cnm-song-row.is-playing .cnm-song-title {
+  color: var(--cnm-key);
 }
 
-.shell .ne-badge-vip,
-.shell .ne-badge-muted {
+.shell .cnm-badge-vip,
+.shell .cnm-badge-muted {
   flex: none;
   padding: 1px 6px;
   border-radius: 5px;
@@ -1282,79 +1277,79 @@
   line-height: 1.3;
 }
 
-.shell .ne-badge-vip {
-  color: var(--ne-key);
-  background: var(--ne-key-soft);
-  border: 1px solid var(--ne-key-border);
+.shell .cnm-badge-vip {
+  color: var(--cnm-key);
+  background: var(--cnm-key-soft);
+  border: 1px solid var(--cnm-key-border);
 }
 
-.shell .ne-badge-muted {
-  color: var(--ne-dim);
-  border: 1px solid var(--ne-rule);
+.shell .cnm-badge-muted {
+  color: var(--cnm-dim);
+  border: 1px solid var(--cnm-rule);
 }
 
-.shell .ne-song-artist {
-  font-size: var(--ne-type-sub);
-  color: var(--ne-dim);
+.shell .cnm-song-artist {
+  font-size: var(--cnm-type-sub);
+  color: var(--cnm-dim);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.shell .ne-song-duration {
+.shell .cnm-song-duration {
   flex: none;
   margin-left: 8px;
-  font-size: var(--ne-type-label);
+  font-size: var(--cnm-type-label);
   font-weight: 600;
-  color: var(--ne-faint);
+  color: var(--cnm-faint);
   font-variant-numeric: tabular-nums;
 }
 
-.shell .ne-song-action {
+.shell .cnm-song-action {
   flex: none;
   display: grid;
   place-items: center;
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  color: var(--ne-dim);
+  color: var(--cnm-dim);
 }
 
-.shell .ne-song-action:hover {
-  background: var(--ne-fill);
-  color: var(--ne-label);
+.shell .cnm-song-action:hover {
+  background: var(--cnm-fill);
+  color: var(--cnm-label);
 }
 
-.shell .ne-song-like.liked {
-  color: var(--ne-key);
+.shell .cnm-song-like.liked {
+  color: var(--cnm-key);
 }
 
-.shell .ne-song-play {
-  background: var(--ne-fill);
-  color: var(--ne-label);
+.shell .cnm-song-play {
+  background: var(--cnm-fill);
+  color: var(--cnm-label);
 }
 
-.shell .ne-song-row:hover .ne-song-play,
-.shell .ne-song-row.is-playing .ne-song-play {
-  background: var(--ne-key-strong);
+.shell .cnm-song-row:hover .cnm-song-play,
+.shell .cnm-song-row.is-playing .cnm-song-play {
+  background: var(--cnm-key-strong);
   color: #fff;
 }
 
-.shell .ne-list-loading,
-.shell .ne-list-empty {
+.shell .cnm-list-loading,
+.shell .cnm-list-empty {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
   padding: 48px 20px;
-  font-size: var(--ne-type-sub);
-  color: var(--ne-dim);
+  font-size: var(--cnm-type-sub);
+  color: var(--cnm-dim);
 }
 
 /* --------------------------------------------------------------------------
  * 7. Floating Glass Mini Player Capsule
  * -------------------------------------------------------------------------- */
-.shell .ne-mini {
+.shell .cnm-mini {
   position: absolute;
   left: 50%;
   bottom: 8px;
@@ -1368,8 +1363,8 @@
   overflow: hidden;
   border-radius: 42px;
   translate: -50% 0;
-  --mini-ink: var(--ne-label);
-  --mini-dim: var(--ne-dim);
+  --mini-ink: var(--cnm-label);
+  --mini-dim: var(--cnm-dim);
   color: var(--mini-ink);
   transition:
     translate 420ms var(--motion-ease),
@@ -1377,18 +1372,18 @@
     color 500ms ease;
 }
 
-.shell .ne-mini.on-light {
+.shell .cnm-mini.on-light {
   --mini-ink: rgb(0 0 0 / 0.88);
   --mini-dim: rgb(0 0 0 / 0.58);
 }
 
-.shell .ne-mini.away {
+.shell .cnm-mini.away {
   opacity: 0;
   translate: -50% 140%;
   pointer-events: none;
 }
 
-.shell .ne-mini-open {
+.shell .cnm-mini-open {
   flex: 1;
   min-width: 0;
   height: 100%;
@@ -1401,7 +1396,7 @@
   color: inherit;
 }
 
-.shell .ne-mini-vinyl {
+.shell .cnm-mini-vinyl {
   position: relative;
   flex: none;
   width: 64px;
@@ -1412,15 +1407,15 @@
   box-shadow: 0 3px 10px rgb(0 0 0 / 0.35);
   display: grid;
   place-items: center;
-  animation: ne-spin 16s linear infinite;
+  animation: cnm-spin 16s linear infinite;
   animation-play-state: paused;
 }
 
-.shell .ne-mini-vinyl.spinning {
+.shell .cnm-mini-vinyl.spinning {
   animation-play-state: running;
 }
 
-.shell .ne-mini-vinyl img {
+.shell .cnm-mini-vinyl img {
   display: block;
   width: 100%;
   height: 100%;
@@ -1428,17 +1423,17 @@
   object-fit: cover;
 }
 
-.shell .ne-mini-art-fallback {
+.shell .cnm-mini-art-fallback {
   display: grid;
   place-items: center;
   width: 100%;
   height: 100%;
   border-radius: 50%;
-  background: var(--ne-fill);
+  background: var(--cnm-fill);
   color: #fff;
 }
 
-.shell .ne-mini-spindle {
+.shell .cnm-mini-spindle {
   position: absolute;
   width: 10px;
   height: 10px;
@@ -1447,7 +1442,7 @@
   box-shadow: 0 0 3px rgb(0 0 0 / 0.7);
 }
 
-.shell .ne-mini-text {
+.shell .cnm-mini-text {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1455,31 +1450,31 @@
   gap: 2px;
 }
 
-.shell .ne-mini-title-row {
+.shell .cnm-mini-title-row {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
 
-.shell .ne-mini-name {
+.shell .cnm-mini-name {
   overflow: hidden;
-  font-size: var(--ne-type-name);
+  font-size: var(--cnm-type-name);
   font-weight: 650;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.shell .ne-mini-by {
+.shell .cnm-mini-by {
   overflow: hidden;
-  font-size: var(--ne-type-sub);
+  font-size: var(--cnm-type-sub);
   color: var(--mini-dim);
   white-space: nowrap;
   text-overflow: ellipsis;
   transition: color 500ms ease;
 }
 
-.shell .ne-mini-button {
+.shell .cnm-mini-button {
   flex: none;
   display: grid;
   place-items: center;
@@ -1489,33 +1484,33 @@
   color: var(--mini-ink);
 }
 
-.shell .ne-mini-button:hover {
+.shell .cnm-mini-button:hover {
   background: color-mix(in srgb, var(--mini-ink) 10%, transparent);
 }
 
-.shell .ne-mini-button:active {
+.shell .cnm-mini-button:active {
   background: color-mix(in srgb, var(--mini-ink) 20%, transparent);
   scale: 0.92;
 }
 
-.shell .ne-mini-button.active {
-  color: var(--ne-key);
-  background: var(--ne-key-soft);
+.shell .cnm-mini-button.active {
+  color: var(--cnm-key);
+  background: var(--cnm-key-soft);
 }
 
-.shell .ne-mini-progress {
+.shell .cnm-mini-progress {
   position: absolute;
   inset: auto 42px 0;
   height: 3px;
   border-radius: 2px;
-  background-color: var(--ne-key-strong);
+  background-color: var(--cnm-key-strong);
   clip-path: inset(0 calc((1 - var(--share, 0)) * 100%) 0 0);
 }
 
 /* --------------------------------------------------------------------------
- * 8. Slide-In Queue Drawer (Modal Overlay inside NeteaseApp)
+ * 8. Slide-In Queue Drawer
  * -------------------------------------------------------------------------- */
-.shell .ne-drawer-backdrop {
+.shell .cnm-drawer-backdrop {
   position: absolute;
   inset: 0;
   z-index: 30;
@@ -1523,115 +1518,126 @@
   justify-content: flex-end;
   background: rgb(0 0 0 / 0.44);
   backdrop-filter: blur(8px);
-  animation: ne-fade-in 200ms var(--motion-ease) both;
+  animation: cnm-fade-in 200ms var(--motion-ease) both;
 }
 
-@keyframes ne-fade-in {
+@keyframes cnm-fade-in {
   from {
     opacity: 0;
   }
 }
 
-.shell .ne-drawer {
-  width: min(440px, 88%);
+.shell .cnm-drawer {
+  width: min(460px, 90%);
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: color-mix(in srgb, var(--ne-card-bg) 92%, transparent);
+  background: color-mix(in srgb, var(--cnm-card-bg) 92%, transparent);
   backdrop-filter: blur(32px) saturate(160%);
-  border-left: 1px solid var(--ne-rule);
+  border-left: 1px solid var(--cnm-rule);
   box-shadow: -12px 0 36px rgb(0 0 0 / 0.45);
-  animation: ne-slide-drawer 260ms var(--motion-ease) both;
+  animation: cnm-slide-drawer 260ms var(--motion-ease) both;
 }
 
-@keyframes ne-slide-drawer {
+@keyframes cnm-slide-drawer {
   from {
     transform: translateX(100%);
   }
 }
 
-.shell .ne-drawer-head {
+.shell .cnm-drawer-head {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: safe center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 18px 20px;
-  border-bottom: 1px solid var(--ne-rule);
+  gap: 10px 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--cnm-rule);
   flex: none;
 }
 
-.shell .ne-drawer-title-group {
+.shell .cnm-drawer-title-group {
   display: flex;
   align-items: baseline;
   gap: 8px;
+  flex: none;
+  white-space: nowrap;
 }
 
-.shell .ne-drawer-title {
+.shell .cnm-drawer-title {
   margin: 0;
-  font-size: calc(22px * var(--text-scale, 1));
+  font-size: clamp(18px, calc(20px * var(--text-scale, 1)), 26px);
   font-weight: 750;
+  white-space: nowrap;
 }
 
-.shell .ne-drawer-count {
-  font-size: var(--ne-type-label);
-  color: var(--ne-dim);
+.shell .cnm-drawer-count {
+  font-size: var(--cnm-type-label);
+  color: var(--cnm-dim);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.shell .ne-drawer-actions {
+.shell .cnm-drawer-actions {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: safe center;
   gap: 6px;
+  margin-inline-start: auto;
 }
 
-.shell .ne-drawer-mode-btn,
-.shell .ne-drawer-clear-btn {
+.shell .cnm-drawer-mode-btn,
+.shell .cnm-drawer-clear-btn {
   display: inline-flex;
   align-items: center;
+  flex: none;
   gap: 5px;
   min-height: 44px;
   padding: 0 12px;
   border-radius: 999px;
-  background: var(--ne-fill);
-  color: var(--ne-label);
-  font-size: calc(13px * var(--text-scale, 1));
+  background: var(--cnm-fill);
+  color: var(--cnm-label);
+  font-size: clamp(12px, calc(13px * var(--text-scale, 1)), 17px);
   font-weight: 600;
+  white-space: nowrap;
 }
 
-.shell .ne-drawer-clear-btn:hover {
+.shell .cnm-drawer-clear-btn:hover {
   color: var(--apple-red);
 }
 
-.shell .ne-drawer-close-btn {
+.shell .cnm-drawer-close-btn {
+  flex: none;
   display: grid;
   place-items: center;
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  background: var(--ne-fill);
-  color: var(--ne-label);
+  background: var(--cnm-fill);
+  color: var(--cnm-label);
 }
 
-.shell .ne-drawer-list {
+.shell .cnm-drawer-list {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 10px 12px 24px;
   scrollbar-width: none;
 }
 
-.shell .ne-drawer-list::-webkit-scrollbar {
+.shell .cnm-drawer-list::-webkit-scrollbar {
   display: none;
 }
 
-.shell .ne-drawer-empty {
+.shell .cnm-drawer-empty {
   padding: 56px 20px;
   text-align: center;
-  font-size: var(--ne-type-sub);
-  color: var(--ne-dim);
+  font-size: var(--cnm-type-sub);
+  color: var(--cnm-dim);
 }
 
-.shell .ne-queue-row {
+.shell .cnm-queue-row {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1639,19 +1645,19 @@
   padding: 2px 4px;
 }
 
-.shell .ne-queue-row:hover {
-  background: var(--ne-surface-hover);
+.shell .cnm-queue-row:hover {
+  background: var(--cnm-surface-hover);
 }
 
-.shell .ne-queue-row.active {
-  background: var(--ne-key-soft);
+.shell .cnm-queue-row.active {
+  background: var(--cnm-key-soft);
 }
 
-.shell .ne-queue-row.unplayable {
+.shell .cnm-queue-row.unplayable {
   opacity: 0.54;
 }
 
-.shell .ne-queue-main {
+.shell .cnm-queue-main {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1660,23 +1666,23 @@
   min-height: 54px;
   padding: 6px 8px;
   text-align: left;
-  color: var(--ne-label);
+  color: var(--cnm-label);
 }
 
-.shell .ne-queue-indicator {
+.shell .cnm-queue-indicator {
   flex: none;
   width: 24px;
   display: grid;
   place-items: center;
 }
 
-.shell .ne-queue-num {
-  font-size: var(--ne-type-label);
-  color: var(--ne-faint);
+.shell .cnm-queue-num {
+  font-size: var(--cnm-type-label);
+  color: var(--cnm-faint);
   font-variant-numeric: tabular-nums;
 }
 
-.shell .ne-queue-body {
+.shell .cnm-queue-body {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1684,52 +1690,52 @@
   gap: 2px;
 }
 
-.shell .ne-queue-title-row {
+.shell .cnm-queue-title-row {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
 
-.shell .ne-queue-title {
-  font-size: var(--ne-type-sub);
+.shell .cnm-queue-title {
+  font-size: var(--cnm-type-sub);
   font-weight: 650;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.shell .ne-queue-row.active .ne-queue-title {
-  color: var(--ne-key);
+.shell .cnm-queue-row.active .cnm-queue-title {
+  color: var(--cnm-key);
 }
 
-.shell .ne-queue-artist {
+.shell .cnm-queue-artist {
   font-size: calc(14px * var(--text-scale, 1));
-  color: var(--ne-dim);
+  color: var(--cnm-dim);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.shell .ne-queue-remove {
+.shell .cnm-queue-remove {
   flex: none;
   display: grid;
   place-items: center;
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  color: var(--ne-dim);
+  color: var(--cnm-dim);
 }
 
-.shell .ne-queue-remove:hover {
-  background: var(--ne-fill);
-  color: var(--ne-label);
+.shell .cnm-queue-remove:hover {
+  background: var(--cnm-fill);
+  color: var(--cnm-label);
 }
 
 /* --------------------------------------------------------------------------
- * 9. Fullscreen CarPlay Vinyl Now Playing Overlay
+ * 9. Fullscreen CarPlay Now Playing Overlay (Vinyl / Synced Lyrics / Queue)
  * -------------------------------------------------------------------------- */
-.shell .ne-now {
+.shell .cnm-now {
   position: absolute;
   inset: 0;
   isolation: isolate;
@@ -1741,7 +1747,7 @@
     visibility 0s 520ms;
 }
 
-.shell .ne-now.open {
+.shell .cnm-now.open {
   translate: 0 0;
   visibility: visible;
   transition:
@@ -1749,18 +1755,18 @@
     visibility 0s;
 }
 
-.shell .ne-now-backdrop {
+.shell .cnm-now-backdrop {
   position: absolute;
   inset: 0;
   overflow: hidden;
-  background: radial-gradient(circle at 50% 34%, #4f0c16 0%, #230408 62%, #0e0204 100%);
+  background: var(--cnm-now-bg-dark);
 }
 
-.shell.appearance-light .ne-now-backdrop {
-  background: radial-gradient(circle at 50% 34%, #fce7ea 0%, #f1dce0 62%, #e6d3d7 100%);
+.shell.appearance-light .cnm-now-backdrop {
+  background: var(--cnm-now-bg-light);
 }
 
-.shell .ne-now-backdrop img {
+.shell .cnm-now-backdrop img {
   position: absolute;
   left: 50%;
   top: 50%;
@@ -1771,31 +1777,31 @@
   filter: blur(28px) saturate(150%);
 }
 
-.shell[data-lite] .ne-now-backdrop img {
+.shell[data-lite] .cnm-now-backdrop img {
   filter: saturate(120%);
   opacity: 0.35;
 }
 
-.shell .ne-now-backdrop::after {
+.shell .cnm-now-backdrop::after {
   content: '';
   position: absolute;
   inset: 0;
   background: rgb(0 0 0 / 0.45);
 }
 
-.shell.appearance-light .ne-now-backdrop::after {
+.shell.appearance-light .cnm-now-backdrop::after {
   background: rgb(255 255 255 / 0.46);
 }
 
-.shell .ne-now-panel {
+.shell .cnm-now-panel {
   container-type: size;
-  container-name: netease-now;
+  container-name: cnm-now;
 }
 
-.shell .ne-now-layout {
-  --ne-now-inset: max(0px, calc((var(--panel-radius) - 32px) * var(--corner-inset)));
+.shell .cnm-now-layout {
+  --cnm-now-inset: max(0px, calc((var(--panel-radius) - 32px) * var(--corner-inset)));
   position: absolute;
-  inset: var(--ne-now-inset) var(--ne-now-inset) var(--ne-now-inset) 0;
+  inset: var(--cnm-now-inset) var(--cnm-now-inset) var(--cnm-now-inset) 0;
   display: grid;
   grid-template-columns: 1fr auto;
   grid-template-rows: auto minmax(0, 1fr) auto auto;
@@ -1807,7 +1813,7 @@
   column-gap: 44px;
 }
 
-.shell .ne-now-header {
+.shell .cnm-now-header {
   grid-area: header;
   display: flex;
   align-items: center;
@@ -1815,7 +1821,13 @@
   margin-bottom: 14px;
 }
 
-.shell .ne-corner {
+.shell .cnm-now-corners {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.shell .cnm-corner {
   position: relative;
   display: grid;
   place-items: center;
@@ -1825,15 +1837,15 @@
   color: var(--text);
 }
 
-.shell .ne-corner:active {
+.shell .cnm-corner:active {
   scale: 0.92;
 }
 
-.shell .ne-corner.ne-on {
+.shell .cnm-corner.cnm-on {
   background: color-mix(in srgb, var(--text) 28%, transparent);
 }
 
-.shell .ne-corner-badge {
+.shell .cnm-corner-badge {
   position: absolute;
   top: 2px;
   right: 0;
@@ -1841,7 +1853,7 @@
   height: 20px;
   padding: 0 5px;
   border-radius: 999px;
-  background: #e60026;
+  background: var(--cnm-key-strong);
   color: #fff;
   font-size: 11px;
   font-weight: 750;
@@ -1850,7 +1862,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.shell .ne-now-brand {
+.shell .cnm-now-brand {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1862,7 +1874,7 @@
   color: var(--text-dim);
 }
 
-.shell .ne-now-info {
+.shell .cnm-now-info {
   grid-area: info;
   display: flex;
   flex-direction: column;
@@ -1872,33 +1884,33 @@
   text-align: center;
 }
 
-.shell .ne-now-text {
+.shell .cnm-now-text {
   display: flex;
   flex-direction: column;
   align-items: center;
   max-width: 100%;
-  animation: ne-now-from-right 420ms var(--motion-ease) both;
+  animation: cnm-now-from-right 420ms var(--motion-ease) both;
 }
 
-.shell .ne-now-text.from-left {
-  animation-name: ne-now-from-left;
+.shell .cnm-now-text.from-left {
+  animation-name: cnm-now-from-left;
 }
 
-@keyframes ne-now-from-right {
+@keyframes cnm-now-from-right {
   from {
     opacity: 0;
     translate: 40px 0;
   }
 }
 
-@keyframes ne-now-from-left {
+@keyframes cnm-now-from-left {
   from {
     opacity: 0;
     translate: -40px 0;
   }
 }
 
-.shell .ne-now-title-row {
+.shell .cnm-now-title-row {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1906,7 +1918,7 @@
   max-width: 100%;
 }
 
-.shell .ne-now-title {
+.shell .cnm-now-title {
   margin: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -1918,18 +1930,18 @@
   letter-spacing: -0.015em;
 }
 
-.shell .ne-now-vip {
+.shell .cnm-now-vip {
   flex: none;
   padding: 2px 9px;
   border-radius: 6px;
-  background: rgb(230 0 38 / 0.24);
-  border: 1px solid rgb(255 77 77 / 0.45);
-  color: #ff4d5a;
+  background: var(--cnm-vip-bg);
+  border: 1px solid var(--cnm-vip-border);
+  color: var(--cnm-vip-color);
   font-size: calc(14px * var(--text-scale, 1));
   font-weight: 750;
 }
 
-.shell .ne-now-artist {
+.shell .cnm-now-artist {
   max-width: 100%;
   margin: 8px 0 0;
   overflow: hidden;
@@ -1940,7 +1952,7 @@
   color: var(--text);
 }
 
-.shell .ne-now-album {
+.shell .cnm-now-album {
   max-width: 100%;
   margin: 4px 0 0;
   overflow: hidden;
@@ -1951,19 +1963,19 @@
   color: var(--text-dim);
 }
 
-.shell .ne-now-notice {
+.shell .cnm-now-notice {
   margin-top: 14px;
   max-width: 100%;
 }
 
-.shell .ne-now-controls {
+.shell .cnm-now-controls {
   display: flex;
   align-items: center;
   gap: 48px;
   margin-top: 24px;
 }
 
-.shell .ne-now-button {
+.shell .cnm-now-button {
   display: grid;
   place-items: center;
   width: 88px;
@@ -1972,34 +1984,34 @@
   color: var(--text);
 }
 
-.shell .ne-now-button.primary {
+.shell .cnm-now-button.primary {
   width: 108px;
   height: 108px;
 }
 
-.shell .ne-now-button.small {
+.shell .cnm-now-button.small {
   width: 58px;
   height: 58px;
   color: var(--text-dim);
 }
 
-.shell .ne-now-button:hover {
+.shell .cnm-now-button:hover {
   background: color-mix(in srgb, var(--text) 12%, transparent);
 }
 
-.shell .ne-now-button:active {
+.shell .cnm-now-button:active {
   background: color-mix(in srgb, var(--text) 22%, transparent);
   scale: 0.92;
 }
 
-.shell .ne-now-button.small.active,
-.shell .ne-like-btn.liked {
-  color: var(--ne-key);
-  background: color-mix(in srgb, var(--ne-key) 20%, transparent);
+.shell .cnm-now-button.small.active,
+.shell .cnm-like-btn.liked {
+  color: var(--cnm-key);
+  background: color-mix(in srgb, var(--cnm-key) 20%, transparent);
 }
 
-/* Vinyl Turntable Stage (Right Column in Landscape) */
-.shell .ne-vinyl-stage {
+/* Vinyl Turntable Stage */
+.shell .cnm-vinyl-stage {
   grid-area: art;
   align-self: center;
   justify-self: end;
@@ -2009,7 +2021,7 @@
   place-items: center;
 }
 
-.shell .ne-vinyl-assembly {
+.shell .cnm-vinyl-assembly {
   position: relative;
   width: 92%;
   height: 92%;
@@ -2017,7 +2029,7 @@
   place-items: center;
 }
 
-.shell .ne-vinyl-platter {
+.shell .cnm-vinyl-platter {
   width: 92%;
   height: 92%;
   border-radius: 50%;
@@ -2031,21 +2043,21 @@
   place-items: center;
 }
 
-.shell .ne-vinyl-disc {
+.shell .cnm-vinyl-disc {
   position: relative;
   width: 100%;
   height: 100%;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  animation: ne-spin 20s linear infinite;
+  animation: cnm-spin 20s linear infinite;
 }
 
-.shell .ne-vinyl-assembly.paused .ne-vinyl-disc {
+.shell .cnm-vinyl-assembly.paused .cnm-vinyl-disc {
   animation-play-state: paused;
 }
 
-.shell .ne-vinyl-grooves {
+.shell .cnm-vinyl-grooves {
   position: absolute;
   inset: 0;
   border-radius: 50%;
@@ -2058,7 +2070,7 @@
   );
 }
 
-.shell .ne-vinyl-label {
+.shell .cnm-vinyl-label {
   position: relative;
   width: 52%;
   height: 52%;
@@ -2070,17 +2082,17 @@
   place-items: center;
 }
 
-.shell .ne-vinyl-art {
+.shell .cnm-vinyl-art {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.shell .ne-vinyl-fallback {
+.shell .cnm-vinyl-fallback {
   color: rgb(255 255 255 / 0.65);
 }
 
-.shell .ne-vinyl-spindle {
+.shell .cnm-vinyl-spindle {
   position: absolute;
   width: 16px;
   height: 16px;
@@ -2089,7 +2101,7 @@
   box-shadow: 0 0 4px rgb(0 0 0 / 0.8);
 }
 
-.shell .ne-tonearm {
+.shell .cnm-tonearm {
   position: absolute;
   top: -6%;
   right: -4%;
@@ -2101,21 +2113,92 @@
   transition: transform 550ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.shell .ne-tonearm.arm-playing {
+.shell .cnm-tonearm.arm-playing {
   transform: rotate(0deg);
 }
 
-.shell .ne-tonearm.arm-paused {
+.shell .cnm-tonearm.arm-paused {
   transform: rotate(-28deg);
 }
 
-.shell .ne-tonearm-svg {
+.shell .cnm-tonearm-svg {
   width: 100%;
   height: 100%;
 }
 
+/* Real-Time Synced Lyrics Stage */
+.shell .cnm-lyrics,
+.shell .cnm-lyrics-box {
+  grid-area: art;
+  align-self: stretch;
+  width: min(540px, 44cqw);
+  min-height: 0;
+}
+
+.shell .cnm-lyrics {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 24px 6px 40cqh 0;
+  mask-image: linear-gradient(to bottom, transparent, #000 9%, #000 82%, transparent);
+}
+
+.shell .cnm-lyrics::-webkit-scrollbar {
+  display: none;
+}
+
+.shell .cnm-lyrics .lyric {
+  display: block;
+  margin: 0;
+  padding: 2px 6px;
+  border-radius: 10px;
+  text-align: start;
+  font-size: calc(30px * var(--text-scale, 1));
+  font-weight: 750;
+  line-height: 1.28;
+  color: var(--text);
+  opacity: 0.32;
+  transition:
+    opacity 0.4s ease,
+    color 0.3s ease;
+}
+
+.shell .cnm-lyrics .lyric.now,
+.shell .cnm-lyrics p.lyric {
+  opacity: 1;
+}
+
+.shell .cnm-lyrics .lyric.now {
+  color: var(--cnm-key);
+}
+
+.shell .cnm-lyrics button.lyric:active {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+.shell .cnm-lyrics .lyric.stanza {
+  margin-top: 22px;
+}
+
+.shell .cnm-lyrics-box {
+  display: grid;
+  place-items: center;
+}
+
+.shell .cnm-lyrics-none {
+  margin: 0;
+  font-size: calc(26px * var(--text-scale, 1));
+  font-weight: 650;
+  text-align: center;
+  color: var(--text-dim);
+}
+
 /* Inline Queue Panel in Now Playing */
-.shell .ne-now-queue {
+.shell .cnm-now-queue {
   grid-area: art;
   align-self: stretch;
   display: flex;
@@ -2127,7 +2210,7 @@
   background: color-mix(in srgb, var(--text) 8%, transparent);
 }
 
-.shell .ne-now-queue-head {
+.shell .cnm-now-queue-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2135,13 +2218,13 @@
   flex: none;
 }
 
-.shell .ne-now-queue-head h3 {
+.shell .cnm-now-queue-head h3 {
   margin: 0;
   font-size: calc(22px * var(--text-scale, 1));
   font-weight: 750;
 }
 
-.shell .ne-now-queue-clear {
+.shell .cnm-now-queue-clear {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -2153,46 +2236,46 @@
   font-weight: 600;
 }
 
-.shell .ne-now-queue-clear:hover {
+.shell .cnm-now-queue-clear:hover {
   background: color-mix(in srgb, var(--text) 12%, transparent);
   color: var(--text);
 }
 
-.shell .ne-now-queue-list {
+.shell .cnm-now-queue-list {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: none;
 }
 
-.shell .ne-now-queue-list::-webkit-scrollbar {
+.shell .cnm-now-queue-list::-webkit-scrollbar {
   display: none;
 }
 
-.shell .ne-now-queue-empty {
+.shell .cnm-now-queue-empty {
   margin: auto;
-  font-size: var(--ne-type-sub);
+  font-size: var(--cnm-type-sub);
   color: var(--text-dim);
 }
 
-.shell .ne-now-queue-row {
+.shell .cnm-now-queue-row {
   display: flex;
   align-items: center;
   gap: 4px;
   border-bottom: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
 }
 
-.shell .ne-now-queue-row.active {
-  background: color-mix(in srgb, var(--ne-key) 22%, transparent);
+.shell .cnm-now-queue-row.active {
+  background: color-mix(in srgb, var(--cnm-key) 22%, transparent);
   border-radius: 10px;
   border-bottom-color: transparent;
 }
 
-.shell .ne-now-queue-row.unplayable {
+.shell .cnm-now-queue-row.unplayable {
   opacity: 0.52;
 }
 
-.shell .ne-now-queue-main {
+.shell .cnm-now-queue-main {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -2204,7 +2287,7 @@
   color: var(--text);
 }
 
-.shell .ne-now-queue-idx {
+.shell .cnm-now-queue-idx {
   flex: none;
   width: 24px;
   display: grid;
@@ -2214,14 +2297,14 @@
   font-variant-numeric: tabular-nums;
 }
 
-.shell .ne-now-queue-meta {
+.shell .cnm-now-queue-meta {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
 }
 
-.shell .ne-now-queue-meta strong {
+.shell .cnm-now-queue-meta strong {
   font-size: calc(18px * var(--text-scale, 1));
   font-weight: 650;
   white-space: nowrap;
@@ -2229,7 +2312,7 @@
   text-overflow: ellipsis;
 }
 
-.shell .ne-now-queue-meta span {
+.shell .cnm-now-queue-meta span {
   font-size: calc(14px * var(--text-scale, 1));
   color: var(--text-dim);
   white-space: nowrap;
@@ -2237,7 +2320,7 @@
   text-overflow: ellipsis;
 }
 
-.shell .ne-now-queue-remove {
+.shell .cnm-now-queue-remove {
   flex: none;
   display: grid;
   place-items: center;
@@ -2247,13 +2330,13 @@
   color: var(--text-dim);
 }
 
-.shell .ne-now-queue-remove:hover {
+.shell .cnm-now-queue-remove:hover {
   background: color-mix(in srgb, var(--text) 14%, transparent);
   color: var(--text);
 }
 
-/* Native Accessible Progress & Volume Range Sliders */
-.shell .ne-now-progress {
+/* Range Sliders */
+.shell .cnm-now-progress {
   grid-area: progress;
   display: grid;
   grid-template-columns: auto 1fr auto;
@@ -2262,7 +2345,7 @@
   margin-top: 18px;
 }
 
-.shell .ne-now-time {
+.shell .cnm-now-time {
   min-width: 3.4em;
   font-size: calc(20px * var(--text-scale, 1));
   font-weight: 600;
@@ -2270,11 +2353,11 @@
   color: var(--text-dim);
 }
 
-.shell .ne-now-time:last-child {
+.shell .cnm-now-time:last-child {
   text-align: right;
 }
 
-.shell .ne-range {
+.shell .cnm-range {
   --slider-track-size: 8px;
   --slider-thumb-size: 18px;
   --slider-track-color: color-mix(in srgb, var(--text) 24%, transparent);
@@ -2290,18 +2373,18 @@
   cursor: pointer;
 }
 
-.shell .ne-seek-range {
-  --slider-fill-color: #e60026;
+.shell .cnm-seek-range {
+  --slider-fill-color: var(--cnm-slider-fill);
   --slider-thumb-color: #ffffff;
 }
 
-.shell .ne-volume-range {
+.shell .cnm-volume-range {
   --slider-track-size: 6px;
   --slider-thumb-size: 18px;
   flex: 1;
 }
 
-.shell .ne-range::-webkit-slider-runnable-track {
+.shell .cnm-range::-webkit-slider-runnable-track {
   block-size: var(--slider-track-size);
   border: 0;
   border-radius: 999px;
@@ -2312,7 +2395,7 @@
   );
 }
 
-.shell .ne-range::-webkit-slider-thumb {
+.shell .cnm-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   inline-size: var(--slider-thumb-size);
@@ -2324,20 +2407,20 @@
   box-shadow: 0 1px 6px rgb(0 0 0 / 0.45);
 }
 
-.shell .ne-range::-moz-range-track {
+.shell .cnm-range::-moz-range-track {
   block-size: var(--slider-track-size);
   border: 0;
   border-radius: 999px;
   background: var(--slider-track-color);
 }
 
-.shell .ne-range::-moz-range-progress {
+.shell .cnm-range::-moz-range-progress {
   block-size: var(--slider-track-size);
   border-radius: 999px;
   background: var(--slider-fill-color);
 }
 
-.shell .ne-range::-moz-range-thumb {
+.shell .cnm-range::-moz-range-thumb {
   inline-size: var(--slider-thumb-size);
   block-size: var(--slider-thumb-size);
   border: 0;
@@ -2346,7 +2429,7 @@
 }
 
 /* Extras Row */
-.shell .ne-now-extras {
+.shell .cnm-now-extras {
   grid-area: extras;
   display: flex;
   align-items: center;
@@ -2354,7 +2437,7 @@
   margin-top: 8px;
 }
 
-.shell .ne-now-mode-pill {
+.shell .cnm-now-mode-pill {
   padding: 5px 14px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--text) 12%, transparent);
@@ -2363,7 +2446,7 @@
   font-weight: 600;
 }
 
-.shell .ne-volume {
+.shell .cnm-volume {
   display: flex;
   flex: 0 1 360px;
   align-items: center;
@@ -2372,75 +2455,75 @@
 }
 
 /* --------------------------------------------------------------------------
- * 10. Container Query Responsive Adaptations (21 Cabin Screens)
+ * 10. Container Query Responsive Adaptations
  * -------------------------------------------------------------------------- */
-@container netease (max-width: 760px) {
-  .shell .ne-hero-grid {
+@container cnm (max-width: 760px) {
+  .shell .cnm-hero-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .shell .ne-collection-head {
+  .shell .cnm-collection-head {
     flex-direction: column;
     align-items: flex-start;
     gap: 16px;
   }
 
-  .shell .ne-collection-cover {
+  .shell .cnm-collection-cover {
     width: 156px;
   }
 }
 
-@container netease (max-height: 520px) {
-  .shell .netease-app,
-  .shell .ne-bar,
-  .shell .ne-scroll {
-    --ne-bar: 58px;
-    --ne-bar-inset: max(0px, calc((var(--panel-radius) - 29px) * var(--corner-inset)));
-    --ne-gutter: 18px;
-    --ne-tile: 148px;
+@container cnm (max-height: 520px) {
+  .shell .cnm-app,
+  .shell .cnm-bar,
+  .shell .cnm-scroll {
+    --cnm-bar: 58px;
+    --cnm-bar-inset: max(0px, calc((var(--panel-radius) - 29px) * var(--corner-inset)));
+    --cnm-gutter: 18px;
+    --cnm-tile: 148px;
   }
 
-  .shell .ne-round,
-  .shell .netease-app button.ne-me {
+  .shell .cnm-round,
+  .shell .cnm-app button.cnm-me {
     width: 48px;
     height: 48px;
   }
 
-  .shell .ne-tab {
+  .shell .cnm-tab {
     min-width: 82px;
     padding-inline: 14px;
     font-size: 13px;
   }
 
-  .shell .ne-hero-card {
+  .shell .cnm-hero-card {
     min-height: 98px;
     padding: 12px 14px;
   }
 
-  .shell .ne-scroll.has-mini {
+  .shell .cnm-scroll.has-mini {
     padding-bottom: 104px;
   }
 
-  .shell .ne-mini {
+  .shell .cnm-mini {
     height: 70px;
     border-radius: 35px;
     width: min(640px, calc(100% - 36px));
   }
 
-  .shell .ne-mini-vinyl {
+  .shell .cnm-mini-vinyl {
     width: 52px;
     height: 52px;
     padding: 5px;
   }
 
-  .shell .ne-mini-button {
+  .shell .cnm-mini-button {
     width: 48px;
     height: 48px;
   }
 }
 
-@container netease-now (aspect-ratio < 1) {
-  .shell .ne-now-layout {
+@container cnm-now (aspect-ratio < 1) {
+  .shell .cnm-now-layout {
     grid-template-columns: 1fr;
     grid-template-rows: auto auto minmax(0, 1fr) auto auto;
     grid-template-areas:
@@ -2451,56 +2534,124 @@
       'extras';
   }
 
-  .shell .ne-vinyl-stage {
+  .shell .cnm-vinyl-stage {
     justify-self: center;
     height: min(32cqh, 60cqw);
   }
 
-  .shell .ne-now-queue {
+  .shell .cnm-now-queue,
+  .shell .cnm-lyrics,
+  .shell .cnm-lyrics-box {
     width: 100%;
     max-height: 36cqh;
   }
+
+  .shell .cnm-lyrics {
+    padding-bottom: 10cqh;
+  }
 }
 
-@container netease-now (max-height: 520px) {
-  .shell .ne-corner {
+@container cnm-now (max-height: 520px) {
+  .shell .cnm-corner {
     width: 48px;
     height: 48px;
   }
 
-  .shell .ne-now-header {
+  .shell .cnm-now-header {
     margin-bottom: 8px;
   }
 
-  .shell .ne-now-controls {
+  .shell .cnm-now-controls {
     gap: 28px;
     margin-top: 12px;
   }
 
-  .shell .ne-now-button {
+  .shell .cnm-now-button {
     width: 68px;
     height: 68px;
   }
 
-  .shell .ne-now-button.primary {
+  .shell .cnm-now-button.primary {
     width: 84px;
     height: 84px;
   }
 
-  .shell .ne-now-progress {
+  .shell .cnm-now-progress {
     margin-top: 10px;
   }
 
-  .shell .ne-now-extras {
+  .shell .cnm-now-extras {
     margin-top: 4px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .shell .netease-app *,
-  .shell .ne-now,
-  .shell .ne-now * {
+  .shell .cnm-app *,
+  .shell .cnm-now,
+  .shell .cnm-now * {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* Brand theme tokens (NetEase crimson vs QQ Music emerald) */
+.shell .cnm-app.qqmusic-app,
+.shell .cnm-now.qqmusic-now {
+  --cnm-key: #1ecc94;
+  --cnm-key-strong: #31c27c;
+  --cnm-key-soft: rgb(30 204 148 / 0.16);
+  --cnm-key-border: rgb(49 194 124 / 0.38);
+  --cnm-btn-shadow: rgb(49 194 124 / 0.34);
+  --cnm-feature-hero-bg: linear-gradient(135deg, rgb(30 204 148 / 0.22) 0%, rgb(14 165 233 / 0.16) 100%);
+  --cnm-now-bg-dark: radial-gradient(circle at 50% 34%, #0b4a33 0%, #052218 62%, #02100b 100%);
+  --cnm-now-bg-light: radial-gradient(circle at 50% 34%, #e5faf0 0%, #d4f0e3 62%, #c6e6d8 100%);
+  --cnm-vip-bg: rgb(30 204 148 / 0.24);
+  --cnm-vip-border: rgb(49 194 124 / 0.52);
+  --cnm-vip-color: #31c27c;
+  --cnm-slider-fill: #1ecc94;
+}
+
+.shell.appearance-light .cnm-app.qqmusic-app,
+.shell.appearance-light .cnm-now.qqmusic-now {
+  --cnm-key: #15a866;
+  --cnm-key-strong: #12985b;
+  --cnm-key-soft: rgb(21 168 102 / 0.11);
+  --cnm-key-border: rgb(21 168 102 / 0.32);
+}
+
+.shell .cnm-app.netease-app,
+.shell .cnm-now.netease-now {
+  --cnm-key: #ff3b4e;
+  --cnm-key-strong: #e60026;
+  --cnm-key-soft: rgb(230 0 38 / 0.16);
+  --cnm-key-border: rgb(255 59 78 / 0.36);
+  --cnm-btn-shadow: rgb(230 0 38 / 0.35);
+  --cnm-feature-hero-bg: linear-gradient(135deg, rgb(37 99 235 / 0.22) 0%, rgb(230 0 38 / 0.16) 100%);
+  --cnm-now-bg-dark: radial-gradient(circle at 50% 34%, #4f0c16 0%, #230408 62%, #0e0204 100%);
+  --cnm-now-bg-light: radial-gradient(circle at 50% 34%, #fce7ea 0%, #f1dce0 62%, #e6d3d7 100%);
+  --cnm-vip-bg: rgb(230 0 38 / 0.24);
+  --cnm-vip-border: rgb(255 77 77 / 0.45);
+  --cnm-vip-color: #ff4d5a;
+  --cnm-slider-fill: #e60026;
+}
+
+.shell.appearance-light .cnm-app.netease-app,
+.shell.appearance-light .cnm-now.netease-now {
+  --cnm-key: #d90024;
+  --cnm-key-strong: #c80021;
+  --cnm-key-soft: rgb(217 0 36 / 0.11);
+  --cnm-key-border: rgb(217 0 36 / 0.3);
+}
+
+.shell .cnm-app.netease-app .cnm-hero-card.hero-daily {
+  background: linear-gradient(135deg, #d81b36 0%, #6f0d1b 100%);
+}
+.shell .cnm-app.netease-app .cnm-hero-card.hero-roaming {
+  background: linear-gradient(135deg, #2563eb 0%, #1e1b4b 100%);
+}
+.shell .cnm-app.netease-app .cnm-hero-card.hero-heartbeat {
+  background: linear-gradient(135deg, #0d9488 0%, #064e3b 100%);
+}
+.shell .cnm-app.netease-app .cnm-hero-card.hero-soar {
+  background: linear-gradient(135deg, #d97706 0%, #5c2807 100%);
 }

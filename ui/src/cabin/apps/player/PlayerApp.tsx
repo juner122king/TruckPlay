@@ -368,7 +368,15 @@ function Volume() {
 }
 
 /** A song's or video's cover, from its tags / captured poster, or a note/film glyph without one. */
-function Cover({ song, size, isVideo }: { song: PlayerSong; size: 'row' | 'video-row' | 'mini' | 'now'; isVideo: boolean }) {
+function Cover({
+  song,
+  size,
+  isVideo,
+}: {
+  song: PlayerSong
+  size: 'row' | 'video-row' | 'mini' | 'now'
+  isVideo: boolean
+}) {
   const posters = usePlayer((state) => state.posters)
   const cover = coverOf(song, posters)
   return (

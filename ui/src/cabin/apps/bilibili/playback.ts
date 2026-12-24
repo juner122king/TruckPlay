@@ -1,6 +1,6 @@
 import { type BilibiliMovieItem, type BilibiliVideo, isInHost } from '../../../shared/host'
 import { whenTransitionEnds } from '../../state/launch'
-import { ask, getShowsCount, isPlaybackActive, positionNow, positionOf, send } from './bridge'
+import { ask, getShowsCount, isPlaybackActive, positionNow, positionOf, send, setSuppressedWatchedBvid } from './bridge'
 import { SEARCHES_KEPT, useBilibili, WATCHED_KEPT } from './store'
 import type { BilibiliTab, HomeMode, MineSection, SearchFilter, SearchOrder } from './types'
 
@@ -47,6 +47,7 @@ export function playMovieItem(movie: BilibiliMovieItem, openPlayer = true): void
 export function play(video?: BilibiliVideo, openPlayer = true, page?: number, options?: PlayOptions): void {
   const { queue } = useBilibili.getState()
   if (video) {
+    setSuppressedWatchedBvid(null)
     const now = performance.now()
     const wallAt = Date.now()
     const effectiveEpId = options?.epId ?? video.epId
@@ -511,6 +512,7 @@ export function leavePlayer(): void {
 }
 
 export function stopVideo(): void {
+  setSuppressedWatchedBvid(null)
   send({ action: 'stop' })
   send({ action: 'hide' })
   useBilibili.setState({
@@ -587,6 +589,8 @@ export function clearSearches(): void {
 }
 
 export function clearWatched(): void {
+  const { current, playback } = useBilibili.getState()
+  setSuppressedWatchedBvid(current?.bvid || playback?.bvid || null)
   useBilibili.setState({ watched: [] })
 }
 

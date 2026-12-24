@@ -96,10 +96,7 @@ export function AlbumDetailView({ album }: { album: ExtendedXimalayaAlbum }) {
             {totalCount > 0 && <span>{t(`共 ${totalCount} 集`, `${totalCount} episodes`)}</span>}
             {progress && (
               <span className="xm-resume-hint">
-                {t(
-                  `上次听到第 ${progress.episodeNumber ?? 1} 集`,
-                  `Last played Ep. ${progress.episodeNumber ?? 1}`,
-                )}
+                {t(`上次听到第 ${progress.episodeNumber ?? 1} 集`, `Last played Ep. ${progress.episodeNumber ?? 1}`)}
               </span>
             )}
           </div>

@@ -13,7 +13,6 @@ import {
 import type { MediaSource } from '../../../shared/media'
 import { whenTransitionEnds } from '../../state/launch'
 import type { Hole } from '../youtube/youtube'
-import { SONGS, VIDEOS } from './mock'
 
 export type PlayerTab = 'music' | 'videos'
 
@@ -58,8 +57,8 @@ export interface PlayerState {
 const IN_HOST = typeof window !== 'undefined' && isInHost()
 
 export const usePlayer = create<PlayerState>(() => ({
-  songs: IN_HOST ? null : SONGS,
-  videos: IN_HOST ? null : VIDEOS,
+  songs: null,
+  videos: null,
   folder: IN_HOST ? null : 'Documents\\Euro Truck Simulator 2\\music',
   videosFolder: IN_HOST ? null : 'Documents\\Euro Truck Simulator 2\\videos',
   tab: 'music',
@@ -73,6 +72,15 @@ export const usePlayer = create<PlayerState>(() => ({
   volume: 1,
   posters: {},
 }))
+
+if (typeof window !== 'undefined' && !IN_HOST) {
+  void import('./mock').then(({ SONGS, VIDEOS }) => {
+    usePlayer.setState((state) => ({
+      songs: state.songs ?? SONGS,
+      videos: state.videos ?? VIDEOS,
+    }))
+  })
+}
 
 /** Where extracted media covers are served (the host's `music_folder::COVERS_HOST`). */
 const COVERS = 'https://westplay.music-covers/'

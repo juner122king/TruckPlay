@@ -105,14 +105,15 @@ const HISTORY_CACHE_TTL_MS = 2 * 60 * 1000
 
 function HistoryList({ smoothTop }: { smoothTop: boolean }) {
   const uid = useBilibili((store) => store.profile?.mid ?? '')
-  const freshCache =
+  const [initialCache] = useState(() =>
     !smoothTop && historyCache && historyCache.uid === uid && Date.now() - historyCache.cachedAt < HISTORY_CACHE_TTL_MS
       ? historyCache
-      : null
-  const [videos, setVideos] = useState<BilibiliVideo[]>(() => freshCache?.videos ?? [])
-  const [cursor, setCursor] = useState<BilibiliHistoryCursor | null>(() => freshCache?.cursor ?? null)
-  const [hasMore, setHasMore] = useState(() => freshCache?.hasMore ?? true)
-  const [status, setStatus] = useState<FeedStatus>(() => (freshCache ? 'done' : 'loading'))
+      : null,
+  )
+  const [videos, setVideos] = useState<BilibiliVideo[]>(() => initialCache?.videos ?? [])
+  const [cursor, setCursor] = useState<BilibiliHistoryCursor | null>(() => initialCache?.cursor ?? null)
+  const [hasMore, setHasMore] = useState(() => initialCache?.hasMore ?? true)
+  const [status, setStatus] = useState<FeedStatus>(() => (initialCache ? 'done' : 'loading'))
   const reqSeq = useRef(0)
   const scrollRef = useRef<HTMLDivElement>(null)
 
@@ -150,7 +151,14 @@ function HistoryList({ smoothTop }: { smoothTop: boolean }) {
   )
 
   useEffect(() => {
-    if (freshCache) return
+    if (
+      !smoothTop &&
+      historyCache &&
+      historyCache.uid === uid &&
+      Date.now() - historyCache.cachedAt < HISTORY_CACHE_TTL_MS
+    ) {
+      return
+    }
     let cancelled = false
     const seq = ++reqSeq.current
     if (smoothTop) {
@@ -175,7 +183,7 @@ function HistoryList({ smoothTop }: { smoothTop: boolean }) {
     return () => {
       cancelled = true
     }
-  }, [freshCache, smoothTop, uid])
+  }, [smoothTop, uid])
 
   const onScroll = (e: UIEvent<HTMLDivElement>) => {
     if (!hasMore || status !== 'done' || videos.length >= 120) return

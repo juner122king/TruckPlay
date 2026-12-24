@@ -119,9 +119,13 @@ function OpenVideoPlayer() {
 
   useEffect(() => {
     if (!playing || !controls) return
-    setNow(performance.now())
-    const timer = window.setInterval(() => setNow(performance.now()), 250)
-    return () => window.clearInterval(timer)
+    const tick = () => setNow(performance.now())
+    const immediate = window.setTimeout(tick, 0)
+    const timer = window.setInterval(tick, 250)
+    return () => {
+      window.clearTimeout(immediate)
+      window.clearInterval(timer)
+    }
   }, [playing, controls])
 
   useEffect(() => {

@@ -17,8 +17,25 @@ import {
   postToHost,
 } from '../../../shared/host'
 import type { MediaSource } from '../../../shared/media'
-import { previewAnswer, previewQueue } from './preview'
 import { positionOf } from './time'
+
+let previewModule: typeof import('./preview') | null = null
+let previewModulePromise: Promise<typeof import('./preview')> | null = null
+
+export function loadPreview(): Promise<typeof import('./preview')> {
+  if (previewModule) return Promise.resolve(previewModule)
+  if (!previewModulePromise) {
+    previewModulePromise = import('./preview').then((m) => {
+      previewModule = m
+      return m
+    })
+  }
+  return previewModulePromise
+}
+
+function previewAnswerLazy<Q extends Question>(question: Q): Promise<Answers[Q['ask']]> {
+  return loadPreview().then((m) => m.previewAnswer(question))
+}
 
 export { positionOf } from './time'
 
@@ -454,7 +471,7 @@ useAppleMusic.subscribe((state, before) => {
 
 const asking = createAsking<Question, Answers>(
   (id, question) => appleMusic({ action: 'ask', id, question }),
-  previewAnswer,
+  previewAnswerLazy,
   isInHost,
 )
 /** A question's answer: as known this session, or (`fresh`, or not known) asked of Apple Music. */
@@ -721,10 +738,17 @@ export function play(item: AppleMusicItem): void {
     savePlayback(next)
     return
   }
-  const queue = previewQueue(item)
-  if (queue) {
-    playFrom(queue.context, queue.tracks, Math.max(0, queue.index), isStation ? false : undefined)
-    if (isStation) showPlayback({ repeat: 'off' })
+  const applyPreviewQueue = (mod: typeof import('./preview')) => {
+    const queue = mod.previewQueue(item)
+    if (queue) {
+      playFrom(queue.context, queue.tracks, Math.max(0, queue.index), isStation ? false : undefined)
+      if (isStation) showPlayback({ repeat: 'off' })
+    }
+  }
+  if (previewModule) {
+    applyPreviewQueue(previewModule)
+  } else {
+    void loadPreview().then(applyPreviewQueue)
   }
 }
 

@@ -350,9 +350,13 @@ function usePosition(active: boolean, intervalMs: number): { time: number; durat
   const playing = state?.state === 1
   useEffect(() => {
     if (!active || !playing) return
-    setNow(performance.now())
-    const timer = setInterval(() => setNow(performance.now()), intervalMs)
-    return () => clearInterval(timer)
+    const tick = () => setNow(performance.now())
+    const immediate = setTimeout(tick, 0)
+    const timer = setInterval(tick, intervalMs)
+    return () => {
+      clearTimeout(immediate)
+      clearInterval(timer)
+    }
   }, [active, playing, intervalMs])
   if (!state) return { time: 0, duration: 0 }
   const run = playing ? Math.max(0, (now - at) / 1000) : 0

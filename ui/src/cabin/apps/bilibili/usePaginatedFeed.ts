@@ -72,8 +72,7 @@ interface FeedState<T> {
   status: FeedStatus
 }
 
-function initialStateFor<T>(resetKey: string, refreshKey: number, cacheable: boolean): FeedState<T> {
-  const feedKey = `${resetKey}:${refreshKey}`
+function initialStateFor<T>(feedKey: string, resetKey: string, refreshKey: number, cacheable: boolean): FeedState<T> {
   const cached = cacheable ? readCache<T>(resetKey, refreshKey) : null
   if (cached) {
     return {
@@ -100,8 +99,12 @@ export function usePaginatedFeed<T>({
   onAnswer,
   cacheable = true,
 }: UsePaginatedFeedOptions<T>) {
-  const feedKey = `${resetKey}:${refreshKey}`
-  const [state, setState] = useState<FeedState<T>>(() => initialStateFor<T>(resetKey, refreshKey, cacheable))
+  const feedKey = `${resetKey}:${refreshKey}:${cacheable ? 1 : 0}`
+  const [state, setState] = useState<FeedState<T>>(() => initialStateFor<T>(feedKey, resetKey, refreshKey, cacheable))
+
+  if (state.key !== feedKey) {
+    setState(initialStateFor<T>(feedKey, resetKey, refreshKey, cacheable))
+  }
 
   const reqSeq = useRef(0)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -111,7 +114,8 @@ export function usePaginatedFeed<T>({
     handlersRef.current = { question, extract, getKey, onAnswer }
   }, [question, extract, getKey, onAnswer])
 
-  const activeState: FeedState<T> = state.key === feedKey ? state : initialStateFor<T>(resetKey, refreshKey, cacheable)
+  const activeState: FeedState<T> =
+    state.key === feedKey ? state : initialStateFor<T>(feedKey, resetKey, refreshKey, cacheable)
 
   const fetchPage = useCallback(
     (nextPage: number) => {
@@ -174,20 +178,12 @@ export function usePaginatedFeed<T>({
     const reqId = ++reqSeq.current
     const cached = cacheable ? readCache<T>(resetKey, refreshKey) : null
     if (cached) {
-      setState({
-        key: feedKey,
-        items: cached.items,
-        page: cached.page,
-        hasMore: cached.hasMore,
-        status: 'done',
-      })
       if (cached.lastAnswer) {
         handlersRef.current.onAnswer?.(cached.lastAnswer, 1)
       }
       return
     }
 
-    setState({ key: feedKey, items: [], page: 1, hasMore: true, status: 'loading' })
     if (refreshKey > 0) {
       scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
     } else {

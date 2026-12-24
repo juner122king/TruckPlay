@@ -159,12 +159,19 @@ async function fetchDevCategories(): Promise<XimalayaCategory[]> {
   return list
 }
 
-async function fetchDevRank(cluster: string, categoryCode: string, page: number, pageSize = 30): Promise<XimalayaAlbum[]> {
+async function fetchDevRank(
+  cluster: string,
+  categoryCode: string,
+  page: number,
+  pageSize = 30,
+): Promise<XimalayaAlbum[]> {
   const data = await fetchProxyJson(
     `/__ximalaya-m/m-revision/page/rank/queryRank?clusterCode=${encodeURIComponent(cluster)}&categoryCode=${encodeURIComponent(categoryCode)}&page=${page}&pageSize=${pageSize}`,
   )
   const payload = (data.data ?? {}) as Record<string, unknown>
-  const list = Array.isArray(payload.rankModuleInfoList) ? (payload.rankModuleInfoList as Record<string, unknown>[]) : []
+  const list = Array.isArray(payload.rankModuleInfoList)
+    ? (payload.rankModuleInfoList as Record<string, unknown>[])
+    : []
   return list.map(mapRankAlbum).filter((a) => Boolean(a.id && a.id !== 'undefined'))
 }
 

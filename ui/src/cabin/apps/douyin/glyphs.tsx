@@ -4,7 +4,11 @@ interface GlyphProps {
   size?: number
 }
 
-function StrokeGlyph({ size = 24, strokeWidth = 2, children }: GlyphProps & { strokeWidth?: number; children: ReactNode }) {
+function StrokeGlyph({
+  size = 24,
+  strokeWidth = 2,
+  children,
+}: GlyphProps & { strokeWidth?: number; children: ReactNode }) {
   return (
     <svg
       viewBox="0 0 24 24"

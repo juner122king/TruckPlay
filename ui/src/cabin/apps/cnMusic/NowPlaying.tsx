@@ -1,9 +1,17 @@
-import { type CSSProperties, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import type { Lyrics } from '../../../shared/host'
 import { useLook } from '../../state/hooks'
 import { useCabin } from '../../state/store'
 import { LyricsLines } from '../Lyrics'
 import { Crossfade } from '../music/Crossfade'
-import { type Backdrop, type Look, useBackdropLight, useWordsOver, wordsClass } from '../music/contrast'
+import {
+  type Backdrop,
+  type Look,
+  useBackdropLight,
+  useSidebarWords,
+  useWordsOver,
+  wordsClass,
+} from '../music/contrast'
 import {
   ChevronDownGlyph,
   CloseGlyph,
@@ -19,24 +27,9 @@ import {
   ShuffleGlyph,
   SpeakerGlyph,
 } from '../music/glyphs'
-import { HeartGlyph, QqmusicMarkGlyph, TrashGlyph } from './glyphs'
+import { type CnMusicStoreHandle, type CnMusicTrack, positionOf } from './createStore'
+import { HeartGlyph, TrashGlyph } from './glyphs'
 import { PlaybackNoticeBanner } from './PlaybackNoticeBanner'
-import {
-  clearQueue,
-  playOrPause,
-  playQueueTrack,
-  positionOf,
-  removeFromQueue,
-  requestLyrics,
-  seek,
-  setVolume,
-  skip,
-  toggleFullscreenPlayer,
-  toggleLike,
-  togglePlayMode,
-  toggleQueue,
-  useQqmusic,
-} from './qqmusic'
 
 const NOW_PLAYING_BACKDROPS: Record<Look, Backdrop> = {
   dark: { cover: 0.58, rest: [0, 0, 0] },
@@ -62,15 +55,38 @@ function usePlaybackClock(running: boolean): number {
   return now
 }
 
-/**
- * Floating glass capsule mini player anchored at the bottom of the QQ Music panel.
- */
-export function QqmusicMiniPlayer({ aside }: { aside: boolean }) {
-  const playback = useQqmusic((s) => s.playback)
-  const playing = useQqmusic((s) => Boolean(s.playing))
-  const open = useQqmusic((s) => s.nowPlaying)
-  const queue = useQqmusic((s) => s.queue)
-  const queueOpen = useQqmusic((s) => s.queueOpen)
+export interface CnMusicPlayerBrand<
+  TTrack extends CnMusicTrack = CnMusicTrack,
+  TTab extends string = string,
+  TMyCategory extends string = string,
+> {
+  store: CnMusicStoreHandle<TTrack, TTab, TMyCategory>
+  brandName: string
+  brandMark: ReactNode
+  nowClassName: string
+  defaultDuration: number
+  tonearmAccent: string
+  supportsLyrics: boolean
+  supportsLoginRequired: boolean
+  syncSidebarWords: boolean
+  vipIcon: ReactNode
+  getVipBadge(track: TTrack): string | null
+}
+
+/** Floating glass capsule mini player anchored at the bottom of the domestic music panel. */
+export function CnMusicMiniPlayer<TTrack extends CnMusicTrack, TTab extends string, TMyCategory extends string>({
+  brand,
+  aside,
+}: {
+  brand: CnMusicPlayerBrand<TTrack, TTab, TMyCategory>
+  aside: boolean
+}) {
+  const { store } = brand
+  const playback = store.useStore((s) => s.playback)
+  const playing = store.useStore((s) => Boolean(s.playing))
+  const open = store.useStore((s) => s.nowPlaying)
+  const queue = store.useStore((s) => s.queue)
+  const queueOpen = store.useStore((s) => s.queueOpen)
   const albumArt = useCabin((s) => s.albumArt)
   const barRef = useRef<HTMLDivElement>(null)
   const away = open || aside
@@ -83,8 +99,8 @@ export function QqmusicMiniPlayer({ aside }: { aside: boolean }) {
     queue.find((t) =>
       playback.trackId ? t.id === playback.trackId : t.title === playback.title && t.artist === playback.artist,
     ) || null
-  const isVip = activeTrack?.payPlay === 1
-  const duration = playback.duration || 240
+  const vipBadge = activeTrack ? brand.getVipBadge(activeTrack) : null
+  const duration = playback.duration || brand.defaultDuration
   const current = positionOf(playback, Math.max(now, playback.at))
   const share = duration > 0 ? Math.min(1, Math.max(0, current / duration)) : 0
   const cover = albumArt ? (playback.artwork ?? null) : null
@@ -92,73 +108,87 @@ export function QqmusicMiniPlayer({ aside }: { aside: boolean }) {
   return (
     <div
       ref={barRef}
-      className={`qqm-mini glass${away ? ' away' : ''}${light ? ' on-light' : ''}`}
+      className={`cnm-mini glass${away ? ' away' : ''}${light ? ' on-light' : ''}`}
       inert={away || undefined}
     >
       <button
         type="button"
-        className="qqm-mini-open"
+        className="cnm-mini-open"
         aria-label={`打开正在播放：${playback.title} - ${playback.artist}`}
-        onClick={() => toggleFullscreenPlayer(true)}
+        onClick={() => store.toggleFullscreenPlayer(true)}
       >
-        <div className={`qqm-mini-vinyl${playing ? ' spinning' : ''}`} aria-hidden="true">
+        <div className={`cnm-mini-vinyl${playing ? ' spinning' : ''}`} aria-hidden="true">
           {cover ? (
             <img src={cover} alt="" referrerPolicy="no-referrer" />
           ) : (
-            <span className="qqm-mini-art-fallback">
+            <span className="cnm-mini-art-fallback">
               <NoteGlyph size={22} />
             </span>
           )}
-          <span className="qqm-mini-spindle" />
+          <span className="cnm-mini-spindle" />
         </div>
 
-        <div className="qqm-mini-text">
-          <div className="qqm-mini-title-row">
-            <span className="qqm-mini-name">{playback.title}</span>
-            {isVip && <span className="qqm-badge-vip">VIP</span>}
+        <div className="cnm-mini-text">
+          <div className="cnm-mini-title-row">
+            <span className="cnm-mini-name">{playback.title}</span>
+            {vipBadge && <span className="cnm-badge-vip">{vipBadge}</span>}
           </div>
-          <span className="qqm-mini-by">{playback.artist}</span>
+          <span className="cnm-mini-by">{playback.artist}</span>
         </div>
       </button>
 
-      <button type="button" className="qqm-mini-button" aria-label={playing ? '暂停' : '播放'} onClick={playOrPause}>
+      <button
+        type="button"
+        className="cnm-mini-button"
+        aria-label={playing ? '暂停' : '播放'}
+        onClick={store.playOrPause}
+      >
         {playing ? <PauseGlyph size={32} /> : <PlayGlyph size={32} />}
       </button>
 
-      <button type="button" className="qqm-mini-button" aria-label="下一首" onClick={() => skip(1)}>
+      <button type="button" className="cnm-mini-button" aria-label="下一首" onClick={() => store.skip(1)}>
         <NextGlyph size={34} />
       </button>
 
       <button
         type="button"
-        className={`qqm-mini-button${queueOpen ? ' active' : ''}`}
+        className={`cnm-mini-button${queueOpen ? ' active' : ''}`}
         aria-label="播放队列"
         aria-pressed={queueOpen}
-        onClick={() => toggleQueue()}
+        onClick={() => store.toggleQueue()}
       >
         <QueueGlyph size={26} />
       </button>
 
-      <span className="qqm-mini-progress" style={{ '--share': share } as CSSProperties} aria-hidden="true" />
+      <span className="cnm-mini-progress" style={{ '--share': share } as CSSProperties} aria-hidden="true" />
     </div>
   )
 }
 
-function QqmusicNowProgress({ open }: { open: boolean }) {
-  const playback = useQqmusic((s) => s.playback)
+function NowProgress<TTrack extends CnMusicTrack, TTab extends string, TMyCategory extends string>({
+  store,
+  defaultDuration,
+  open,
+}: {
+  store: CnMusicStoreHandle<TTrack, TTab, TMyCategory>
+  defaultDuration: number
+  open: boolean
+}) {
+  const playback = store.useStore((s) => s.playback)
   const [scrubPos, setScrubPos] = useState<number | null>(null)
   const scrubbingRef = useRef(false)
   const now = usePlaybackClock(Boolean(open && playback && playback.status === 'playing' && scrubPos === null))
   if (!playback) return null
-  const duration = playback.duration || 240
+  const duration = playback.duration || defaultDuration
   const displayPos = scrubPos ?? Math.min(duration, Math.max(0, positionOf(playback, Math.max(now, playback.at))))
   const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (displayPos / duration) * 100)) : 0
+
   return (
-    <div className="qqm-now-progress">
-      <span className="qqm-now-time">{formatTime(displayPos)}</span>
+    <div className="cnm-now-progress">
+      <span className="cnm-now-time">{formatTime(displayPos)}</span>
       <input
         type="range"
-        className="qqm-range qqm-seek-range"
+        className="cnm-range cnm-seek-range"
         min={0}
         max={duration}
         step={0.5}
@@ -172,18 +202,15 @@ function QqmusicNowProgress({ open }: { open: boolean }) {
         }}
         onChange={(e) => {
           const next = Number(e.target.value)
-          if (scrubbingRef.current) {
-            setScrubPos(next)
-          } else {
-            seek(next)
-          }
+          if (scrubbingRef.current) setScrubPos(next)
+          else store.seek(next)
         }}
         onPointerUp={(e) => {
           if (!scrubbingRef.current) return
           scrubbingRef.current = false
           const target = Number(e.currentTarget.value)
           setScrubPos(null)
-          seek(target)
+          store.seek(target)
         }}
         onPointerCancel={() => {
           scrubbingRef.current = false
@@ -196,48 +223,57 @@ function QqmusicNowProgress({ open }: { open: boolean }) {
           }
         }}
       />
-      <span className="qqm-now-time">{formatTime(duration)}</span>
+      <span className="cnm-now-time">{formatTime(duration)}</span>
     </div>
   )
 }
 
-function QqmusicLyricsPane({
+function NowLyricsPane<TTrack extends CnMusicTrack, TTab extends string, TMyCategory extends string>({
+  store,
+  defaultDuration,
   open,
   lyrics,
 }: {
+  store: CnMusicStoreHandle<TTrack, TTab, TMyCategory>
+  defaultDuration: number
   open: boolean
-  lyrics: NonNullable<ReturnType<typeof useQqmusic.getState>['lyrics']>
+  lyrics: Lyrics
 }) {
-  const playback = useQqmusic((s) => s.playback)
+  const playback = store.useStore((s) => s.playback)
   const now = usePlaybackClock(Boolean(open && playback && playback.status === 'playing'))
-  const duration = playback?.duration || 240
+  const duration = playback?.duration || defaultDuration
   const pos = playback ? Math.min(duration, Math.max(0, positionOf(playback, Math.max(now, playback.at)))) : 0
-  return <LyricsLines className="qqm-lyrics" lyrics={lyrics} position={pos} onSeek={seek} />
+  return <LyricsLines className="cnm-lyrics" lyrics={lyrics} position={pos} onSeek={store.seek} />
 }
 
-/**
- * Fullscreen CarPlay Now Playing overlay for QQ Music with Vinyl / Synced Lyrics / Inline Queue stage.
- */
-export function NowPlaying() {
-  const playback = useQqmusic((s) => s.playback)
-  const playing = useQqmusic((s) => Boolean(s.playing))
-  const open = useQqmusic((s) => s.nowPlaying)
-  const direction = useQqmusic((s) => s.direction)
-  const playMode = useQqmusic((s) => s.playMode)
-  const likedTrackIds = useQqmusic((s) => s.likedTrackIds)
-  const queue = useQqmusic((s) => s.queue)
-  const queueIndex = useQqmusic((s) => s.queueIndex)
-  const volume = useQqmusic((s) => s.volume)
-  const lyrics = useQqmusic((s) => s.lyrics)
-  const lyricsTrackId = useQqmusic((s) => s.lyricsTrackId)
-  const lyricsLoading = useQqmusic((s) => s.lyricsLoading)
+/** Fullscreen CarPlay Now Playing overlay with Vinyl turntable, optional Synced Lyrics, and Inline Queue. */
+export function CnMusicNowPlaying<TTrack extends CnMusicTrack, TTab extends string, TMyCategory extends string>({
+  brand,
+}: {
+  brand: CnMusicPlayerBrand<TTrack, TTab, TMyCategory>
+}) {
+  const { store } = brand
+  const playback = store.useStore((s) => s.playback)
+  const playing = store.useStore((s) => Boolean(s.playing))
+  const open = store.useStore((s) => s.nowPlaying)
+  const direction = store.useStore((s) => s.direction)
+  const playMode = store.useStore((s) => s.playMode)
+  const likedTrackIds = store.useStore((s) => s.likedTrackIds)
+  const queue = store.useStore((s) => s.queue)
+  const queueIndex = store.useStore((s) => s.queueIndex)
+  const volume = store.useStore((s) => s.volume)
+  const lyrics = store.useStore((s) => s.lyrics)
+  const lyricsTrackId = store.useStore((s) => s.lyricsTrackId)
+  const lyricsLoading = store.useStore((s) => s.lyricsLoading)
   const albumArt = useCabin((s) => s.albumArt)
 
   const [stage, setStage] = useState<StageMode>('vinyl')
   const beforeMuteRef = useRef(volume > 0 ? volume : 0.6)
+  const metalGradId = useId()
 
   const cover = albumArt ? (playback?.artwork ?? null) : null
   const ink = useWordsOver(cover, useLook().appearance, NOW_PLAYING_BACKDROPS)
+  useSidebarWords('now', brand.syncSidebarWords && open && playback ? wordsClass(ink) : null)
 
   const activeTrack = playback
     ? queue.find((t) =>
@@ -249,45 +285,54 @@ export function NowPlaying() {
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') toggleFullscreenPlayer(false)
+      if (e.key === 'Escape') store.toggleFullscreenPlayer(false)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open])
+  }, [open, store])
 
   useEffect(() => {
-    if (open && stage === 'lyrics' && currentTrackId && lyricsTrackId !== currentTrackId && !lyricsLoading) {
-      requestLyrics(currentTrackId, activeTrack?.songId)
+    if (
+      brand.supportsLyrics &&
+      open &&
+      stage === 'lyrics' &&
+      currentTrackId &&
+      lyricsTrackId !== currentTrackId &&
+      !lyricsLoading
+    ) {
+      store.requestLyrics(currentTrackId, activeTrack?.songId)
     }
-  }, [open, stage, currentTrackId, activeTrack?.songId, lyricsTrackId, lyricsLoading])
+  }, [brand.supportsLyrics, open, stage, currentTrackId, activeTrack?.songId, lyricsTrackId, lyricsLoading, store])
 
   if (!playback) return null
 
   const volumePercent = Math.round(Math.min(1, Math.max(0, volume)) * 100)
-
-  const isVipTrack = activeTrack?.payPlay === 1
+  const vipBadge = activeTrack ? brand.getVipBadge(activeTrack) : null
   const isLiked = currentTrackId ? likedTrackIds.includes(currentTrackId) : false
   const modeLabel = playMode === 'loop' ? '列表循环' : playMode === 'shuffle' ? '随机播放' : '单曲循环'
 
-  const close = () => toggleFullscreenPlayer(false)
+  const close = () => store.toggleFullscreenPlayer(false)
   const toggleStage = (target: Exclude<StageMode, 'vinyl'>) =>
     setStage((current) => (current === target ? 'vinyl' : target))
 
   return (
-    <div className={`qqm-now ${wordsClass(ink)}${open ? ' open' : ''}`} aria-hidden={!open} inert={!open}>
+    <div
+      className={`cnm-now ${brand.nowClassName} ${wordsClass(ink)}${open ? ' open' : ''}`}
+      aria-hidden={!open}
+      inert={!open}
+    >
       <Crossfade
         value={cover}
-        className="qqm-now-backdrop"
+        className="cnm-now-backdrop"
         render={(url) => url && <img src={url} alt="" referrerPolicy="no-referrer" />}
       />
 
-      <section className="app-panel qqm-now-panel" aria-label="QQ音乐正在播放">
-        <div className="qqm-now-layout">
-          {/* Header */}
-          <div className="qqm-now-header">
+      <section className="app-panel cnm-now-panel" aria-label={`${brand.brandName}正在播放`}>
+        <div className="cnm-now-layout">
+          <div className="cnm-now-header">
             <button
               type="button"
-              className="qqm-corner glass"
+              className="cnm-corner glass"
               aria-label="收起播放器"
               tabIndex={open ? 0 : -1}
               onClick={close}
@@ -295,96 +340,113 @@ export function NowPlaying() {
               <ChevronDownGlyph size={34} />
             </button>
 
-            <div className="qqm-now-brand">
-              <QqmusicMarkGlyph size={22} />
-              <span>QQ音乐</span>
+            <div className="cnm-now-brand">
+              {brand.brandMark}
+              <span>{brand.brandName}</span>
             </div>
 
-            <div className="qqm-now-corners">
-              <button
-                type="button"
-                className={`qqm-corner glass${stage === 'lyrics' ? ' qqm-on' : ''}`}
-                aria-label="歌词"
-                aria-pressed={stage === 'lyrics'}
-                tabIndex={open ? 0 : -1}
-                onClick={() => toggleStage('lyrics')}
-              >
-                <LyricsGlyph size={30} />
-              </button>
+            {brand.supportsLyrics ? (
+              <div className="cnm-now-corners">
+                <button
+                  type="button"
+                  className={`cnm-corner glass${stage === 'lyrics' ? ' cnm-on' : ''}`}
+                  aria-label="歌词"
+                  aria-pressed={stage === 'lyrics'}
+                  tabIndex={open ? 0 : -1}
+                  onClick={() => toggleStage('lyrics')}
+                >
+                  <LyricsGlyph size={30} />
+                </button>
 
+                <button
+                  type="button"
+                  className={`cnm-corner glass${stage === 'queue' ? ' cnm-on' : ''}`}
+                  aria-label="播放队列"
+                  aria-pressed={stage === 'queue'}
+                  tabIndex={open ? 0 : -1}
+                  onClick={() => toggleStage('queue')}
+                >
+                  <QueueGlyph size={30} />
+                  {queue.length > 0 && <span className="cnm-corner-badge">{queue.length}</span>}
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                className={`qqm-corner glass${stage === 'queue' ? ' qqm-on' : ''}`}
+                className={`cnm-corner glass${stage === 'queue' ? ' cnm-on' : ''}`}
                 aria-label="播放队列"
                 aria-pressed={stage === 'queue'}
                 tabIndex={open ? 0 : -1}
                 onClick={() => toggleStage('queue')}
               >
                 <QueueGlyph size={30} />
-                {queue.length > 0 && <span className="qqm-corner-badge">{queue.length}</span>}
+                {queue.length > 0 && <span className="cnm-corner-badge">{queue.length}</span>}
               </button>
-            </div>
+            )}
           </div>
 
-          {/* Left: Track Info & Primary Transport */}
-          <div className="qqm-now-info">
+          <div className="cnm-now-info">
             <div
               key={`${playback.trackId || playback.title}:${playback.artist}`}
-              className={`qqm-now-text ${direction === -1 ? 'from-left' : 'from-right'}`}
+              className={`cnm-now-text ${direction === -1 ? 'from-left' : 'from-right'}`}
             >
-              <div className="qqm-now-title-row">
-                <h1 className="qqm-now-title">{playback.title}</h1>
-                {isVipTrack && <span className="qqm-now-vip">VIP</span>}
+              <div className="cnm-now-title-row">
+                <h1 className="cnm-now-title">{playback.title}</h1>
+                {vipBadge && <span className="cnm-now-vip">{vipBadge}</span>}
               </div>
-              <p className="qqm-now-artist">{playback.artist}</p>
-              {activeTrack?.album && <p className="qqm-now-album">{activeTrack.album}</p>}
+              <p className="cnm-now-artist">{playback.artist}</p>
+              {activeTrack?.album && <p className="cnm-now-album">{activeTrack.album}</p>}
             </div>
 
-            <PlaybackNoticeBanner className="qqm-now-notice" />
+            <PlaybackNoticeBanner
+              store={store}
+              vipIcon={brand.vipIcon}
+              supportsLoginRequired={brand.supportsLoginRequired}
+              className="cnm-now-notice"
+            />
 
-            <div className="qqm-now-controls">
+            <div className="cnm-now-controls">
               <button
                 type="button"
-                className="qqm-now-button"
+                className="cnm-now-button"
                 aria-label="上一首"
                 tabIndex={open ? 0 : -1}
-                onClick={() => skip(-1)}
+                onClick={() => store.skip(-1)}
               >
                 <PreviousGlyph size={52} />
               </button>
 
               <button
                 type="button"
-                className="qqm-now-button primary"
+                className="cnm-now-button primary"
                 aria-label={playing ? '暂停' : '播放'}
                 tabIndex={open ? 0 : -1}
-                onClick={playOrPause}
+                onClick={store.playOrPause}
               >
                 {playing ? <PauseGlyph size={72} /> : <PlayGlyph size={72} />}
               </button>
 
               <button
                 type="button"
-                className="qqm-now-button"
+                className="cnm-now-button"
                 aria-label="下一首"
                 tabIndex={open ? 0 : -1}
-                onClick={() => skip(1)}
+                onClick={() => store.skip(1)}
               >
                 <NextGlyph size={52} />
               </button>
             </div>
           </div>
 
-          {/* Right: Vinyl Turntable / Synced Lyrics / Inline Queue */}
           {stage === 'queue' ? (
-            <div className="qqm-now-queue" role="region" aria-label="待播队列">
-              <div className="qqm-now-queue-head">
+            <div className="cnm-now-queue" role="region" aria-label="待播队列">
+              <div className="cnm-now-queue-head">
                 <h3>待播队列 ({queue.length})</h3>
                 {queue.length > 0 && (
                   <button
                     type="button"
-                    className="qqm-now-queue-clear"
-                    onClick={clearQueue}
+                    className="cnm-now-queue-clear"
+                    onClick={store.clearQueue}
                     aria-label="清空队列"
                     tabIndex={open ? 0 : -1}
                   >
@@ -395,27 +457,27 @@ export function NowPlaying() {
               </div>
 
               {queue.length === 0 ? (
-                <p className="qqm-now-queue-empty">当前播放队列为空</p>
+                <p className="cnm-now-queue-empty">当前播放队列为空</p>
               ) : (
-                <div className="qqm-now-queue-list">
+                <div className="cnm-now-queue-list">
                   {queue.map((track, idx) => {
                     const isCurrent = idx === queueIndex
                     const isUnplayable = track.playable === false
                     return (
                       <div
                         key={`${track.id}-${idx}`}
-                        className={`qqm-now-queue-row${isCurrent ? ' active' : ''}${isUnplayable ? ' unplayable' : ''}`}
+                        className={`cnm-now-queue-row${isCurrent ? ' active' : ''}${isUnplayable ? ' unplayable' : ''}`}
                       >
                         <button
                           type="button"
-                          className="qqm-now-queue-main"
+                          className="cnm-now-queue-main"
                           tabIndex={open ? 0 : -1}
-                          onClick={() => playQueueTrack(idx)}
+                          onClick={() => store.playQueueTrack(idx)}
                           aria-current={isCurrent ? 'true' : undefined}
                         >
-                          <span className="qqm-now-queue-idx">
+                          <span className="cnm-now-queue-idx">
                             {isCurrent ? (
-                              <span className="qqm-sound-bars" aria-hidden="true">
+                              <span className="cnm-sound-bars" aria-hidden="true">
                                 <i className={`b1${open && playing ? ' anim' : ''}`} />
                                 <i className={`b2${open && playing ? ' anim' : ''}`} />
                                 <i className={`b3${open && playing ? ' anim' : ''}`} />
@@ -424,17 +486,17 @@ export function NowPlaying() {
                               idx + 1
                             )}
                           </span>
-                          <span className="qqm-now-queue-meta">
+                          <span className="cnm-now-queue-meta">
                             <strong>{track.title}</strong>
                             <span>{track.artist}</span>
                           </span>
                         </button>
                         <button
                           type="button"
-                          className="qqm-now-queue-remove"
+                          className="cnm-now-queue-remove"
                           tabIndex={open ? 0 : -1}
                           aria-label={`移除 ${track.title}`}
-                          onClick={() => removeFromQueue(idx)}
+                          onClick={() => store.removeFromQueue(idx)}
                         >
                           <CloseGlyph size={16} />
                         </button>
@@ -444,41 +506,41 @@ export function NowPlaying() {
                 </div>
               )}
             </div>
-          ) : stage === 'lyrics' ? (
+          ) : brand.supportsLyrics && stage === 'lyrics' ? (
             lyricsLoading ? (
-              <div className="qqm-lyrics-box" role="status">
-                <span className="qqm-spinner" aria-hidden="true" />
+              <div className="cnm-lyrics-box" role="status">
+                <span className="cnm-spinner" aria-hidden="true" />
               </div>
             ) : !lyrics || lyrics.lines.length === 0 ? (
-              <div className="qqm-lyrics-box">
-                <p className="qqm-lyrics-none">暂无歌词</p>
+              <div className="cnm-lyrics-box">
+                <p className="cnm-lyrics-none">暂无歌词</p>
               </div>
             ) : (
-              <QqmusicLyricsPane open={open} lyrics={lyrics} />
+              <NowLyricsPane store={store} defaultDuration={brand.defaultDuration} open={open} lyrics={lyrics} />
             )
           ) : (
-            <div className="qqm-vinyl-stage" aria-hidden="true">
-              <div className={`qqm-vinyl-assembly ${open && playing ? 'playing' : 'paused'}`}>
-                <div className="qqm-vinyl-platter">
-                  <div className="qqm-vinyl-disc">
-                    <div className="qqm-vinyl-grooves" />
-                    <div className="qqm-vinyl-label">
+            <div className="cnm-vinyl-stage" aria-hidden="true">
+              <div className={`cnm-vinyl-assembly ${open && playing ? 'playing' : 'paused'}`}>
+                <div className="cnm-vinyl-platter">
+                  <div className="cnm-vinyl-disc">
+                    <div className="cnm-vinyl-grooves" />
+                    <div className="cnm-vinyl-label">
                       {cover ? (
-                        <img src={cover} alt="" className="qqm-vinyl-art" referrerPolicy="no-referrer" />
+                        <img src={cover} alt="" className="cnm-vinyl-art" referrerPolicy="no-referrer" />
                       ) : (
-                        <span className="qqm-vinyl-fallback">
+                        <span className="cnm-vinyl-fallback">
                           <NoteGlyph size={56} />
                         </span>
                       )}
-                      <span className="qqm-vinyl-spindle" />
+                      <span className="cnm-vinyl-spindle" />
                     </div>
                   </div>
                 </div>
 
-                <div className={`qqm-tonearm ${playing ? 'arm-playing' : 'arm-paused'}`}>
-                  <svg viewBox="0 0 100 180" className="qqm-tonearm-svg">
+                <div className={`cnm-tonearm ${playing ? 'arm-playing' : 'arm-paused'}`}>
+                  <svg viewBox="0 0 100 180" className="cnm-tonearm-svg">
                     <defs>
-                      <linearGradient id="qqm-tonearm-metal" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <linearGradient id={metalGradId} x1="0%" y1="0%" x2="100%" y2="100%">
                         <stop offset="0%" stopColor="#ffffff" />
                         <stop offset="45%" stopColor="#d1d5db" />
                         <stop offset="70%" stopColor="#9ca3af" />
@@ -487,12 +549,12 @@ export function NowPlaying() {
                     </defs>
                     <g filter="drop-shadow(2px 5px 6px rgba(0,0,0,0.5))">
                       <circle cx="78" cy="24" r="16" fill="#18181b" stroke="#3f3f46" strokeWidth="2" />
-                      <circle cx="78" cy="24" r="9" fill="url(#qqm-tonearm-metal)" />
+                      <circle cx="78" cy="24" r="9" fill={`url(#${metalGradId})`} />
                       <circle cx="78" cy="24" r="3" fill="#111827" />
                       <path
                         d="M78 24 Q68 70 54 110 L44 140"
                         fill="none"
-                        stroke="url(#qqm-tonearm-metal)"
+                        stroke={`url(#${metalGradId})`}
                         strokeWidth="4"
                         strokeLinecap="round"
                       />
@@ -507,7 +569,7 @@ export function NowPlaying() {
                         stroke="#a1a1aa"
                         strokeWidth="1.5"
                       />
-                      <circle cx="41" cy="155" r="2.5" fill="#1ecc94" />
+                      <circle cx="41" cy="155" r="2.5" fill={brand.tonearmAccent} />
                     </g>
                   </svg>
                 </div>
@@ -515,15 +577,13 @@ export function NowPlaying() {
             </div>
           )}
 
-          {/* Progress Range Slider (isolated clock) */}
-          <QqmusicNowProgress open={open} />
+          <NowProgress store={store} defaultDuration={brand.defaultDuration} open={open} />
 
-          {/* Extras: Play Mode, Like, Volume Slider */}
-          <div className="qqm-now-extras">
+          <div className="cnm-now-extras">
             <button
               type="button"
-              className={`qqm-now-button small${playMode !== 'loop' ? ' active' : ''}`}
-              onClick={togglePlayMode}
+              className={`cnm-now-button small${playMode !== 'loop' ? ' active' : ''}`}
+              onClick={store.togglePlayMode}
               aria-label={`播放模式：${modeLabel}`}
               title={modeLabel}
               tabIndex={open ? 0 : -1}
@@ -535,9 +595,9 @@ export function NowPlaying() {
 
             <button
               type="button"
-              className={`qqm-now-button small qqm-like-btn${isLiked ? ' liked' : ''}`}
+              className={`cnm-now-button small cnm-like-btn${isLiked ? ' liked' : ''}`}
               onClick={() => {
-                if (currentTrackId) toggleLike(currentTrackId)
+                if (currentTrackId) store.toggleLike(currentTrackId)
               }}
               aria-label={isLiked ? '取消喜欢' : '加入我喜欢'}
               aria-pressed={isLiked}
@@ -546,24 +606,24 @@ export function NowPlaying() {
               <HeartGlyph size={30} on={isLiked} />
             </button>
 
-            <span className="qqm-now-mode-pill">{modeLabel}</span>
+            <span className="cnm-now-mode-pill">{modeLabel}</span>
 
-            <div className="qqm-volume">
+            <div className="cnm-volume">
               <button
                 type="button"
-                className="qqm-now-button small"
+                className="cnm-now-button small"
                 aria-label={volume === 0 ? '取消静音' : '静音'}
                 tabIndex={open ? 0 : -1}
                 onClick={() => {
                   if (volume > 0) beforeMuteRef.current = volume
-                  setVolume(volume > 0 ? 0 : beforeMuteRef.current)
+                  store.setVolume(volume > 0 ? 0 : beforeMuteRef.current)
                 }}
               >
                 <SpeakerGlyph size={30} volume={volume} />
               </button>
               <input
                 type="range"
-                className="qqm-range qqm-volume-range"
+                className="cnm-range cnm-volume-range"
                 min={0}
                 max={1}
                 step={0.01}
@@ -572,7 +632,7 @@ export function NowPlaying() {
                 aria-valuetext={`${volumePercent}%`}
                 tabIndex={open ? 0 : -1}
                 style={{ '--slider-progress': `${volumePercent}%` } as CSSProperties}
-                onChange={(e) => setVolume(Number(e.target.value))}
+                onChange={(e) => store.setVolume(Number(e.target.value))}
               />
             </div>
           </div>

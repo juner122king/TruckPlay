@@ -788,12 +788,30 @@ export function positionNow(): number {
   return positionOf(playback, performance.now())
 }
 
+let suppressedWatchedDramaId: string | null = null
+
 function rememberWatched(drama: HongguoDrama, episode: number, position: number, duration: number): void {
+  if (suppressedWatchedDramaId !== null) {
+    if (drama.id === suppressedWatchedDramaId) return
+    suppressedWatchedDramaId = null
+  }
+  const roundedPos = Math.round(position)
+  const roundedDur = Math.round(duration || 120)
+  const top = useHongguo.getState().watched[0]
+  if (
+    top &&
+    top.drama.id === drama.id &&
+    top.episode === episode &&
+    top.position === roundedPos &&
+    top.duration === roundedDur
+  ) {
+    return
+  }
   const entry: HongguoWatched = {
     drama,
     episode,
-    position: Math.round(position),
-    duration: Math.round(duration || 120),
+    position: roundedPos,
+    duration: roundedDur,
     updatedAt: Date.now(),
   }
   useHongguo.setState((state) => ({
@@ -860,6 +878,7 @@ export function play(drama?: HongguoDrama, episodeNumber?: number, openPlayer = 
   if (!detail) {
     loadDramaDetail(target.id)
   }
+  suppressedWatchedDramaId = null
   rememberWatched(target, ep, 0, 120)
 }
 
@@ -1147,6 +1166,8 @@ export function clearSearches(): void {
 }
 
 export function clearWatched(): void {
+  const { currentDrama, playback } = useHongguo.getState()
+  suppressedWatchedDramaId = currentDrama?.id || playback?.dramaId || null
   useHongguo.setState({ watched: [] })
 }
 
@@ -1194,6 +1215,7 @@ export function useHongguoSource(): { source: MediaSource; artwork: string | nul
 /** Release session data while keeping login and the player's preferences. */
 export function releaseResource(): void {
   shows++
+  suppressedWatchedDramaId = null
   homeSeq++
   feedSeq++
   categorySeq++

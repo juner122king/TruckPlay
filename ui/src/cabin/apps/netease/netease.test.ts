@@ -1,13 +1,16 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
-  backToPlaylists,
   DEFAULT_USER_ARTISTS,
   DEFAULT_USER_PLAYLISTS,
   DEFAULT_USER_RADIOS,
-  DISCOVER_CATEGORIES,
-  dismissPlaybackNotice,
   getFallbackTracksForPlaylist,
   MOCK_RECOMMENDED_PLAYLISTS,
+} from './mock'
+import {
+  backToPlaylists,
+  DISCOVER_CATEGORIES,
+  dismissPlaybackNotice,
+  hydrateNeteasePreview,
   play,
   playOrPause,
   receiveAnswer,
@@ -27,6 +30,10 @@ import {
   togglePlayMode,
   toggleLike,
 } from './netease'
+
+beforeAll(async () => {
+  await hydrateNeteasePreview()
+})
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -356,7 +363,14 @@ describe('netease app store & playlists', () => {
       { id: 's-3', title: 'Track 3', artist: 'Artist', duration: 200, playable: true },
     ]
     play(q[0], q, 0)
-    receivePlayback({ title: 'Track 1', artist: 'Artist', duration: 200, position: 1, status: 'playing', trackId: 's-1' })
+    receivePlayback({
+      title: 'Track 1',
+      artist: 'Artist',
+      duration: 200,
+      position: 1,
+      status: 'playing',
+      trackId: 's-1',
+    })
 
     // Duplicate ended events for s-1 should only advance once to s-2
     receivePlayback({
@@ -462,7 +476,14 @@ describe('netease app store & playlists', () => {
     // Single-track queue loops cleanly
     const single = [{ id: 'only-1', title: 'Solo', artist: 'Artist', duration: 90, playable: true }]
     play(single[0], single, 0)
-    receivePlayback({ title: 'Solo', artist: 'Artist', duration: 90, position: 1, status: 'playing', trackId: 'only-1' })
+    receivePlayback({
+      title: 'Solo',
+      artist: 'Artist',
+      duration: 90,
+      position: 1,
+      status: 'playing',
+      trackId: 'only-1',
+    })
     receivePlayback({
       title: 'Solo',
       artist: 'Artist',
@@ -493,7 +514,14 @@ describe('netease app store & playlists', () => {
     // Manual pause prevents delayed ended from auto-resuming
     useNetease.setState({ playMode: 'loop', signedIn: true })
     play(q[0], q, 0)
-    receivePlayback({ title: 'First', artist: 'Artist', duration: 120, position: 20, status: 'playing', trackId: 'l-1' })
+    receivePlayback({
+      title: 'First',
+      artist: 'Artist',
+      duration: 120,
+      position: 20,
+      status: 'playing',
+      trackId: 'l-1',
+    })
     playOrPause()
     expect(useNetease.getState().playing).toBe(false)
     receivePlayback({
@@ -555,7 +583,14 @@ describe('netease app store & playlists', () => {
       { id: 'rs-2', title: 'Track 2', artist: 'Artist', duration: 120, playable: true },
     ]
     play(q[0], q, 0)
-    receivePlayback({ title: 'Track 1', artist: 'Artist', duration: 120, position: 10, status: 'playing', trackId: 'rs-1' })
+    receivePlayback({
+      title: 'Track 1',
+      artist: 'Artist',
+      duration: 120,
+      position: 10,
+      status: 'playing',
+      trackId: 'rs-1',
+    })
 
     // Pause first, then track ends while paused -> stays paused on Track 1
     playOrPause()

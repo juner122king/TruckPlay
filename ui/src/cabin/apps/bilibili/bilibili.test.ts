@@ -34,6 +34,7 @@ vi.mock('zustand', async (importOriginal) => {
 import {
   ask,
   clearFeedCache,
+  clearWatched,
   getNextPlayableItem,
   openResults,
   play,
@@ -221,6 +222,48 @@ describe('bilibili store & actions', () => {
     expect(state.current).toBeNull()
     expect(state.hostReady).toBe(false)
     expect(state.buffering).toBe(false)
+  })
+
+  it('clearWatched prevents active playback heartbeats from resurrecting the cleared video until a new play starts', () => {
+    const videoA = { bvid: 'BV1dance', title: '一口气跳完2026年热门舞蹈！', author: '伢伢gagako', duration: 197 }
+    const videoB = { bvid: 'BV1next', title: '下一个视频', author: 'UP', duration: 120 }
+    play(videoA, false)
+    receivePlayback({
+      bvid: videoA.bvid,
+      title: videoA.title,
+      artist: videoA.author,
+      status: 'playing',
+      position: 36,
+      duration: 197,
+    })
+    expect(useBilibili.getState().watched).toHaveLength(1)
+
+    // User clicks 清除 while videoA continues playing in the mini bar.
+    clearWatched()
+    expect(useBilibili.getState().watched).toEqual([])
+
+    // Subsequent playback heartbeats for the same video must NOT bring it back into 继续观看.
+    receivePlayback({
+      bvid: videoA.bvid,
+      title: videoA.title,
+      artist: videoA.author,
+      status: 'playing',
+      position: 38,
+      duration: 197,
+    })
+    expect(useBilibili.getState().watched).toEqual([])
+
+    // Playing a different video (or explicitly re-playing) resumes Continue Watching tracking normally.
+    play(videoB, false)
+    receivePlayback({
+      bvid: videoB.bvid,
+      title: videoB.title,
+      artist: videoB.author,
+      status: 'playing',
+      position: 10,
+      duration: 120,
+    })
+    expect(useBilibili.getState().watched.map((w) => w.video.bvid)).toEqual([videoB.bvid])
   })
 
   it('receivePlayback handles structured error payloads and stops playing state', () => {

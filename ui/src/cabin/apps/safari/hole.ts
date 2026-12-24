@@ -143,6 +143,7 @@ export function useCover(element: RefObject<HTMLElement | null>, on: boolean): v
       })
     // Throttled to ~30 Hz while it moves; always measures first and final settled frames.
     let frame = 0
+    let exitFrame = 0
     let letGo = false
     let lastPlaced = 0
     const FOLLOW_INTERVAL_MS = 32
@@ -173,11 +174,18 @@ export function useCover(element: RefObject<HTMLElement | null>, on: boolean): v
       node.removeEventListener('transitionrun', started)
       node.removeEventListener('animationstart', started)
       cancelAnimationFrame(frame)
+      cancelAnimationFrame(exitFrame)
       frame = 0
+      exitFrame = 0
       // Going away by a transition (the class that moves it out changed with `on`, its transition starting this
-      // frame): followed until it's still.
+      // frame): followed until it's still; removed immediately if already detached.
       letGo = true
-      requestAnimationFrame(() => {
+      if (!node.isConnected) {
+        remove()
+        return
+      }
+      exitFrame = requestAnimationFrame(() => {
+        exitFrame = 0
         if (moving(node)) follow()
         else remove()
       })

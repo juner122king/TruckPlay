@@ -1,15 +1,18 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
-  backToPlaylists,
   DEFAULT_USER_ARTISTS,
   DEFAULT_USER_PLAYLISTS,
-  DISCOVER_CATEGORIES,
-  dismissPlaybackNotice,
-  formatPlaybackNotice,
   getFallbackTracksForPlaylist,
   MOCK_LYRICS_LRC,
   MOCK_RADIOS,
   MOCK_RECOMMENDED_PLAYLISTS,
+} from './mock'
+import {
+  backToPlaylists,
+  DISCOVER_CATEGORIES,
+  dismissPlaybackNotice,
+  formatPlaybackNotice,
+  hydrateQqmusicPreview,
   parseLrc,
   play,
   receiveAnswer,
@@ -29,6 +32,10 @@ import {
   togglePlayMode,
   useQqmusic,
 } from './qqmusic'
+
+beforeAll(async () => {
+  await hydrateQqmusicPreview()
+})
 
 afterEach(() => {
   vi.unstubAllGlobals()

@@ -42,6 +42,7 @@ import {
   send,
   type Tab,
   tabName,
+  timeframeName,
   timeframeStart,
   useSafari,
   type Visit,
@@ -554,7 +555,9 @@ function WebField({ tab, page }: { tab: number; page: SafariTabState | undefined
   // A field pressed anew (`n`) is typed into anew, from its text as the page said it then.
   const pressed = field ? `${field.kind}:${field.n ?? 0}` : null
   const latest = useRef({ field, language })
-  latest.current = { field, language }
+  useLayoutEffect(() => {
+    latest.current = { field, language }
+  }, [field, language])
   useEffect(() => {
     const { field, language } = latest.current
     if (!pressed || !field) return
@@ -914,16 +917,6 @@ function byDay(visits: readonly Visit[]): [number, Visit[]][] {
     days.set(day, list)
   }
   return [...days.entries()]
-}
-
-/** Each clear timeframe's words. */
-export function timeframeName(timeframe: ClearTimeframe, text: ReturnType<typeof useText>): string {
-  return {
-    lastHour: text.safari.lastHour,
-    today: text.safari.todayOnly,
-    todayAndYesterday: text.safari.todayAndYesterday,
-    allHistory: text.safari.allHistory,
-  }[timeframe]
 }
 
 /** Safari's Clear History sheet: its close button, the timeframe (a blue tick on the one chosen), Close All Tabs,

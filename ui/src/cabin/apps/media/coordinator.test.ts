@@ -207,7 +207,7 @@ describe('MediaCoordinator unified arbitration & fade lifecycle', () => {
 
   it('fixes Bilibili keybind volume stepping and non-polluting fade volume', async () => {
     const env = await setup()
-    const { bilibiliPlayer } = await import('../bilibili/pauseWithGame')
+    const { bilibiliPlayer } = await import('./players')
     const { useBilibili } = await import('../bilibili/bilibili')
 
     useBilibili.setState({ playing: true, volume: 80, muted: false })

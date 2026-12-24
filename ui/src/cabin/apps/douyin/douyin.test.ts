@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DouyinVideo, PageMessage } from '../../../shared/host'
 import { oneAtATime } from '../oneAtATime'
-import { douyinPlayer } from './pauseWithGame'
+import { douyinPlayer } from '../media/players'
 import {
   applyFadeVolume,
   ask,

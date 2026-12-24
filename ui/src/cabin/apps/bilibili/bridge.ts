@@ -10,7 +10,6 @@ import {
   postToHost,
 } from '../../../shared/host'
 import type { MediaSource } from '../../../shared/media'
-import { getMockAnswer } from './mock'
 import { useBilibili, WATCHED_KEPT } from './store'
 import type { BilibiliProfile, BilibiliState, BilibiliWatched } from './types'
 import { clearFeedCache } from './usePaginatedFeed'
@@ -48,7 +47,7 @@ const waiting = new Map<number, (answer: BilibiliAnswers) => void>()
 
 export function ask(question: BilibiliQuestion): Promise<BilibiliAnswers> {
   if (!isInHost()) {
-    return Promise.resolve(getMockAnswer(question))
+    return import('./mock').then((m) => m.getMockAnswer(question))
   }
   const id = ++questionId
   return new Promise((resolve) => {
@@ -150,16 +149,30 @@ export function positionNow(): number {
   return positionOf(playback, performance.now())
 }
 
+let suppressedWatchedBvid: string | null = null
+
+/** Prevents active playback heartbeats from resurrecting a just-cleared Continue Watching entry. */
+export function setSuppressedWatchedBvid(bvid: string | null): void {
+  suppressedWatchedBvid = bvid
+}
+
 function rememberWatched(): void {
-  const { current, playback } = useBilibili.getState()
+  const { current, playback, watched } = useBilibili.getState()
   if (!current || !playback || current.isLive || playback.isLive || playback.status === 'error') return
+  if (suppressedWatchedBvid !== null) {
+    if (current.bvid === suppressedWatchedBvid) return
+    suppressedWatchedBvid = null
+  }
   const pos = positionNow()
   if (pos < 3) return
-  const duration = playback.duration || current.duration || 0
+  const time = Math.round(pos)
+  const duration = Math.round(playback.duration || current.duration || 0)
+  const top = watched[0]
+  if (top && top.video.bvid === current.bvid && top.time === time && top.duration === duration) return
   const entry: BilibiliWatched = {
     video: current,
-    time: Math.round(pos),
-    duration: Math.round(duration),
+    time,
+    duration,
   }
   useBilibili.setState((state) => {
     const list = state.watched.filter((w) => w.video.bvid !== current.bvid)
@@ -348,6 +361,7 @@ export function useBilibiliSource(): { source: MediaSource; artwork: string | nu
 /** Release session data while keeping login and the player's preferences. */
 export function releaseResource(): void {
   shows++
+  suppressedWatchedBvid = null
   clearFeedCache()
   for (const answer of waiting.values()) answer({ failed: true })
   waiting.clear()

@@ -280,4 +280,30 @@ describe('Hongguo Short Drama store', () => {
     const loaded = await loadDramaDetail(PREVIEW_DRAMAS[0].id)
     expect(loaded?.drama.title).toBe(PREVIEW_DRAMAS[0].title)
   })
+
+  it('clearWatched prevents active playback heartbeats from resurrecting the cleared drama', () => {
+    play(SAMPLE_DRAMA, 1, false)
+    receivePlayback({
+      dramaId: SAMPLE_DRAMA.id,
+      title: SAMPLE_DRAMA.title,
+      episode: 1,
+      position: 25,
+      duration: 120,
+      status: 'playing',
+    })
+    expect(useHongguo.getState().watched).toHaveLength(1)
+
+    clearWatched()
+    expect(useHongguo.getState().watched).toEqual([])
+
+    receivePlayback({
+      dramaId: SAMPLE_DRAMA.id,
+      title: SAMPLE_DRAMA.title,
+      episode: 1,
+      position: 28,
+      duration: 120,
+      status: 'playing',
+    })
+    expect(useHongguo.getState().watched).toEqual([])
+  })
 })

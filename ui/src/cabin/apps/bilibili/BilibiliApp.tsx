@@ -58,9 +58,9 @@ export function BilibiliApp() {
     if (useBilibili.getState().returnToPlayer) openPlayer(true)
   }, [])
 
-  useEffect(() => {
+  if (!mountedTabs.has(tab)) {
     setMountedTabs((prev) => (prev.has(tab) ? prev : new Set(prev).add(tab)))
-  }, [tab])
+  }
 
   const triggerRefresh = useCallback(() => {
     if (refreshing) return

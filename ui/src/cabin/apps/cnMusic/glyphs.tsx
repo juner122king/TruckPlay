@@ -51,6 +51,23 @@ export function NeteaseMarkGlyph({ size }: GlyphProps) {
   )
 }
 
+/** QQ Music emerald/gold musical note emblem. */
+export function QqmusicMarkGlyph({ size }: GlyphProps) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="10.5" fill="#ffdc00" />
+      <path
+        d="M12 1.5A10.5 10.5 0 1 1 4.5 19.4c2.8 1.1 6.3 1.3 8.9-.2 3.3-1.9 4.8-5.8 3.6-9.5-.8-2.7-3.2-4.8-6-5.5-1.3-.3-2.6-.4-3.9-.2A10.4 10.4 0 0 1 12 1.5Z"
+        fill="#1ecc94"
+      />
+      <path
+        d="M15.8 5.8a1.2 1.2 0 0 0-1.2 0L10.4 6.9a1.9 1.9 0 0 0-1.5 1.9v6.7a3.2 3.2 0 0 0-2.7-.5c-2 .3-3.5 1.9-3.4 3.5.2 1.7 1.9 2.8 4 2.5 1.9-.3 3.4-1.7 3.4-3.3v-7.5l4.6-1.1a1.9 1.9 0 0 0 1.7-1.9c0-.6-.2-1.1-.7-1.4Z"
+        fill="#fff"
+      />
+    </svg>
+  )
+}
+
 /** Heart / Like icon, solid when liked. */
 export function HeartGlyph({ size, on = false }: GlyphProps & { on?: boolean }) {
   const path =
@@ -131,11 +148,30 @@ export function FlameGlyph({ size }: GlyphProps) {
   )
 }
 
+/** Trending bars icon for Pop Index chart. */
+export function TrendGlyph({ size }: GlyphProps) {
+  return (
+    <LineGlyph size={size}>
+      <path d="M4 17l5-5 4 3 7-8" />
+      <path d="M15 7h5v5" />
+    </LineGlyph>
+  )
+}
+
 /** Black Vinyl VIP Crown emblem. */
 export function CrownGlyph({ size }: GlyphProps) {
   return (
     <SolidGlyph size={size}>
       <path d="M3.5 17.5h17v1.8a.9.9 0 0 1-.9.9H4.4a.9.9 0 0 1-.9-.9v-1.8Zm0-2L2.3 7.9a.7.7 0 0 1 1.1-.7l4.4 3.4L11.2 5a.9.9 0 0 1 1.6 0l3.4 5.6 4.4-3.4a.7.7 0 0 1 1.1.7l-1.2 7.6h-17Z" />
+    </SolidGlyph>
+  )
+}
+
+/** Green Diamond VIP emblem. */
+export function DiamondVipGlyph({ size }: GlyphProps) {
+  return (
+    <SolidGlyph size={size}>
+      <path d="M6.4 4.2h11.2l3.9 5.3-9.5 10.8L2.5 9.5l3.9-5.3Zm2.3 5.5 3.3 6.8 3.3-6.8H8.7Z" />
     </SolidGlyph>
   )
 }
@@ -166,7 +202,11 @@ export function QrCodeGlyph({ size }: GlyphProps) {
       <rect x="3.8" y="3.8" width="6.4" height="6.4" rx="1.2" />
       <rect x="13.8" y="3.8" width="6.4" height="6.4" rx="1.2" />
       <rect x="3.8" y="13.8" width="6.4" height="6.4" rx="1.2" />
-      <path d="M14 14h2.2v2.2H14Zm3.8 0h2.2v2.2h-2.2Zm-3.8 3.8h2.2V20H14Zm3.8 0h2.2V20h-2.2Z" fill="currentColor" stroke="none" />
+      <path
+        d="M14 14h2.2v2.2H14Zm3.8 0h2.2v2.2h-2.2Zm-3.8 3.8h2.2V20H14Zm3.8 0h2.2V20h-2.2Z"
+        fill="currentColor"
+        stroke="none"
+      />
     </LineGlyph>
   )
 }

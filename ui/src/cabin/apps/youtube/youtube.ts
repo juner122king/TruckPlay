@@ -13,7 +13,6 @@ import {
 import { whenTransitionEnds } from '../../state/launch'
 import { type Account, keptAccount } from './account'
 import { follow, LOAD_MS, type Loading } from './follow'
-import { previewAnswer } from './preview'
 
 /**
  * The YouTube app's state: the video playing (YouTube's own player plays it, hidden under the page, in the
@@ -240,7 +239,7 @@ export function goHome(): void {
 /** Asks YouTube (through its page in the host); `failed` when it doesn't answer in time. Outside the host
  * (a plain browser), invented videos answer. */
 export function ask(question: Question): Promise<YouTubeAnswer> {
-  if (!isInHost()) return previewAnswer(question)
+  if (!isInHost()) return import('./preview').then((m) => m.previewAnswer(question))
   const id = ++questions
   return new Promise((resolve) => {
     const timer = setTimeout(() => {

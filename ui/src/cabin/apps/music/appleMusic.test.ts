@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { strings as en_us } from '../../state/strings/en_us'
 import { fadeOutAndPause, playAndFadeIn, stopFade } from '../fade'
-import { appleMusicPlayer } from './pauseWithGame'
+import { appleMusicPlayer } from '../media/players'
 import {
   type AppleMusicItem,
   type AppleMusicTrack,
@@ -12,6 +12,7 @@ import {
   cycleRepeat,
   jumpTo,
   LAST_PLAYED_KEY,
+  loadPreview,
   playFrom,
   playOrPause,
   readSavedPlayback,
@@ -387,6 +388,7 @@ describe('Apple Music Create Station (songs & artists)', () => {
   })
 
   it('creates and plays song and artist stations in preview mode, resetting shuffle and repeat', async () => {
+    await loadPreview()
     vi.useFakeTimers()
     try {
       useAppleMusic.setState({ signedIn: true })
