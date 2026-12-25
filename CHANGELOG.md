@@ -3,6 +3,10 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.7.1 (2026-12-25)
+- **地图标注与兴趣点全面精简优化**：仅在有专属名称的地点（货场公司、经销商、渡轮与火车站）显示文字标签，加油站、休息区、维修站等常见服务点改为更紧凑的纯图标徽章，并区分休息区与加油站配色；优化道路编号牌与城市名称的分级显示和自动避让，街道近景下更清爽不杂乱。
+- Decluttered map labels by showing text only for named locations (companies, dealers, ferries, and trains) while rendering common stops (fuel, rest, service, garage) as compact icon-only badges with clearer color distinction; improved road shield spacing and city label collision avoidance with cleaner fade-out at street level.
+
 ## 1.7.0 (2026-12-24)
 - **全链路资源占用与运行效率优化**：全面精简内置图标体积并优化车机、数字仪表盘、地图构建与贴图加载的资源占用，改善后台闲置时的休眠表现，整体运行更轻快、更稳定。
 - **音乐与视频播放体验统一升级**：统一整理国内音乐服务与视频小组件、播放器的交互与状态管理，切换更顺滑，并修复「已观看」记录清空异常。
