@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parsePlaceIcon, placeIconName, towards, wrapName } from './placeIcons'
+import { cityLabelIconName, parseCityLabelIcon, parsePlaceIcon, placeIconName, towards, wrapName } from './placeIcons'
 
 describe('place icons', () => {
   it('names images for a kind, and a name, and reads them back', () => {
@@ -23,6 +23,25 @@ describe('place icons', () => {
   it('moves a colour towards white or black', () => {
     expect(towards('#000000', 255, 0.5)).toBe('rgb(128 128 128)')
     expect(towards('#ffffff', 0, 0.5)).toBe('rgb(128 128 128)')
-    expect(towards('#3478f6', 255, 0)).toBe('rgb(52 120 246)')
+    expect(towards('#3478f6', 255, 0.5)).toBe('rgb(154 188 251)')
+  })
+
+  it('encodes and parses city label sprite IDs with variant, appearance, scale, and text', () => {
+    const id = cityLabelIconName('纽伦堡', 'default', 'dark', 1.15)
+    expect(parseCityLabelIcon(id)).toEqual({
+      variant: 'default',
+      appearance: 'dark',
+      textScale: 1.15,
+      text: '纽伦堡',
+    })
+    const ov = cityLabelIconName('Berlin | West', 'overview', 'light', 1)
+    expect(parseCityLabelIcon(ov)).toEqual({
+      variant: 'overview',
+      appearance: 'light',
+      textScale: 1,
+      text: 'Berlin | West',
+    })
+    expect(parseCityLabelIcon('place-fuel')).toBeNull()
+    expect(parseCityLabelIcon('city-label-x|d|1.00|Test')).toBeNull()
   })
 })

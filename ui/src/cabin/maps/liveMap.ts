@@ -50,15 +50,21 @@ import {
   physicalGuidanceFor,
 } from './guidanceDistance'
 import { buildingFilter, type Canopy, canopiesOver } from './buildings'
-import { type LabelBox, labelLines, placeLabels, prioritizeRouteLabels } from './labels'
+import { type LabelBox, placeLabels, prioritizeRouteLabels, singleLineLabel } from './labels'
 import { ensurePlaces, getLoadedPlaces } from './places'
 import { languageOf, stringsFor } from '../state/strings'
 import {
+  CITY_LABEL_OVERVIEW_SIZE,
+  CITY_LABEL_SIZE,
   NO_ENTRY_ICON,
   ROUTE_ARROW_ICON,
+  cityLabelIconName,
+  drawCityLabel,
   drawNoEntry,
   drawPlaceIcon,
   drawRouteArrow,
+  measureCityLabel,
+  parseCityLabelIcon,
   parsePlaceIcon,
 } from './placeIcons'
 import { PlaceIconCache } from './placeIconCache'
@@ -107,6 +113,9 @@ import {
   BUILDING_FLAT_LAYER,
   BUILDING_LAYER,
   BUILDING_RISE_ZOOMS,
+  CITY_LABEL_MAX_ZOOM,
+  CITY_LABELS_SOURCE,
+  DEFAULT_NAMED_PLACE_FILTER,
   DEFAULT_PLACE_FILTER,
   MAP_SOURCE,
   SURFACE_SOURCE,
@@ -115,6 +124,7 @@ import {
   OVERVIEW_PLACE_FILTER,
   OVERVIEW_PLACE_ICON_PADDING,
   OVERVIEW_PREVIEW_SOURCE,
+  OVERVIEW_SIGN_FAR_ICON_PADDING,
   OVERVIEW_SIGN_ICON_PADDING,
   PLACE_ICON_PADDING,
   PLAYERS_SOURCE,
@@ -122,7 +132,10 @@ import {
   placeImagesFor,
   ROUTE_HEAD_SOURCE,
   ROUTE_SOURCE,
+  SIGN_FAR_ICON_PADDING,
+  SIGN_FAR_LAYER,
   SIGN_ICON_PADDING,
+  SIGN_NEAR_LAYER,
   TRAFFIC_SOURCE,
 } from './style'
 import { corridorOf, type TrafficStretch, trafficAlong } from './traffic'
@@ -158,22 +171,24 @@ const RECENTRE_DOUBLE_TAP_MS = 450
 /** Minimum manual zoom offset magnitude treated as an active user zoom override. */
 const CUSTOM_ZOOM_THRESHOLD = 0.05
 const SAMPLES_KEPT = 8
-/** Place names' type size (a second line smaller: labelLines; both times the player's text size,
- * `nameScale`), and halo (maps.css), and the space kept between two names, pixels. */
-const LABEL_SIZE = 26
-const LABEL_SECOND_SIZE = 20
-const LABEL_HALO = 4
-const LABEL_GAP = 16
-/** Overview declutter parameters: balanced single-line city anchors, route-corridor priority, moderate cap. */
-const OVERVIEW_LABEL_SIZE = 17
-const OVERVIEW_LABEL_GAP = 32
-const OVERVIEW_LABEL_MAX = 18
+/** Single-line localized-first city label sizing and spacing (px), plus overview declutter parameters. */
+const LABEL_SIZE = CITY_LABEL_SIZE
+const LABEL_GAP = 28
+const LABEL_MAX = 18
+const OVERVIEW_LABEL_SIZE = CITY_LABEL_OVERVIEW_SIZE
+const OVERVIEW_LABEL_GAP = 34
+const OVERVIEW_LABEL_MAX = 16
+const MAX_CITY_LABEL_ICONS = 120
 /** World-metre corridor around the active route whose cities are prioritized in Overview mode. */
 const OVERVIEW_ROUTE_CORRIDOR_METRES = 5_000
 /** Screen radius (px) within which a base-map city label duplicating an endpoint pill is suppressed. */
 const OVERVIEW_ENDPOINT_DEDUP_PX = 120
 const OVERVIEW_HIDDEN_LAYERS = ['no-entry', 'players'] as const
 const OVERVIEW_PLACE_LAYERS = ['places', 'places-badges'] as const
+const OVERVIEW_SIGN_LAYERS = [
+  [SIGN_FAR_LAYER, SIGN_FAR_ICON_PADDING, OVERVIEW_SIGN_FAR_ICON_PADDING],
+  [SIGN_NEAR_LAYER, SIGN_ICON_PADDING, OVERVIEW_SIGN_ICON_PADDING],
+] as const
 /** Opacity for icon-only POI badges in Overview mode so they stay legible yet quiet behind the route. */
 const OVERVIEW_PLACE_BADGE_OPACITY = 0.45
 /** How much the player's text size scales the map's names (state/textSize.ts). */
@@ -277,12 +292,10 @@ interface LiveMap {
   uiObstacles: { boxes: LabelBox[]; dirty: boolean; timer: ReturnType<typeof setTimeout> | null }
   /** True after one settled frame has been rendered while parked/paused, allowing rAF to stop completely. */
   idleSettled: boolean
-  /** Place names, most important first; text sizes and DOM markers are created lazily when in view. */
+  /** Single-line city names, most important first; measured lazily and rendered via MapLibre's `city-labels` layer. */
   labels: {
-    kind: string
-    first: string
-    second: string | null
-    marker: maplibregl.Marker | null
+    text: string
+    native: string
     at: [number, number]
     world: [number, number]
     width: number | null
@@ -290,10 +303,10 @@ interface LiveMap {
   }[]
   /** Spatial cell index for city labels (keyed by `cx,cz` in `LABEL_CELL_METRES` cells). */
   labelGrid: Map<string, number[]>
-  /** Indices of city labels currently mounted on the map. */
-  activeLabels: Set<number>
+  /** Last GeoJSON signature pushed to `CITY_LABELS_SOURCE` to skip redundant worker re-tiling. */
+  cityLabelsKey: string
   /** Lazily measures a label's CSS pixel box once it enters the candidate range. */
-  measureLabel: (label: { first: string; second: string | null }) => { width: number; height: number }
+  measureLabel: (label: { text: string }) => { width: number; height: number }
   /** Cached container CSS pixel dimensions maintained via ResizeObserver to avoid per-frame layout reads. */
   containerSize: { width: number; height: number }
   resizeObserver: ResizeObserver | null
@@ -303,6 +316,8 @@ interface LiveMap {
   stopLiftsLast: ({ x: number; y: number } | null)[]
   /** Bounded tracker for dynamically generated `place-*` icons so MapLibre's sprite atlas stays bounded. */
   placeIcons: PlaceIconCache
+  /** Separate bounded cache for dynamically generated `city-label-*` sprites. */
+  cityLabelIcons: PlaceIconCache
   /** Traffic light markers with real-time countdown timers. */
   trafficLights: TrafficLightPool
   /** Fixed speed camera markers ahead in the driving corridor. */
@@ -565,30 +580,16 @@ function create(data: MapData, appearance: Appearance): LiveMap {
   })
   map.on('render', () => recordRenderedFrame())
 
-  // Added to the map when in range and clear of more important names (showLabels). Both text measurements
-  // and MapLibre DOM markers are created lazily on first visibility to avoid pre-creating thousands of DOM
-  // nodes or measuring thousands of city names synchronously on large map mods.
-  const measure = document.createElement('canvas').getContext('2d')
+  // Measured lazily when in range and rendered into MapLibre's top-priority `city-labels` symbol layer
+  // so road shields and POI icons automatically avoid city names without DOM reflows.
   const fontFamily = getComputedStyle(document.body).fontFamily
-  const font = (size: number) => `600 ${size}px ${fontFamily}`
-  const textWidth = (text: string, size: number) => {
-    if (!measure) return text.length * size * 0.6
-    measure.font = font(size)
-    return measure.measureText(text).width
+  const measureLabel = ({ text }: { text: string }) => {
+    const { width, height } = measureCityLabel(text, 'default', fontFamily, nameScale())
+    return { width, height }
   }
-  const measureLabel = ({ first, second }: { first: string; second: string | null }) => {
-    const scale = nameScale()
-    const [size, secondSize] = [LABEL_SIZE * scale, LABEL_SECOND_SIZE * scale]
-    return {
-      width: Math.max(textWidth(first, size), second ? textWidth(second, secondSize) : 0) + LABEL_HALO * 2,
-      height: (size + (second ? secondSize : 0)) * 1.2 + LABEL_HALO * 2,
-    }
-  }
-  const lines = [...data.labels]
-    .sort((a, b) => b.population - a.population)
-    .map((label) => ({ label, ...labelLines(label.name, label.localized) }))
+  const sortedLabels = [...data.labels].sort((a, b) => b.population - a.population)
   const labelGrid = new Map<string, number[]>()
-  const labels = lines.map(({ label, first, second }, index) => {
+  const labels = sortedLabels.map((label, index) => {
     const world = fromLngLat(label.at[0], label.at[1])
     const cellKey = `${Math.floor(world[0] / LABEL_CELL_METRES)},${Math.floor(world[1] / LABEL_CELL_METRES)}`
     let bucket = labelGrid.get(cellKey)
@@ -598,10 +599,8 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     }
     bucket.push(index)
     return {
-      kind: label.kind,
-      first,
-      second,
-      marker: null as maplibregl.Marker | null,
+      text: singleLineLabel(label.name, label.localized),
+      native: label.name,
       at: label.at,
       world,
       width: null as number | null,
@@ -649,6 +648,7 @@ function create(data: MapData, appearance: Appearance): LiveMap {
   const destAnchor = createEndpointAnchor('destination')
   const nextStopAnchor = createEndpointAnchor('stop')
   const placeIcons = new PlaceIconCache()
+  const cityLabelIcons = new PlaceIconCache(MAX_CITY_LABEL_ICONS)
   const containerSize = { width: element.clientWidth, height: element.clientHeight }
   let resizeObserver: ResizeObserver | null = null
   if (typeof ResizeObserver !== 'undefined') {
@@ -694,7 +694,7 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     idleSettled: false,
     labels,
     labelGrid,
-    activeLabels: new Set(),
+    cityLabelsKey: '',
     measureLabel,
     containerSize,
     resizeObserver,
@@ -702,6 +702,7 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     destLiftLast: null,
     stopLiftsLast: [],
     placeIcons,
+    cityLabelIcons,
     trafficLights: createTrafficLightPool(),
     speedCameras: createSpeedCameraPool(),
     speedLimitMarkers: createSpeedLimitMarkerPool(),
@@ -750,6 +751,23 @@ function create(data: MapData, appearance: Appearance): LiveMap {
       map.addImage(id, drawRouteArrow(pixelRatio), { pixelRatio })
       return
     }
+    const cityLabel = parseCityLabelIcon(id)
+    if (cityLabel && !map.hasImage(id)) {
+      map.addImage(
+        id,
+        drawCityLabel(
+          cityLabel.text,
+          cityLabel.variant,
+          cityLabel.appearance,
+          pixelRatio,
+          fontFamily,
+          cityLabel.textScale,
+        ),
+        { pixelRatio },
+      )
+      cityLabelIcons.track(id, map)
+      return
+    }
     const icon = parsePlaceIcon(id)
     if (!icon || map.hasImage(id)) return
     map.addImage(id, drawPlaceIcon(icon.kind, icon.name, created.painted, pixelRatio, fontFamily, nameScale()), {
@@ -760,12 +778,8 @@ function create(data: MapData, appearance: Appearance): LiveMap {
   document.fonts.ready
     .then(() => {
       if (live !== created) return
-      for (const label of created.labels) {
-        label.width = null
-        label.height = null
-      }
-      created.labelsPlacedFor = null
-      clearPlaceIcons(created)
+      invalidateLabelSprites(created, true)
+      wakeLoop()
     })
     .catch(() => {})
   // React to map settings, performance mode, and text size changes.
@@ -792,12 +806,7 @@ function create(data: MapData, appearance: Appearance): LiveMap {
     if (state.textSize === before.textSize) return
     clearTimeout(resized)
     resized = setTimeout(() => {
-      for (const label of created.labels) {
-        label.width = null
-        label.height = null
-      }
-      created.labelsPlacedFor = null
-      clearPlaceIcons(created)
+      invalidateLabelSprites(created, true)
       wakeLoop()
     }, TEXT_SIZE_SETTLE_MS)
   })
@@ -862,7 +871,8 @@ function create(data: MapData, appearance: Appearance): LiveMap {
 /**
  * Applies curated decluttering during Overview / Directions preview:
  * - Hides street-level clutter (`no-entry`, `players`).
- * - Keeps `road-signs` visible with wider spacing so major corridors remain readable without crowding.
+ * - Keeps both far and near road-sign layers (`road-signs-far`, `road-signs`) visible with wider spacing
+ *   so major corridors remain readable without crowding.
  * - Hides named POI text sprites (`places`) and keeps only subdued, icon-only badges (`places-badges`)
  *   using `OVERVIEW_PLACE_FILTER` so the route, destination, and waypoints remain visually dominant.
  */
@@ -875,18 +885,19 @@ function syncOverviewDeclutter(target: LiveMap) {
       target.map.setLayoutProperty(id, 'visibility', visibility)
     }
   }
-  if (target.map.getLayer('road-signs')) {
-    target.map.setLayoutProperty('road-signs', 'visibility', 'visible')
-    target.map.setLayoutProperty(
-      'road-signs',
-      'icon-padding',
-      declutter ? OVERVIEW_SIGN_ICON_PADDING : SIGN_ICON_PADDING,
-    )
+  for (const [id, defaultPadding, overviewPadding] of OVERVIEW_SIGN_LAYERS) {
+    if (target.map.getLayer(id)) {
+      target.map.setLayoutProperty(id, 'visibility', 'visible')
+      target.map.setLayoutProperty(id, 'icon-padding', declutter ? overviewPadding : defaultPadding)
+    }
   }
   for (const id of OVERVIEW_PLACE_LAYERS) {
     if (target.map.getLayer(id)) {
       target.map.setLayoutProperty(id, 'visibility', declutter && id === 'places' ? 'none' : 'visible')
-      target.map.setFilter(id, declutter ? OVERVIEW_PLACE_FILTER : DEFAULT_PLACE_FILTER)
+      target.map.setFilter(
+        id,
+        declutter ? OVERVIEW_PLACE_FILTER : id === 'places' ? DEFAULT_NAMED_PLACE_FILTER : DEFAULT_PLACE_FILTER,
+      )
       target.map.setLayoutProperty(id, 'icon-padding', declutter ? OVERVIEW_PLACE_ICON_PADDING : PLACE_ICON_PADDING)
       target.map.setPaintProperty(
         id,
@@ -1112,8 +1123,8 @@ function syncAppearance(target: LiveMap) {
     target.painted = target.wanted
     // Re-apply overview draft route dimming if a waypoint preview is currently active.
     syncRoutePreviewOpacity(target)
-    // Drop cached place icons so MapLibre lazily regenerates only currently visible icons in the new theme.
-    clearPlaceIcons(target)
+    // Drop cached place & city label sprites so MapLibre lazily regenerates only currently visible ones in the new theme.
+    invalidateLabelSprites(target, false)
   } catch {
     // The style is still loading.
   }
@@ -1247,12 +1258,26 @@ export function showTraffic(stretches: readonly TrafficStretch[]) {
   })
 }
 
-/** Releases cached place icons so MapLibre regenerates only currently visible icons via `styleimagemissing`. */
-function clearPlaceIcons({ map, placeIcons }: LiveMap) {
+/** Releases cached place and city-label sprites so MapLibre regenerates only currently visible ones via `styleimagemissing`. */
+function clearPlaceIcons({ map, placeIcons, cityLabelIcons }: LiveMap) {
   placeIcons.clear(map)
+  cityLabelIcons.clear(map)
   for (const id of map.listImages()) {
-    if (parsePlaceIcon(id)?.name && map.hasImage(id)) map.removeImage(id)
+    if ((parsePlaceIcon(id) || parseCityLabelIcon(id)) && map.hasImage(id)) map.removeImage(id)
   }
+}
+
+/** Invalidates cached city-label & place sprites after theme, font, or text-size changes. */
+function invalidateLabelSprites(target: LiveMap, clearMeasurements: boolean) {
+  if (clearMeasurements) {
+    for (const label of target.labels) {
+      label.width = null
+      label.height = null
+    }
+  }
+  target.labelsPlacedFor = null
+  target.cityLabelsKey = ''
+  clearPlaceIcons(target)
 }
 
 /** The screens showing the map, latest last: it's in the latest, and goes back when that one closes. */
@@ -1296,8 +1321,7 @@ function disposeLiveMap() {
   live.originAnchor.marker.remove()
   live.destAnchor.marker.remove()
   live.nextStopAnchor.marker.remove()
-  live.labels.forEach((label) => label.marker?.remove())
-  live.activeLabels.clear()
+  live.cityLabelsKey = ''
   live.meshes?.dispose()
   live.raised?.dispose()
   live.element.remove()
@@ -2317,27 +2341,41 @@ function overviewObstacles(target: LiveMap): LabelBox[] {
 }
 
 /**
- * Shows the place names that fit: only places near enough to matter at this zoom (the tilted view reaches
- * to the horizon, where everything far away would pile up, and the game's distances between cities are
- * short), and of those, none overlapping a more important one. In Overview mode, compacts labels to a single
- * concise localized line, prioritizes cities along the active route corridor, deduplicates endpoint cities,
- * and avoids pins, endpoint pills, and cards.
+ * Feeds the MapLibre `city-labels` symbol layer with the single-line localized city names that fit:
+ * - At street level (`zoom >= CITY_LABEL_MAX_ZOOM`), clears the layer completely so city-center POIs,
+ *   companies, and garages are never blocked by floating city names.
+ * - At regional/mid zooms, selects non-overlapping cities in population order (boosting route-corridor
+ *   cities in Overview mode and deduplicating endpoint pills), so MapLibre's collision engine places city
+ *   names first and automatically hides colliding road shields and POI icons beneath them.
  */
 function showLabels(target: LiveMap, now: number) {
-  const { map, labels, labelGrid, activeLabels } = target
+  const { map, labels, labelGrid } = target
+  const source = map.getSource<GeoJSONSource>(CITY_LABELS_SOURCE)
+  if (!source) return
   if (target.labelsPlacedFor !== null && now - target.labelsPlacedAt < LABELS_EVERY_MS) return
+  const zoom = map.getZoom()
+  if (zoom >= CITY_LABEL_MAX_ZOOM) {
+    if (target.cityLabelsKey !== 'hidden') {
+      source.setData(NO_LINE)
+      target.cityLabelsKey = 'hidden'
+    }
+    target.labelsPlacedFor = 'hidden'
+    target.labelsPlacedAt = now
+    return
+  }
   const overviewActive = currentOverview.active()
   const declutter = overviewActive || target.overview
   const centre = map.getCenter().toArray() as [number, number]
   const width = target.containerSize.width || map.getContainer().clientWidth
   const height = target.containerSize.height || map.getContainer().clientHeight
+  const scale = nameScale()
   // Quantize view coordinates (~50m centre, 0.05 zoom, 1.5° bearing, 1° pitch) so gentle camera damping
   // does not trigger full O(N) projection passes on every single frame.
-  const view = `${declutter ? 'ov' : 'dr'} ${Math.round(centre[0] * 2000)},${Math.round(centre[1] * 2000)} ${Math.round(map.getZoom() * 20)} ${Math.round(map.getBearing() / 1.5)} ${Math.round(map.getPitch())} ${Math.round(width)}x${Math.round(height)}`
+  const view = `${declutter ? 'ov' : 'dr'} ${target.painted} ${scale.toFixed(2)} ${Math.round(centre[0] * 2000)},${Math.round(centre[1] * 2000)} ${Math.round(zoom * 20)} ${Math.round(map.getBearing() / 1.5)} ${Math.round(map.getPitch())} ${Math.round(width)}x${Math.round(height)}`
   if (view === target.labelsPlacedFor) return
   target.labelsPlacedFor = view
   target.labelsPlacedAt = now
-  const range = labelRange(map.getZoom(), width)
+  const range = labelRange(zoom, width)
   const [cx, cz] = fromLngLat(centre[0], centre[1])
   const minCellX = Math.floor((cx - range) / LABEL_CELL_METRES)
   const maxCellX = Math.floor((cx + range) / LABEL_CELL_METRES)
@@ -2371,7 +2409,6 @@ function showLabels(target: LiveMap, now: number) {
     }
   }
   const compactScale = OVERVIEW_LABEL_SIZE / LABEL_SIZE
-  const compactHeight = OVERVIEW_LABEL_SIZE * nameScale() * 1.2 + LABEL_HALO * 2
   const boxes = candidateIndices.map((index) => {
     const label = labels[index]
     if (metresBetween(centre, label.at) > range) return null
@@ -2382,8 +2419,8 @@ function showLabels(target: LiveMap, now: number) {
     }
     const { x, y } = map.project(label.at)
     if (dedupAnchors.length > 0) {
-      const shownName = (label.second ?? label.first).toLowerCase()
-      const nativeName = label.first.toLowerCase()
+      const shownName = label.text.toLowerCase()
+      const nativeName = label.native.toLowerCase()
       for (let i = 0; i < dedupAnchors.length; i++) {
         const anchor = dedupAnchors[i]
         if (
@@ -2395,7 +2432,7 @@ function showLabels(target: LiveMap, now: number) {
       }
     }
     const boxW = declutter ? label.width * compactScale : label.width
-    const boxH = declutter ? compactHeight : label.height
+    const boxH = declutter ? label.height * compactScale : label.height
     if (declutter) {
       if (x < boxW / 2 + 12 || x > width - boxW / 2 - 12 || y < boxH / 2 + 12 || y > height - boxH / 2 - 12) {
         return null
@@ -2407,40 +2444,32 @@ function showLabels(target: LiveMap, now: number) {
   })
   const keptLocal = declutter
     ? placeLabels(boxes, OVERVIEW_LABEL_GAP, overviewObstacles(target), OVERVIEW_LABEL_MAX)
-    : placeLabels(boxes, LABEL_GAP)
-  const nextActive = new Set<number>()
+    : placeLabels(boxes, LABEL_GAP, [], LABEL_MAX)
+  const selectedIndices: number[] = []
   for (const localIndex of keptLocal) {
-    const index = candidateIndices[localIndex]
-    nextActive.add(index)
-    const label = labels[index]
-    if (!label.marker) {
-      const el = document.createElement('div')
-      el.className = `map-label map-label-${label.kind}${label.second ? ' has-localized' : ''}`
-      const line = (text: string, className: string) => {
-        const span = document.createElement('span')
-        span.className = className
-        span.textContent = text
-        el.append(span)
+    selectedIndices.push(candidateIndices[localIndex])
+  }
+  const variant = declutter ? 'overview' : 'default'
+  const nextKey = `${variant}|${target.painted}|${scale.toFixed(2)}|${selectedIndices.join(',')}`
+  if (nextKey === target.cityLabelsKey) return
+  target.cityLabelsKey = nextKey
+  source.setData({
+    type: 'FeatureCollection',
+    features: selectedIndices.map((index, rank) => {
+      const label = labels[index]
+      return {
+        type: 'Feature',
+        properties: {
+          image: cityLabelIconName(label.text, variant, target.painted, scale),
+          rank,
+        },
+        geometry: {
+          type: 'Point',
+          coordinates: label.at,
+        },
       }
-      line(label.first, 'map-label-first')
-      if (label.second) line(label.second, 'map-label-second')
-      label.marker = new maplibregl.Marker({
-        element: el,
-        pitchAlignment: 'viewport',
-        rotationAlignment: 'viewport',
-      }).setLngLat(label.at)
-    }
-    if (!activeLabels.has(index) || !label.marker.getElement().isConnected) {
-      label.marker.addTo(map)
-    }
-  }
-  for (const prevIndex of activeLabels) {
-    if (!nextActive.has(prevIndex)) {
-      const marker = labels[prevIndex].marker
-      if (marker && marker.getElement().isConnected) marker.remove()
-    }
-  }
-  target.activeLabels = nextActive
+    }),
+  })
 }
 
 /** A unit direction on the ground (x east, z south) for a compass bearing (degrees). */

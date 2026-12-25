@@ -660,24 +660,28 @@ function levelLayers(palette: Palette, roads: DrawnClass[], level: number, surfa
 }
 
 /**
- * Places (placeIcons.ts), from street level, companies a step closer (there are many), ferry ports, train
- * terminals and border crossings from much further out (few, and routes run through them): upright to the screen whatever
- * the tilt, the badge on the place and its name beside it, none over another (ports and terminals win, then
- * garages, dealers, services, recruitment agencies, hotels, border crossings and toll gates, weigh
- * stations, companies, fuel, resting places), their size
- * easing in as the map comes closer. Where a name has no room, the place keeps its badge, as on Apple's
- * map: the named places are placed first (the upper layer), then the bare badges of the rest where they
- * fit (a place already shown named has its own badge in the way).
+ * Places (placeIcons.ts):
+ * - Transit hubs (`ferry`, `train`, `border`) appear earliest (`TRANSIT_MIN_ZOOM`).
+ * - Core driver pit-stops (`fuel`, `parking`, `service`, `hotel`) appear next (`CORE_PLACE_MIN_ZOOM`).
+ * - City-level / secondary POIs (`company`, `dealer`, `garage`, `recruitment`, `weigh`, `toll`) appear
+ *   one tier closer (`DETAIL_PLACE_MIN_ZOOM`).
+ * - Only POIs with proper names (`NAMED_PLACE_KINDS`: company, dealer, ferry, train) show text labels on
+ *   the upper `places` layer; generic functional kinds (`fuel`, `parking`, `service`, `garage`, `hotel`,
+ *   `recruitment`, `weigh`, `toll`, `border`) render as clean icon-only badges on `places-badges`.
+ * - Where a proper-named POI's text has no room, its bare badge on `places-badges` still appears if it fits.
  */
 function placeLayers(): LayerSpecification[] {
-  return [placeLayer('places-badges', placeImage([], false)), placeLayer('places', placeImage([], true))]
+  return [
+    placeLayer('places-badges', badgePlaceImage([]), DEFAULT_PLACE_FILTER, false),
+    placeLayer('places', namedPlaceImage(), DEFAULT_NAMED_PLACE_FILTER, true),
+  ]
 }
 
-/**
- * A place's image name (placeIcons.ts placeIconName), named or bare: a garage in one of `ownedGarages`'s
- * cities is the player's, any other is for sale (its tiles' `sale_name`: what one for sale is called).
- */
-function placeImage(ownedGarages: string[], named: boolean): ExpressionSpecification {
+/** POI kinds that carry distinct proper names (company depots, truck brands, ports/terminals). */
+export const NAMED_PLACE_KINDS = ['company', 'dealer', 'ferry', 'train'] as const
+
+/** Bare badge sprite expression for `places-badges`, distinguishing owned garages from garages for sale. */
+function badgePlaceImage(ownedGarages: string[]): ExpressionSpecification {
   const owned: ExpressionSpecification = [
     'all',
     ['==', ['get', 'kind'], 'garage'],
@@ -685,75 +689,105 @@ function placeImage(ownedGarages: string[], named: boolean): ExpressionSpecifica
   ]
   const forSale: ExpressionSpecification = ['all', ['==', ['get', 'kind'], 'garage'], ['!', owned]]
   const kind: ExpressionSpecification = ['case', forSale, 'garage-sale', ['get', 'kind']]
-  const name: ExpressionSpecification = ['case', forSale, ['get', 'sale_name'], ['get', 'name']]
-  return ['concat', PLACE_ICON_PREFIX, kind, named ? ['case', ['to-boolean', name], ['concat', '|', name], ''] : '']
+  return ['concat', PLACE_ICON_PREFIX, kind]
 }
 
-/** The place layers' images for the garages the player owns, to apply to a live map as they change. */
-export function placeImagesFor(ownedGarages: string[]): { layer: string; value: ExpressionSpecification }[] {
-  return [
-    { layer: 'places-badges', value: placeImage(ownedGarages, false) },
-    { layer: 'places', value: placeImage(ownedGarages, true) },
+/** Named sprite expression for `places`, attaching `|<name>` exclusively for `NAMED_PLACE_KINDS`. */
+function namedPlaceImage(): ExpressionSpecification {
+  const keepName: ExpressionSpecification = [
+    'all',
+    ['match', ['get', 'kind'], [...NAMED_PLACE_KINDS], true, false],
+    ['to-boolean', ['get', 'name']],
   ]
+  return ['concat', PLACE_ICON_PREFIX, ['get', 'kind'], ['case', keepName, ['concat', '|', ['get', 'name']], '']]
 }
 
-/** The zoom places show from (the tiles have them a little earlier, crates/mapdata area.rs PLACE_ZOOM and
- * TRANSIT_ZOOM). */
-const PLACE_MIN_ZOOM = 12
-const COMPANY_MIN_ZOOM = 13
-const TRANSIT_MIN_ZOOM = 10
+/** The place layer image updates when the player's owned garages change (only `places-badges` draws garages). */
+export function placeImagesFor(ownedGarages: string[]): { layer: string; value: ExpressionSpecification }[] {
+  return [{ layer: 'places-badges', value: badgePlaceImage(ownedGarages) }]
+}
 
-/** Default symbol padding (px) for places and road signs, plus wider overview spacing to keep overview clean. */
-export const PLACE_ICON_PADDING = 6
-export const OVERVIEW_PLACE_ICON_PADDING = 10
-export const SIGN_ICON_PADDING = 3
-export const OVERVIEW_SIGN_ICON_PADDING = 14
+/** Zoom tiers for POIs: transit landmarks from afar, core pit-stops at mid-zoom, detail/city POIs closer in. */
+const TRANSIT_MIN_ZOOM = 10.5
+const TRANSIT_NAME_MIN_ZOOM = 11.5
+const CORE_PLACE_MIN_ZOOM = 12.2
+const DETAIL_PLACE_MIN_ZOOM = 13.2
 
-/** Standard driving place filter: transit hubs from afar, services at street level, companies one step closer. */
+/** Default symbol padding (px) for places and zoom-tiered road signs, plus wider overview spacing. */
+export const PLACE_ICON_PADDING = 14
+export const OVERVIEW_PLACE_ICON_PADDING = 18
+export const SIGN_FAR_ICON_PADDING = 44
+export const OVERVIEW_SIGN_FAR_ICON_PADDING = 52
+export const SIGN_ICON_PADDING = 20
+export const OVERVIEW_SIGN_ICON_PADDING = 28
+
+/** Standard driving place filter: transit hubs from afar, core pit-stops at mid-zoom, detail POIs closer in. */
 export const DEFAULT_PLACE_FILTER: FilterSpecification = [
   'match',
   ['get', 'kind'],
   ['ferry', 'train', 'border'],
-  true,
-  'company',
-  ['>=', ['zoom'], COMPANY_MIN_ZOOM],
-  ['>=', ['zoom'], PLACE_MIN_ZOOM],
+  ['>=', ['zoom'], TRANSIT_MIN_ZOOM],
+  ['fuel', 'parking', 'service', 'hotel'],
+  ['>=', ['zoom'], CORE_PLACE_MIN_ZOOM],
+  ['>=', ['zoom'], DETAIL_PLACE_MIN_ZOOM],
+]
+
+/** Filter for the upper named-POI layer: only proper-named kinds (`company`, `dealer`, `ferry`, `train`). */
+export const DEFAULT_NAMED_PLACE_FILTER: FilterSpecification = [
+  'match',
+  ['get', 'kind'],
+  ['ferry', 'train'],
+  ['>=', ['zoom'], TRANSIT_NAME_MIN_ZOOM],
+  ['company', 'dealer'],
+  ['>=', ['zoom'], DETAIL_PLACE_MIN_ZOOM],
+  false,
 ]
 
 /**
  * Curated Route Overview place filter:
  * - Always keeps sparse transit/border landmarks (`ferry`, `train`, `border`) from `TRANSIT_MIN_ZOOM`.
- * - Reveals core pit-stops (`fuel`, `service`, `parking`, `hotel`) when zooming in (`PLACE_MIN_ZOOM`).
- * - Reveals `company` and `garage` when zooming in close to confirm origin/destination addresses (`COMPANY_MIN_ZOOM`).
+ * - Reveals core pit-stops (`fuel`, `service`, `parking`, `hotel`) when zooming in (`CORE_PLACE_MIN_ZOOM`).
+ * - Reveals `company` and `garage` when zooming in close to confirm origin/destination addresses (`DETAIL_PLACE_MIN_ZOOM`).
  * - Omits lower-priority clutter (`dealer`, `recruitment`, `weigh`, `toll`).
  */
 export const OVERVIEW_PLACE_FILTER: FilterSpecification = [
   'match',
   ['get', 'kind'],
   ['ferry', 'train', 'border'],
-  true,
+  ['>=', ['zoom'], TRANSIT_MIN_ZOOM],
   ['fuel', 'service', 'parking', 'hotel'],
-  ['>=', ['zoom'], PLACE_MIN_ZOOM],
+  ['>=', ['zoom'], CORE_PLACE_MIN_ZOOM],
   ['company', 'garage'],
-  ['>=', ['zoom'], COMPANY_MIN_ZOOM],
+  ['>=', ['zoom'], DETAIL_PLACE_MIN_ZOOM],
   false,
 ]
 
 /** A layer of place icons: `image`, their images' names (placeIcons.ts placeIconName). */
-function placeLayer(id: string, image: ExpressionSpecification): LayerSpecification {
+function placeLayer(
+  id: string,
+  image: ExpressionSpecification,
+  filter: FilterSpecification,
+  named: boolean,
+): LayerSpecification {
   return {
     id,
     type: 'symbol',
     source: MAP_SOURCE,
     'source-layer': 'place',
     minzoom: TRANSIT_MIN_ZOOM,
-    filter: DEFAULT_PLACE_FILTER,
+    filter,
     layout: {
       'icon-image': image,
-      // The badge on the place, its name to the right.
-      'icon-anchor': 'left',
-      'icon-offset': [-(SHADOW_ROOM + PLACE_ICON_SIZE / 2), 0],
-      'icon-size': ['interpolate', ['linear'], ['zoom'], TRANSIT_MIN_ZOOM, 0.7, PLACE_MIN_ZOOM, 0.8, 15, 1],
+      ...(named
+        ? {
+            // Named sprite has the badge on the left and its text to the right; shift left so the badge sits on the point.
+            'icon-anchor': 'left',
+            'icon-offset': [-(SHADOW_ROOM + PLACE_ICON_SIZE / 2), 0],
+          }
+        : {
+            'icon-anchor': 'center',
+          }),
+      'icon-size': ['interpolate', ['linear'], ['zoom'], TRANSIT_MIN_ZOOM, 0.74, CORE_PLACE_MIN_ZOOM, 0.86, 15.5, 1],
       'icon-padding': PLACE_ICON_PADDING,
       'icon-pitch-alignment': 'viewport',
       'icon-rotation-alignment': 'viewport',
@@ -795,6 +829,13 @@ export const OVERVIEW_PREVIEW_SOURCE = 'westplay-overview-preview'
 export const TRAFFIC_SOURCE = 'westplay-traffic'
 /** TruckersMP's other players (truckersmp.ts): points. */
 export const PLAYERS_SOURCE = 'westplay-players'
+/** Native MapLibre GeoJSON source for active city labels so road shields and POIs avoid them automatically. */
+export const CITY_LABELS_SOURCE = 'westplay-city-labels'
+export const CITY_LABEL_LAYER = 'city-labels'
+/** City labels fade out gently as the view zooms into city street level (< ~500m scale) so local POIs shine. */
+export const CITY_LABEL_FADE_START = 13.8
+export const CITY_LABEL_MAX_ZOOM = 14.5
+const CITY_LABEL_ICON_PADDING = 10
 
 /** The traffic over the route previewed: yellow where it's slow, red where it's jammed, as Apple's. The
  * same colours in light and dark. */
@@ -991,29 +1032,91 @@ function routeLayers(palette: Palette): LayerSpecification[] {
 /** No route yet. */
 const NO_LINE: GeoJSONSourceSpecification['data'] = { type: 'FeatureCollection', features: [] }
 
-/** The sprite of road number signs, and the zoom they show from (the tiles have them a step earlier,
- * crates/mapdata area.rs SIGN_ZOOM). */
+/** The sprite of road number signs, split into far and near tiers so wide overview/regional views stay sparse
+ * while closer driving zooms retain comfortable corridor sign density. */
 const SIGN_SPRITE = 'signs'
-const SIGN_MIN_ZOOM = 10
+export const SIGN_FAR_LAYER = 'road-signs-far'
+export const SIGN_NEAR_LAYER = 'road-signs'
+const SIGN_FAR_MIN_ZOOM = 10.5
+const SIGN_SPLIT_ZOOM = 13
 
-/**
- * Road numbers where the game shows them, as the game's own signs (each country's own: Germany's blue A,
- * France's red, the green E roads): upright to the screen whatever the tilt, growing a little as the map
- * comes closer, under the places (which win where they'd meet) and never over one another.
- */
-function signLayer(): LayerSpecification {
+function signLayer(
+  id: string,
+  minzoom: number,
+  maxzoom: number | undefined,
+  size: ExpressionSpecification,
+  padding: number,
+  opacity: number,
+): LayerSpecification {
   return {
-    id: 'road-signs',
+    id,
     type: 'symbol',
     source: MAP_SOURCE,
     'source-layer': 'sign',
-    minzoom: SIGN_MIN_ZOOM,
+    minzoom,
+    ...(maxzoom === undefined ? {} : { maxzoom }),
     layout: {
       'icon-image': ['concat', `${SIGN_SPRITE}:`, ['get', 'sign']],
-      'icon-size': ['interpolate', ['linear'], ['zoom'], SIGN_MIN_ZOOM, 0.9, 15, 1.25],
-      'icon-padding': SIGN_ICON_PADDING,
+      'icon-size': size,
+      'icon-padding': padding,
       'icon-pitch-alignment': 'viewport',
       'icon-rotation-alignment': 'viewport',
+    },
+    paint: {
+      'icon-opacity': opacity,
+    },
+  }
+}
+
+/**
+ * Road numbers where the game shows them, as the game's own signs (each country's own: Germany's blue A,
+ * France's red, the green E roads): upright to the screen whatever the tilt, under city labels and places
+ * (which win where they'd meet), and generously spaced so highway shields never crowd the map.
+ */
+function signLayers(): LayerSpecification[] {
+  return [
+    signLayer(
+      SIGN_FAR_LAYER,
+      SIGN_FAR_MIN_ZOOM,
+      SIGN_SPLIT_ZOOM,
+      ['interpolate', ['linear'], ['zoom'], SIGN_FAR_MIN_ZOOM, 0.68, SIGN_SPLIT_ZOOM, 0.82],
+      SIGN_FAR_ICON_PADDING,
+      0.86,
+    ),
+    signLayer(
+      SIGN_NEAR_LAYER,
+      SIGN_SPLIT_ZOOM,
+      undefined,
+      ['interpolate', ['linear'], ['zoom'], SIGN_SPLIT_ZOOM, 0.82, 15.5, 1.02],
+      SIGN_ICON_PADDING,
+      0.94,
+    ),
+  ]
+}
+
+/**
+ * City labels rendered as the highest-priority MapLibre symbol layer so road signs and POIs automatically
+ * yield to city names. Fades out smoothly into city street level (`CITY_LABEL_FADE_START`..`CITY_LABEL_MAX_ZOOM`)
+ * and stops participating in collisions once `zoom >= CITY_LABEL_MAX_ZOOM`.
+ */
+function cityLabelLayer(): LayerSpecification {
+  return {
+    id: CITY_LABEL_LAYER,
+    type: 'symbol',
+    source: CITY_LABELS_SOURCE,
+    maxzoom: CITY_LABEL_MAX_ZOOM,
+    layout: {
+      'icon-image': ['get', 'image'],
+      'icon-anchor': 'center',
+      'icon-padding': CITY_LABEL_ICON_PADDING,
+      'icon-pitch-alignment': 'viewport',
+      'icon-rotation-alignment': 'viewport',
+      'icon-allow-overlap': false,
+      'icon-ignore-placement': false,
+      'symbol-sort-key': ['get', 'rank'],
+    },
+    paint: {
+      'icon-opacity': ['interpolate', ['linear'], ['zoom'], CITY_LABEL_FADE_START, 0.96, CITY_LABEL_MAX_ZOOM, 0],
     },
   }
 }
@@ -1086,6 +1189,7 @@ export function mapStyle(
           [OFFERED_SOURCE]: { type: 'geojson', data: NO_LINE },
           [TRAFFIC_SOURCE]: { type: 'geojson', data: NO_LINE },
           [PLAYERS_SOURCE]: { type: 'geojson', data: NO_LINE },
+          [CITY_LABELS_SOURCE]: { type: 'geojson', data: NO_LINE },
         }
       : {},
     layers: [
@@ -1131,8 +1235,9 @@ export function mapStyle(
         ? [...overviewPreviewLayers(palette), ...offeredLayers(palette), ...trafficLayers(), ...playerLayers()]
         : []),
       noEntryLayer(),
-      signLayer(),
+      ...signLayers(),
       ...placeLayers(),
+      ...(data ? [cityLabelLayer()] : []),
     ],
   }
 }
@@ -1153,6 +1258,7 @@ export function paintFor(
     ...offeredLayers(palette),
     ...trafficLayers(),
     ...playerLayers(),
+    cityLabelLayer(),
   ]
   return layers.flatMap((layer) =>
     Object.entries(('paint' in layer ? layer.paint : undefined) ?? {}).map(([property, value]) => ({

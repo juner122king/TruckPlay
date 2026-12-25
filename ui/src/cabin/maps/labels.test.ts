@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { labelLines, placeLabels, prioritizeRouteLabels, scriptOf } from './labels'
+import { labelLines, placeLabels, prioritizeRouteLabels, scriptOf, singleLineLabel } from './labels'
 
 const box = (x: number, y: number, width = 100, height = 30) => ({ x, y, width, height })
 
@@ -64,6 +64,15 @@ describe('labelLines', () => {
     expect(labelLines('Αθήνα', 'Atina')).toEqual({ first: 'Αθήνα', second: 'Atina' })
     // The other way round too: a Latin name for a player reading Cyrillic.
     expect(labelLines('Berlin', 'Берлин')).toEqual({ first: 'Berlin', second: 'Берлин' })
+  })
+})
+
+describe('singleLineLabel', () => {
+  it('prefers the localized name when present and falls back to the native name', () => {
+    expect(singleLineLabel('Nürnberg', '纽伦堡')).toBe('纽伦堡')
+    expect(singleLineLabel('Frankfurt am Main', '美因河畔法兰克福')).toBe('美因河畔法兰克福')
+    expect(singleLineLabel('Calais')).toBe('Calais')
+    expect(singleLineLabel('Calais', '   ')).toBe('Calais')
   })
 })
 

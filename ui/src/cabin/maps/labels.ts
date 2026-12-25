@@ -102,3 +102,12 @@ export function labelLines(name: string, localized?: string): { first: string; s
   if (scriptOf(name) !== scriptOf(localized)) return { first: name, second: localized }
   return { first: localized, second: null }
 }
+
+/**
+ * Concise single-line label for map display: prefers the player's localized name (e.g. Chinese) when
+ * available, falling back to the place's own native name.
+ */
+export function singleLineLabel(name: string, localized?: string): string {
+  const trimmed = localized?.trim()
+  return trimmed || name
+}

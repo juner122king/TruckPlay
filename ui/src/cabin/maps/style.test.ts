@@ -1,7 +1,16 @@
 import { validateStyleMin } from '@maplibre/maplibre-gl-style-spec'
 import { describe, expect, it } from 'vitest'
 import { cameraBounds, type MapData } from './mapData'
-import { mapStyle, OVERVIEW_PLACE_FILTER } from './style'
+import {
+  CITY_LABEL_LAYER,
+  CITY_LABELS_SOURCE,
+  DEFAULT_NAMED_PLACE_FILTER,
+  mapStyle,
+  NAMED_PLACE_KINDS,
+  OVERVIEW_PLACE_FILTER,
+  SIGN_FAR_LAYER,
+  SIGN_NEAR_LAYER,
+} from './style'
 
 const data: MapData = {
   tiles: 'http://localhost/map/tiles-1/{z}/{x}/{y}.pbf',
@@ -33,6 +42,10 @@ describe('the map style', () => {
     expect(ids).toContain('overview-preview')
     expect(ids).toContain('overview-preview-arrows')
     expect(ids).toContain('overview-preview-dashed')
+    expect(ids).toContain(SIGN_FAR_LAYER)
+    expect(ids).toContain(SIGN_NEAR_LAYER)
+    expect(ids.at(-1)).toBe(CITY_LABEL_LAYER)
+    expect(style.sources).toHaveProperty(CITY_LABELS_SOURCE)
   })
 
   // ATS's: the game's picture of North America, its sea over the page's ground and the sea beyond the picture; the
@@ -71,6 +84,34 @@ describe('the map style', () => {
       [-2, -1.5],
       [1.2, 1.7],
     ])
+  })
+
+  it('restricts named POI text labels to proper-named kinds and splits road signs into far/near tiers', () => {
+    const style = mapStyle('dark', data)
+    const places = style.layers.find((layer) => layer.id === 'places')
+    const badges = style.layers.find((layer) => layer.id === 'places-badges')
+    const farSigns = style.layers.find((layer) => layer.id === SIGN_FAR_LAYER)
+    const nearSigns = style.layers.find((layer) => layer.id === SIGN_NEAR_LAYER)
+    expect(places).toBeDefined()
+    expect(badges).toBeDefined()
+    expect(farSigns).toBeDefined()
+    expect(nearSigns).toBeDefined()
+
+    // Upper `places` layer only carries proper-named kinds (company, dealer, ferry, train); generic kinds like
+    // fuel, parking, service, garage stay icon-only on `places-badges`.
+    const namedRaw = JSON.stringify(DEFAULT_NAMED_PLACE_FILTER)
+    for (const kind of NAMED_PLACE_KINDS) expect(namedRaw).toContain(kind)
+    for (const generic of ['fuel', 'parking', 'service', 'garage', 'hotel', 'toll', 'weigh', 'border']) {
+      expect(namedRaw).not.toContain(generic)
+    }
+
+    // Far road signs use wider collision padding than near road signs and hand off cleanly at the split zoom.
+    expect(farSigns && 'maxzoom' in farSigns ? farSigns.maxzoom : undefined).toBe(
+      nearSigns && 'minzoom' in nearSigns ? nearSigns.minzoom : undefined,
+    )
+    const farPad = (farSigns?.layout as Record<string, unknown> | undefined)?.['icon-padding'] as number
+    const nearPad = (nearSigns?.layout as Record<string, unknown> | undefined)?.['icon-padding'] as number
+    expect(farPad).toBeGreaterThan(nearPad)
   })
 
   it('produces a valid MapLibre overview place filter keeping transit hubs and zoom-gated services/depots', () => {

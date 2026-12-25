@@ -127,57 +127,6 @@
   display: none;
 }
 
-/* Place names: WestPlay's type with a halo of the ground colour, so they read over anything. */
-.map-label {
-  pointer-events: none;
-  white-space: nowrap;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  color: #3a3d42;
-  paint-order: stroke fill;
-  -webkit-text-stroke: 4px rgb(244 241 235 / 0.9);
-}
-
-.map-label-city {
-  font-size: calc(26px * var(--text-scale, 1));
-}
-
-.map-label > span {
-  display: block;
-  line-height: 1.2;
-  text-align: center;
-}
-
-/* The player's name for a place, under its own in another script (labels.ts labelLines; liveMap.ts,
-   LABEL_SECOND_SIZE). */
-.map-label-second {
-  font-size: calc(20px * var(--text-scale, 1));
-}
-
-.appearance-dark .map-label {
-  color: #e4eef5;
-  -webkit-text-stroke-color: rgb(18 44 63 / 0.92);
-}
-
-/* Overview & multi-route preview: compact single-line city anchors so route, stops, and flag stay unmistakable. */
-.road-map.is-overview-clean .map-label {
-  opacity: 0.92;
-  font-weight: 620;
-  -webkit-text-stroke-width: 3px;
-}
-
-.road-map.is-overview-clean .map-label-city {
-  font-size: calc(17px * var(--text-scale, 1));
-}
-
-.road-map.is-overview-clean .map-label.has-localized .map-label-first {
-  display: none;
-}
-
-.road-map.is-overview-clean .map-label.has-localized .map-label-second {
-  font-size: calc(17px * var(--text-scale, 1));
-}
-
 /* Map-canvas origin / destination / next-stop address pills shown in Route Overview & active approach. */
 .map-endpoint-pill {
   pointer-events: none;

@@ -1,12 +1,13 @@
 import type { Appearance } from '../state/appearance'
 
 /**
- * The icons of places on the map (the `place` tile layer: crates/mapdata, area.rs), in the manner of Apple
- * Maps: a round badge in the category's colour with a white glyph (dark on a light badge), lifted off the
- * map by a soft shadow, and its name beside it in the same colour: its own (a dealer's brand, a company, a
- * port), or else what it is (the game's map legend, in the player's language). Transit and parking are rounded squares, as there: ferry ports, train terminals, truck
- * parks. Drawn here, in WestPlay's own shapes and type, at the screen's pixel ratio, when the map first asks
- * for them; drawn again when the appearance changes (the names' colours follow it).
+ * Map place icons (`place` tile layer) and native city-label sprites:
+ * - Compact circular or rounded-square badges in each category's colour with crisp rims, soft shadows,
+ *   and centred glyphs (`drawPlaceIcon`), drawn at the screen's pixel ratio on demand.
+ * - Only proper-named categories (companies, dealers, ferry ports, train terminals) carry text beside
+ *   their badge; generic functional stops (fuel, rest areas, services, garages, tolls, etc.) are icon-only.
+ * - Single-line city labels (`drawCityLabel`) render through MapLibre's top symbol layer so road shields
+ *   and POI icons automatically avoid overlapping city names.
  */
 
 export const PLACE_KINDS = [
@@ -33,15 +34,55 @@ export const PLACE_ICON_PREFIX = 'place-'
 const NAME_SEPARATOR = '|'
 
 /** The badge's diameter, and the room around it for its shadow, CSS pixels. */
-export const PLACE_ICON_SIZE = 50
-export const SHADOW_ROOM = 3
-/** Names: their type size, the gap from the badge, their halo, and how wide a line may grow before it
- * wraps (pixels). */
-const NAME_SIZE = 24
-const NAME_GAP = 6
-const NAME_HALO = 4
-const NAME_WIDTH = 215
-const NAME_LINES = 3
+export const PLACE_ICON_SIZE = 34
+export const SHADOW_ROOM = 4
+/** Names (proper names only: company, dealer, ferry, train): type size, gap, halo, and wrap width (px). */
+const NAME_SIZE = 15
+const NAME_GAP = 5
+const NAME_HALO = 3
+const NAME_WIDTH = 155
+const NAME_LINES = 2
+
+/** City map labels rendered as native MapLibre symbols so road shields and POIs avoid them automatically. */
+export const CITY_LABEL_ICON_PREFIX = 'city-label-'
+export const CITY_LABEL_SIZE = 19
+export const CITY_LABEL_OVERVIEW_SIZE = 17
+const CITY_LABEL_HALO = 3.5
+export type CityLabelVariant = 'default' | 'overview'
+
+let scratchMeasureContext: CanvasRenderingContext2D | null | undefined
+
+function measureTextWidth(text: string, font: string, fallbackWidth: number): number {
+  if (scratchMeasureContext === undefined) {
+    scratchMeasureContext = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null
+  }
+  if (!scratchMeasureContext) return fallbackWidth
+  scratchMeasureContext.font = font
+  return scratchMeasureContext.measureText(text).width
+}
+
+/** Shared CSS-pixel metrics for single-line city labels, used by both layout collision and sprite rendering. */
+export function measureCityLabel(
+  text: string,
+  variant: CityLabelVariant,
+  fontFamily: string,
+  textScale = 1,
+): { width: number; height: number; fontSize: number; halo: number; font: string } {
+  const baseSize = variant === 'overview' ? CITY_LABEL_OVERVIEW_SIZE : CITY_LABEL_SIZE
+  const fontSize = baseSize * textScale
+  const halo = variant === 'overview' ? CITY_LABEL_HALO - 0.5 : CITY_LABEL_HALO
+  const font = `600 ${fontSize}px ${fontFamily}`
+  const textWidth = measureTextWidth(text, font, text.length * fontSize * 0.65)
+  const padX = halo + 4
+  const padY = halo + 3
+  return {
+    width: Math.ceil(textWidth + padX * 2),
+    height: Math.ceil(fontSize * 1.24 + padY * 2),
+    fontSize,
+    halo,
+    font,
+  }
+}
 
 const COLOURS: Record<PlaceKind, string> = {
   // Apple's own fuel blue.
@@ -56,8 +97,9 @@ const COLOURS: Record<PlaceKind, string> = {
   dealer: '#e2b12f',
   // Apple's brown.
   company: '#a2845e',
-  // Apple's parking blue, on a square: told from fuel by its shape and glyph, as there.
-  parking: '#3478f6',
+  // Distinct vivid violet on a rounded square so rest areas read apart from blue fuel stations at a glance
+  // and align with the rest/hotel family (and the cabin dock's Rest quick-stop button).
+  parking: '#7b52e8',
   // Apple's hotels: purple.
   hotel: '#af52de',
   // Apple's teal, a shade deeper so its names read on the light map.
@@ -73,11 +115,12 @@ const COLOURS: Record<PlaceKind, string> = {
   border: '#4a558c',
 }
 
-/** Kinds drawn as an outline in their colour on a plain badge (white, or the dark map's own grey), rather
+/** Kinds drawn as an outline in their colour on a plain badge (white, or the dark map's own slate), rather
  * than filled: a garage for sale, quieter than the player's own. */
 const OUTLINED: ReadonlySet<PlaceKind> = new Set(['garage-sale'])
-const OUTLINE_FILL: Record<Appearance, string> = { light: '#ffffff', dark: '#2c2c2e' }
-const OUTLINE_WIDTH = 2.5
+const OUTLINE_FILL: Record<Appearance, string> = { light: '#ffffff', dark: '#1b384d' }
+const OUTLINE_STROKE: Record<Appearance, string> = { light: '#5e5ce6', dark: '#8886ff' }
+const OUTLINE_WIDTH = 2
 
 /** Kinds drawn as rounded squares rather than round badges (transit hubs and border crossings). */
 const SQUARE_KINDS: ReadonlySet<PlaceKind> = new Set(['parking', 'ferry', 'train', 'border'])
@@ -102,6 +145,45 @@ export function parsePlaceIcon(imageId: string): { kind: PlaceKind; name: string
   const at = rest.indexOf(NAME_SEPARATOR)
   const [kind, name] = at < 0 ? [rest, null] : [rest.slice(0, at), rest.slice(at + 1)]
   return (PLACE_KINDS as readonly string[]).includes(kind) ? { kind: kind as PlaceKind, name } : null
+}
+
+/** The image name for a single-line city label symbol in MapLibre. */
+export function cityLabelIconName(
+  text: string,
+  variant: CityLabelVariant,
+  appearance: Appearance,
+  textScale = 1,
+): string {
+  const mode = variant === 'overview' ? 'o' : 'n'
+  const theme = appearance === 'dark' ? 'd' : 'l'
+  return `${CITY_LABEL_ICON_PREFIX}${mode}|${theme}|${textScale.toFixed(2)}|${text}`
+}
+
+/** Parses a city label sprite ID back into its rendering parameters, or `null` if not a city label ID. */
+export function parseCityLabelIcon(
+  imageId: string,
+): { variant: CityLabelVariant; appearance: Appearance; textScale: number; text: string } | null {
+  if (!imageId.startsWith(CITY_LABEL_ICON_PREFIX)) return null
+  const rest = imageId.slice(CITY_LABEL_ICON_PREFIX.length)
+  const first = rest.indexOf(NAME_SEPARATOR)
+  if (first < 0) return null
+  const second = rest.indexOf(NAME_SEPARATOR, first + 1)
+  if (second < 0) return null
+  const third = rest.indexOf(NAME_SEPARATOR, second + 1)
+  if (third < 0) return null
+  const mode = rest.slice(0, first)
+  const theme = rest.slice(first + 1, second)
+  const scaleRaw = Number(rest.slice(second + 1, third))
+  const text = rest.slice(third + 1)
+  if ((mode !== 'n' && mode !== 'o') || (theme !== 'd' && theme !== 'l') || !Number.isFinite(scaleRaw) || !text) {
+    return null
+  }
+  return {
+    variant: mode === 'o' ? 'overview' : 'default',
+    appearance: theme === 'd' ? 'dark' : 'light',
+    textScale: Math.max(0.5, scaleRaw),
+    text,
+  }
 }
 
 /** A name in lines no wider than `width` (by `measure`), at most `lines` of them, words kept whole (one too
@@ -131,9 +213,7 @@ export function drawPlaceIcon(
   const badge = PLACE_ICON_SIZE + SHADOW_ROOM * 2
   const nameSize = NAME_SIZE * textScale
   const font = `600 ${nameSize}px ${fontFamily}`
-  const measuring = document.createElement('canvas').getContext('2d')
-  if (measuring) measuring.font = font
-  const measure = (text: string) => measuring?.measureText(text).width ?? text.length * nameSize * 0.55
+  const measure = (text: string) => measureTextWidth(text, font, text.length * nameSize * 0.55)
   // As wide as the name grows, so a name keeps its lines whatever the size.
   const lines = name ? wrapName(name, measure, NAME_WIDTH * textScale, NAME_LINES) : []
   const lineHeight = nameSize * 1.15
@@ -151,36 +231,55 @@ export function drawPlaceIcon(
   const centre = { x: SHADOW_ROOM + PLACE_ICON_SIZE / 2, y: height / 2 }
   const radius = PLACE_ICON_SIZE / 2 - 1
 
-  // The badge: its colour, a touch lighter at the top, on a soft shadow, with a hairline edge; round, or a
-  // rounded square of the same size.
+  // The badge: compact elevated pill/disc with top-to-bottom depth gradient, soft shadow, and a crisp rim
+  // tuned for both deep ocean-slate night and pale daylight maps.
+  const traceBadge = (r: number) => {
+    context.beginPath()
+    if (SQUARE_KINDS.has(kind)) {
+      const side = r * 2
+      context.roundRect(centre.x - r, centre.y - r, side, side, side * SQUARE_CORNER)
+    } else {
+      context.arc(centre.x, centre.y, r, 0, Math.PI * 2)
+    }
+  }
   context.save()
-  context.shadowColor = 'rgb(0 0 0 / 0.35)'
-  context.shadowBlur = 3
-  context.shadowOffsetY = 1
+  context.shadowColor = appearance === 'dark' ? 'rgb(0 0 0 / 0.48)' : 'rgb(15 23 42 / 0.28)'
+  context.shadowBlur = appearance === 'dark' ? 4 : 3.5
+  context.shadowOffsetY = 1.25
   const outlined = OUTLINED.has(kind)
   const fill = context.createLinearGradient(0, centre.y - radius, 0, centre.y + radius)
-  fill.addColorStop(0, outlined ? OUTLINE_FILL[appearance] : towards(COLOURS[kind], 255, 0.18))
-  fill.addColorStop(1, outlined ? OUTLINE_FILL[appearance] : COLOURS[kind])
-  context.fillStyle = fill
-  context.beginPath()
-  if (SQUARE_KINDS.has(kind)) {
-    const side = radius * 2
-    context.roundRect(centre.x - radius, centre.y - radius, side, side, side * SQUARE_CORNER)
+  if (outlined) {
+    fill.addColorStop(0, OUTLINE_FILL[appearance])
+    fill.addColorStop(1, OUTLINE_FILL[appearance])
   } else {
-    context.arc(centre.x, centre.y, radius, 0, Math.PI * 2)
+    fill.addColorStop(0, towards(COLOURS[kind], 255, 0.22))
+    fill.addColorStop(0.55, COLOURS[kind])
+    fill.addColorStop(1, towards(COLOURS[kind], 0, 0.12))
   }
+  context.fillStyle = fill
+  traceBadge(radius)
   context.fill()
   context.restore()
   if (outlined) {
-    context.beginPath()
-    context.arc(centre.x, centre.y, radius - OUTLINE_WIDTH / 2, 0, Math.PI * 2)
-    context.strokeStyle = COLOURS[kind]
+    traceBadge(radius - OUTLINE_WIDTH / 2)
+    context.strokeStyle = OUTLINE_STROKE[appearance]
     context.lineWidth = OUTLINE_WIDTH
+    context.stroke()
+  } else if (appearance === 'dark') {
+    traceBadge(radius - 0.6)
+    context.strokeStyle = 'rgb(255 255 255 / 0.3)'
+    context.lineWidth = 1.2
+    context.stroke()
   } else {
-    context.strokeStyle = 'rgb(0 0 0 / 0.18)'
-    context.lineWidth = 1
+    traceBadge(radius - 0.75)
+    context.strokeStyle = 'rgb(255 255 255 / 0.88)'
+    context.lineWidth = 1.5
+    context.stroke()
+    traceBadge(radius)
+    context.strokeStyle = 'rgb(15 23 42 / 0.14)'
+    context.lineWidth = 0.75
+    context.stroke()
   }
-  context.stroke()
 
   // The glyph, on a 24-unit grid centred in the badge: drawn apart and laid on, so what it cuts out
   // of itself (the wrench's jaw, the truck's wheel arches) leaves the badge showing.
@@ -189,11 +288,11 @@ export function drawPlaceIcon(
   glyph.height = canvas.height
   const pen = glyph.getContext('2d')
   if (pen) {
-    const scale = (PLACE_ICON_SIZE * 0.62) / 24
+    const scale = (PLACE_ICON_SIZE * 0.58) / 24
     pen.scale(pixelRatio, pixelRatio)
     pen.translate(centre.x - 12 * scale, centre.y - 12 * scale)
     pen.scale(scale, scale)
-    pen.fillStyle = pen.strokeStyle = outlined ? COLOURS[kind] : (GLYPH_COLOURS[kind] ?? '#fff')
+    pen.fillStyle = pen.strokeStyle = outlined ? OUTLINE_STROKE[appearance] : (GLYPH_COLOURS[kind] ?? '#fff')
     GLYPHS[kind](pen)
     context.save()
     context.setTransform(1, 0, 0, 1, 0, 0)
@@ -201,14 +300,14 @@ export function drawPlaceIcon(
     context.restore()
   }
 
-  // The name: in the badge's colour, lighter on the dark map and deeper on the light one, on a halo.
+  // The name: in the badge's colour, lifted for dark readability and deepened on the light map, on a halo.
   if (lines.length) {
     context.font = font
     context.textBaseline = 'middle'
     context.lineJoin = 'round'
     context.lineWidth = NAME_HALO * 2
     context.strokeStyle = HALOS[appearance]
-    context.fillStyle = appearance === 'dark' ? towards(COLOURS[kind], 255, 0.3) : towards(COLOURS[kind], 0, 0.45)
+    context.fillStyle = appearance === 'dark' ? towards(COLOURS[kind], 255, 0.45) : towards(COLOURS[kind], 0, 0.42)
     const x = badge + NAME_GAP
     lines.forEach((line, index) => {
       const y = centre.y + (index - (lines.length - 1) / 2) * lineHeight
@@ -216,6 +315,52 @@ export function drawPlaceIcon(
       context.fillText(line, x, y)
     })
   }
+
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
+  return { width: canvas.width, height: canvas.height, data: new Uint8Array(pixels.data.buffer) }
+}
+
+/** Draws a crisp single-line city name sprite for MapLibre's native `city-labels` symbol layer. */
+export function drawCityLabel(
+  text: string,
+  variant: CityLabelVariant,
+  appearance: Appearance,
+  pixelRatio: number,
+  fontFamily: string,
+  textScale = 1,
+): { width: number; height: number; data: Uint8Array } {
+  const { width, height, halo, font } = measureCityLabel(text, variant, fontFamily, textScale)
+
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.ceil(width * pixelRatio)
+  canvas.height = Math.ceil(height * pixelRatio)
+  const context = canvas.getContext('2d')
+  if (!context) {
+    return { width: canvas.width, height: canvas.height, data: new Uint8Array(canvas.width * canvas.height * 4) }
+  }
+
+  context.scale(pixelRatio, pixelRatio)
+  context.font = font
+  context.textAlign = 'center'
+  context.textBaseline = 'middle'
+  context.lineJoin = 'round'
+  context.lineCap = 'round'
+
+  const cx = width / 2
+  const cy = height / 2
+  context.save()
+  if (appearance === 'dark') {
+    context.shadowColor = 'rgb(6 18 28 / 0.55)'
+    context.shadowBlur = 4
+    context.shadowOffsetY = 1
+  }
+  context.lineWidth = halo * 2
+  context.strokeStyle = appearance === 'dark' ? 'rgb(18 44 63 / 0.94)' : 'rgb(245 245 241 / 0.94)'
+  context.strokeText(text, cx, cy)
+  context.restore()
+
+  context.fillStyle = appearance === 'dark' ? '#ebf4fb' : '#2d343d'
+  context.fillText(text, cx, cy)
 
   const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
   return { width: canvas.width, height: canvas.height, data: new Uint8Array(pixels.data.buffer) }
