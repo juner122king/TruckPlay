@@ -144,4 +144,114 @@ describe('buildingMeshes', () => {
 
     meshes.dispose()
   })
+
+  it('never evicts or re-fetches in-view models when visible unique models exceed the Lite cap, then evicts once out of view', async () => {
+    const MODEL_COUNT = 540 // exceeds MODELS_KEPT_LITE (500)
+    const tileX = 8192
+    const tileY = 8192
+
+    const tileBuf = new ArrayBuffer(12 + MODEL_COUNT * 28)
+    const tileView = new DataView(tileBuf)
+    tileView.setUint32(0, 0x31545057, true)
+    tileView.setUint32(4, MODEL_COUNT, true)
+    tileView.setUint32(8, 0, true)
+    for (let i = 0; i < MODEL_COUNT; i++) {
+      tileView.setUint32(12 + i * 28, i + 1, true)
+    }
+
+    const gzip = async (buf: ArrayBuffer): Promise<Uint8Array> => {
+      const stream = new Blob([buf]).stream().pipeThrough(new CompressionStream('gzip'))
+      return new Uint8Array(await new Response(stream).arrayBuffer())
+    }
+    const gzTile = await gzip(tileBuf)
+    const gzModel = await gzip(modelBytes())
+    const streamOf = (bytes: Uint8Array) =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes)
+          controller.close()
+        },
+      })
+
+    let modelFetches = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const url = String(input)
+        if (url.endsWith('/index.json')) {
+          return { ok: true, json: async () => [[tileX, tileY]] }
+        }
+        if (url.endsWith(`/${tileX}/${tileY}.bin`)) {
+          return { ok: true, body: streamOf(gzTile) }
+        }
+        if (url.includes('/models/')) {
+          modelFetches++
+          return { ok: true, body: streamOf(gzModel) }
+        }
+        return { ok: false, body: null }
+      }),
+    )
+
+    let lng = 0.01
+    let lat = -0.01
+    let bearing = 0
+    const map = {
+      on: vi.fn(),
+      off: vi.fn(),
+      triggerRepaint: vi.fn(),
+      getZoom: () => 16,
+      getPitch: () => 55,
+      getBearing: () => bearing,
+      getCenter: () => ({ lng, lat }),
+      getBounds: () => ({
+        getWest: () => lng - 0.02,
+        getEast: () => lng + 0.02,
+        getNorth: () => lat + 0.02,
+        getSouth: () => lat - 0.02,
+      }),
+    } as unknown as maplibregl.Map
+
+    const flush = async (ticks = 120) => {
+      for (let i = 0; i < ticks; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+    }
+
+    const meshes = buildingMeshes(map, '/meshes', () => 'dark')
+    meshes.setLite(true)
+    await flush(5)
+
+    // Initial scan loads the tile; second scan after tile finishes queues all 540 models.
+    meshes.update(1000)
+    await flush(10)
+    meshes.update(1400)
+    await flush(160)
+
+    expect(meshes.stats().tiles).toBe(1)
+    expect(meshes.stats().models).toBe(MODEL_COUNT)
+    expect(modelFetches).toBe(MODEL_COUNT)
+
+    // Repeated camera movement / 300ms scans must keep all 540 in-view models with zero re-fetches.
+    for (let step = 1; step <= 5; step++) {
+      bearing = step * 5
+      meshes.update(1400 + step * 400)
+      await flush(10)
+    }
+    expect(meshes.stats().models).toBe(MODEL_COUNT)
+    expect(modelFetches).toBe(MODEL_COUNT)
+
+    // Toggling Lite mode while the dense tile is in view must also protect in-view models.
+    meshes.setLite(false)
+    meshes.setLite(true)
+    expect(meshes.stats().models).toBe(MODEL_COUNT)
+
+    // Moving far away leaves the dense tile out of view and trims out-of-view models back down to MODELS_KEPT_LITE (500).
+    lng = 5
+    lat = 5
+    meshes.update(5000)
+    await flush(10)
+    expect(meshes.stats().models).toBe(500)
+
+    meshes.dispose()
+  })
 })

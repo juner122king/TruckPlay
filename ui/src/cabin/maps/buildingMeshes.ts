@@ -354,6 +354,7 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
           unreadable.add(id)
           return
         }
+        model.used = frame
         models.set(id, model)
         map.triggerRepaint()
       })
@@ -408,6 +409,20 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
       }
     }
     models.delete(id)
+  }
+
+  function evictModels(cap: number, keep: ReadonlySet<number>) {
+    if (models.size <= cap) return
+    const excess = models.size - cap
+    const candidates: [number, Model][] = []
+    for (const entry of models) {
+      if (!keep.has(entry[0])) candidates.push(entry)
+    }
+    if (candidates.length === 0) return
+    candidates.sort((a, b) => a[1].used - b[1].used)
+    for (const [id, model] of candidates.slice(0, Math.min(excess, candidates.length))) {
+      dropModel(id, model)
+    }
   }
 
   /** The tiles the view takes in, with a little past it: x0, y0, x1, y1 in tile widths. */
@@ -478,18 +493,19 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
     }
     const tilesCap = lite ? TILES_KEPT_LITE : TILES_KEPT
     const modelsCap = lite ? MODELS_KEPT_LITE : MODELS_KEPT
+    if (tiles.size > tilesCap || missing.length > 0) {
+      for (const [key, tile] of tiles) {
+        if (!inView(tile.x, tile.y)) dropTile(key, tile)
+      }
+    }
     // The nearest first, and no more than are kept.
     missing.sort((a, b) => a[0] - b[0])
     const room = Math.max(tilesCap - tiles.size, 0)
     for (const [, key, x, y] of missing.slice(0, Math.min(Math.max(LOADING_AT_ONCE - loading.size, 0), room + 1))) {
       loadTile(key, x, y)
     }
-    if (tiles.size > tilesCap || missing.length > 0) {
-      for (const [key, tile] of tiles) {
-        if (!inView(tile.x, tile.y)) dropTile(key, tile)
-      }
-    }
     // The models the tiles in view place, the nearest tiles' first.
+    const inViewModels = new Set<number>()
     const wanted = new Set<number>()
     const shown: Tile[] = []
     for (const tile of tiles.values()) {
@@ -498,6 +514,7 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
     shown.sort((a, b) => away(a.x, a.y) - away(b.x, b.y))
     for (const tile of shown) {
       for (const run of tile.runs) {
+        inViewModels.add(run.model)
         if (!models.has(run.model) && !loadingModels.has(run.model) && !unreadable.has(run.model)) {
           wanted.add(run.model)
         }
@@ -505,10 +522,7 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
     }
     queue = Array.from(wanted)
     pump()
-    if (models.size > modelsCap) {
-      const byUse = [...models].sort((a, b) => a[1].used - b[1].used)
-      for (const [id, model] of byUse.slice(0, models.size - modelsCap)) dropModel(id, model)
-    }
+    evictModels(modelsCap, inViewModels)
     lastScanKey = camKey
   }
 
@@ -696,8 +710,14 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
     lastScanKey = null
     needsRescan = true
     if (lite && models.size > MODELS_KEPT_LITE) {
-      const byUse = [...models].sort((a, b) => a[1].used - b[1].used)
-      for (const [id, model] of byUse.slice(0, models.size - MODELS_KEPT_LITE)) dropModel(id, model)
+      const [x0, y0, x1, y1] = viewTiles()
+      const inViewModels = new Set<number>()
+      for (const tile of tiles.values()) {
+        if (tile.x + 1 >= x0 && tile.x <= x1 && tile.y + 1 >= y0 && tile.y <= y1) {
+          for (const run of tile.runs) inViewModels.add(run.model)
+        }
+      }
+      evictModels(MODELS_KEPT_LITE, inViewModels)
     }
   }
 
