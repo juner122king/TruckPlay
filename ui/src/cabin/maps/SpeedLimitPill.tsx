@@ -1,6 +1,11 @@
 import type { SpeedLimitSnapshot } from './upcomingSpeedLimit'
 
-/** Top-left navigation pill showing an upcoming speed-limit transition (drop or increase) with exact value. */
+/**
+ * Navigation pill showing an upcoming speed-limit transition:
+ * - `standalone` (full-screen Maps HUD): `[↓] [action text] [sign]` with an embedded bottom countdown bar
+ *   and no numeric distance text.
+ * - non-standalone (Dashboard guidance card): compact legacy `[↓/↑] [sign] [label?] [distance]` layout.
+ */
 export function SpeedLimitPillView({
   limit,
   label,
@@ -15,19 +20,33 @@ export function SpeedLimitPillView({
   standalone?: boolean
 }) {
   const isDown = limit.direction === 'down'
+  const showProgress = standalone && typeof limit.remainingRatio === 'number'
+  const progress = showProgress ? Math.max(0, Math.min(1, limit.remainingRatio!)) : 0
   const cls = [
     'speed-limit-pill',
     isDown ? 'dir-down' : 'dir-up',
     limit.overspeed ? 'overspeed' : '',
     limit.urgent ? 'urgent' : '',
     compact ? 'compact' : '',
+    standalone ? 'standalone' : '',
+    showProgress ? 'has-progress' : '',
+    limit.stage ? `stage-${limit.stage}` : '',
     american ? 'american' : '',
   ]
     .filter(Boolean)
     .join(' ')
 
+  const signEl = (
+    <span className={`speed-limit-pill-sign${limit.limit >= 100 ? ' three-digits' : ''}${american ? ' american' : ''}`}>
+      <span>{limit.limit}</span>
+    </span>
+  )
+
   return (
-    <div className={cls} aria-label={`${label} ${limit.limit}${limit.distanceText ? ` ${limit.distanceText}` : ''}`}>
+    <div
+      className={cls}
+      aria-label={`${label} ${limit.limit}${!standalone && limit.distanceText ? ` ${limit.distanceText}` : ''}`}
+    >
       <span className="speed-limit-pill-dir" aria-hidden="true">
         <svg viewBox="0 0 16 16">
           {isDown ? (
@@ -51,13 +70,23 @@ export function SpeedLimitPillView({
           )}
         </svg>
       </span>
-      <span
-        className={`speed-limit-pill-sign${limit.limit >= 100 ? ' three-digits' : ''}${american ? ' american' : ''}`}
-      >
-        <span>{limit.limit}</span>
-      </span>
-      {(!compact || standalone) && <span className="speed-limit-pill-label">{label}</span>}
-      {limit.distanceText && <span className="speed-limit-pill-distance">{limit.distanceText}</span>}
+      {standalone ? (
+        <>
+          <span className="speed-limit-pill-label">{label}</span>
+          {signEl}
+          {showProgress && (
+            <span className="speed-limit-pill-progress-track" aria-hidden="true">
+              <span className="speed-limit-pill-progress-fill" style={{ transform: `scaleX(${progress})` }} />
+            </span>
+          )}
+        </>
+      ) : (
+        <>
+          {signEl}
+          {!compact && <span className="speed-limit-pill-label">{label}</span>}
+          {limit.distanceText && <span className="speed-limit-pill-distance">{limit.distanceText}</span>}
+        </>
+      )}
     </div>
   )
 }

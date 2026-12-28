@@ -6,6 +6,7 @@ import {
   syncTrafficLights,
   trafficLightStateClass,
   type TrafficLightPool,
+  upcomingTrafficLightsAhead,
 } from './trafficLights'
 
 const baseTelemetry: Telemetry = {
@@ -341,8 +342,66 @@ describe('nearestTrafficLightAhead', () => {
     expect(trafficLightStateClass(4)).toBe('traffic-off')
   })
 
-  it('syncTrafficLights activates only the single nearest marker and removes all others', () => {
-    // Construct mock pool without needing real DOM
+  it('groups distinct left, straight, and right signals at the upcoming intersection while preserving primary intent', () => {
+    const semaphores: SemaphoreInfo[] = [
+      { x: 11.2, y: 0, z: -42, heading: 0, state: 1, kind: 1, countdown: 55, duration: 70 },
+      { x: 12.2, y: 0, z: -42, heading: 0, state: 3, kind: 0, countdown: 18, duration: 60 },
+      { x: 13.2, y: 0, z: -42, heading: 0, state: 0, kind: 2, countdown: 3, duration: 30 },
+      // Perpendicular cross-street light must be excluded from the group
+      { x: -12, y: 0, z: -20, heading: 0.75, state: 1, kind: 0, countdown: 9, duration: 40 },
+    ]
+    const group = upcomingTrafficLightsAhead(semaphores, { ...baseTelemetry, x: 4, z: 0, heading: 0 })
+    expect(group).not.toBeNull()
+    expect(group?.signals.map((s) => [s.direction, s.semaphore.countdown])).toEqual([
+      ['left', 55],
+      ['straight', 18],
+      ['right', 3],
+    ])
+    expect(group?.primary.direction).toBe('straight')
+    expect(group?.anchor[0]).toBeCloseTo(12.2, 2)
+    expect(group?.anchor[1]).toBeCloseTo(-42, 2)
+
+    const rightBlinkerGroup = upcomingTrafficLightsAhead(semaphores, {
+      ...baseTelemetry,
+      x: 4,
+      z: 0,
+      heading: 0,
+      rightBlinker: true,
+    })
+    expect(rightBlinkerGroup?.primary.direction).toBe('right')
+    expect(rightBlinkerGroup?.primary.semaphore.countdown).toBe(3)
+  })
+
+  it('syncTrafficLights activates only the single nearest marker and renders multi-direction cells independently', () => {
+    const makeMockCell = () => {
+      const classes = new Set(['traffic-light-cell'])
+      const attrs = new Map<string, string>()
+      return {
+        root: {
+          style: { display: 'none' },
+          classList: {
+            add: (...items: string[]) => items.forEach((item) => classes.add(item)),
+            remove: (...items: string[]) => items.forEach((item) => classes.delete(item)),
+          },
+          get className() {
+            return Array.from(classes).join(' ')
+          },
+          set className(value: string) {
+            classes.clear()
+            for (const item of value.split(/\s+/).filter(Boolean)) classes.add(item)
+          },
+        },
+        housing: {},
+        meta: { style: { display: '' } },
+        dirBox: { style: { display: '' } },
+        dirPath: {
+          setAttribute: (k: string, v: string) => attrs.set(k, v),
+          getAttribute: (k: string) => attrs.get(k) ?? null,
+        },
+        timer: { style: { display: '' }, textContent: '' },
+      }
+    }
+
     const markers: any[] = []
     const elements: any[] = []
     for (let i = 0; i < 4; i++) {
@@ -360,45 +419,64 @@ describe('nearestTrafficLightAhead', () => {
       markers.push(marker)
       elements.push({
         badge: { className: '' },
-        timerBox: { style: { display: '' } },
-        timer: { textContent: '' },
-        housing: {},
+        pin: {},
+        cells: [makeMockCell(), makeMockCell(), makeMockCell()],
       })
     }
     const pool = { markers, elements } as unknown as TrafficLightPool
 
-    // Mock map
     const mockMap: any = {
       getZoom: () => 16,
       getContainer: () => ({ clientWidth: 1000, clientHeight: 1000 }),
       project: () => ({ x: 500, y: 500 }),
     }
 
-    // Set state with 3 semaphores (state 1 = Red)
+    // Multi-phase ATS intersection: protected left (2.2s urgent red) + straight (24s green)
     useLive.setState({
       telemetry: baseTelemetry,
+      route: null,
+      routeNext: 0,
       semaphores: [
-        { x: 2, y: 0, z: -30, heading: 0.5, state: 1, countdown: 14.2, duration: 30 },
-        { x: 5, y: 0, z: -80, heading: 0.5, state: 3, countdown: 20.0, duration: 30 },
-        { x: 3, y: 0, z: -120, heading: 0.5, state: 0, countdown: 3.0, duration: 30 },
+        { x: 2, y: 0, z: -40, heading: 0, state: 1, kind: 1, countdown: 2.2, duration: 54 },
+        { x: 4, y: 0, z: -40, heading: 0, state: 3, kind: 0, countdown: 24.0, duration: 40 },
+        { x: 3, y: 0, z: -120, heading: 0, state: 0, kind: 0, countdown: 3.0, duration: 30 },
       ],
     })
 
     syncTrafficLights(mockMap, pool)
 
-    // Exactly 1 marker should be connected (the nearest one at z = -30, Red light)
     expect(pool.markers[0].getElement().isConnected).toBe(true)
-    expect(pool.elements[0].timer.textContent).toBe('15')
-    expect(pool.elements[0].badge.className).toContain('traffic-red')
+    expect(pool.elements[0].badge.className).toContain('is-multi')
+    expect(pool.elements[0].cells[0].root.style.display).toBe('inline-flex')
+    expect(pool.elements[0].cells[0].root.className).toContain('dir-left')
+    expect(pool.elements[0].cells[0].root.className).toContain('traffic-red')
+    expect(pool.elements[0].cells[0].root.className).toContain('urgent')
+    expect(pool.elements[0].cells[0].dirBox.style.display).toBe('inline-flex')
+    expect(pool.elements[0].cells[0].timer.textContent).toBe('3')
 
-    // Markers 1..3 must NOT be connected
+    expect(pool.elements[0].cells[1].root.style.display).toBe('inline-flex')
+    expect(pool.elements[0].cells[1].root.className).toContain('dir-straight')
+    expect(pool.elements[0].cells[1].root.className).toContain('traffic-green')
+    expect(pool.elements[0].cells[1].root.className).not.toContain('urgent')
+    expect(pool.elements[0].cells[1].dirBox.style.display).toBe('inline-flex')
+    expect(pool.elements[0].cells[1].timer.textContent).toBe('24')
+
+    expect(pool.elements[0].cells[2].root.style.display).toBe('none')
+
     for (let i = 1; i < pool.markers.length; i++) {
       expect(pool.markers[i].getElement().isConnected).toBe(false)
     }
   })
 
-  it('syncTrafficLights hides active markers when hidden (e.g. route overview) and tracks urgent countdown + phase progress', () => {
-    const cssProps = new Map<string, string>()
+  it('syncTrafficLights hides active markers when hidden and omits direction arrows for single standard lights', () => {
+    const makeMockCell = () => ({
+      root: { style: { display: 'none' }, className: '' },
+      housing: {},
+      meta: { style: { display: '' } },
+      dirBox: { style: { display: '' } },
+      dirPath: { setAttribute: () => {} },
+      timer: { style: { display: '' }, textContent: '' },
+    })
     const el = { isConnected: false }
     const marker = {
       getElement: () => el,
@@ -411,16 +489,9 @@ describe('nearestTrafficLightAhead', () => {
       setLngLat: () => {},
     }
     const element = {
-      badge: {
-        className: '',
-        style: {
-          setProperty: (k: string, v: string) => cssProps.set(k, v),
-        },
-      },
-      timerBox: { style: { display: '' } },
-      timer: { textContent: '' },
-      housing: {},
-      progress: { style: { display: '', transform: '' } },
+      badge: { className: '' },
+      pin: {},
+      cells: [makeMockCell(), makeMockCell(), makeMockCell()],
     }
     const pool = { markers: [marker], elements: [element] } as unknown as TrafficLightPool
     const mockMap: any = {
@@ -440,19 +511,18 @@ describe('nearestTrafficLightAhead', () => {
     expect(el.isConnected).toBe(true)
     expect(element.badge.className).toContain('traffic-red')
     expect(element.badge.className).toContain('urgent')
-    expect(element.timer.textContent).toBe('3')
-    expect(cssProps.get('--signal-progress')).toBe('0.100')
-    expect(element.progress.style.display).toBe('block')
-    expect(element.progress.style.transform).toBe('scaleX(0.100)')
+    expect(element.badge.className).not.toContain('is-multi')
+    expect(element.cells[0].dirBox.style.display).toBe('none')
+    expect(element.cells[0].timer.textContent).toBe('3')
+    expect(element.cells[1].root.style.display).toBe('none')
 
-    // Non-urgent signal
     useLive.setState({
       semaphores: [{ x: 2, y: 0, z: -40, heading: 0.5, state: 3, countdown: 12, duration: 30 }],
     })
     syncTrafficLights(mockMap, pool)
     expect(element.badge.className).toContain('traffic-green')
     expect(element.badge.className).not.toContain('urgent')
-    expect(cssProps.get('--signal-progress')).toBe('0.400')
+    expect(element.cells[0].timer.textContent).toBe('12')
 
     // Hidden during route overview removes connected marker
     syncTrafficLights(mockMap, pool, true)
@@ -461,6 +531,14 @@ describe('nearestTrafficLightAhead', () => {
 
   it('syncTrafficLights preserves MapLibre marker classes across state updates', () => {
     const classes = new Set(['maplibregl-marker', 'maplibregl-marker-anchor-bottom', 'traffic-light-badge'])
+    const makeMockCell = () => ({
+      root: { style: { display: 'none' }, className: '' },
+      housing: {},
+      meta: { style: { display: '' } },
+      dirBox: { style: { display: '' } },
+      dirPath: { setAttribute: () => {} },
+      timer: { style: { display: '' }, textContent: '' },
+    })
     const el = { isConnected: false }
     const marker = {
       getElement: () => el,
@@ -487,10 +565,8 @@ describe('nearestTrafficLightAhead', () => {
     }
     const element = {
       badge,
-      timerBox: { style: { display: '' } },
-      timer: { textContent: '' },
-      housing: {},
-      progress: { style: { display: '', transform: '' } },
+      pin: {},
+      cells: [makeMockCell(), makeMockCell(), makeMockCell()],
     }
     const pool = { markers: [marker], elements: [element] } as unknown as TrafficLightPool
     const mockMap: any = {

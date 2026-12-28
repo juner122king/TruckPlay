@@ -20,9 +20,11 @@ import { addNearestStop } from './quickStop'
 import { changeRoute } from './routeChange'
 import { SpeedCameraPillView } from './SpeedCameraPill'
 import { SpeedLimitPillView } from './SpeedLimitPill'
+import { TrafficLightPillView } from './TrafficLightPill'
 import type { SpeedLimitSnapshot } from './upcomingSpeedLimit'
 import { useLaneHint } from './useLaneHint'
 import { type SpeedCameraSnapshot, useUpcomingSpeedCamera } from './useSpeedCamera'
+import { type TrafficLightSnapshot, useUpcomingTrafficLight } from './useTrafficLight'
 import { useUpcomingSpeedLimit } from './useUpcomingSpeedLimit'
 
 const FALLBACK_STEP: Step = { kind: 'turn', maneuver: { node: -1, turn: 'straight', angle: 0, exit: null } }
@@ -37,6 +39,7 @@ export interface NavGuidancePanelViewProps {
   waypoints?: NavWaypointsSnapshot | null
   activeLanes: LaneHint | null
   activeTurn: TurnKind | null
+  trafficLight?: TrafficLightSnapshot | null
   camera: SpeedCameraSnapshot | null
   speedLimit?: SpeedLimitSnapshot | null
   american?: boolean
@@ -67,6 +70,7 @@ export function NavGuidancePanelView({
   waypoints = null,
   activeLanes,
   activeTurn,
+  trafficLight = null,
   camera,
   speedLimit = null,
   american = false,
@@ -217,11 +221,23 @@ export function NavGuidancePanelView({
         </div>
       )}
 
-      {!closing && (camera || speedLimit) && (
+      {!closing && (trafficLight || camera || speedLimit) && (
         <div className="nav-alerts-row">
+          {trafficLight && (
+            <div className={`nav-alert-pill nav-alert-traffic-light glass${trafficLight.multi ? ' is-multi' : ''}`}>
+              <TrafficLightPillView signal={trafficLight} standalone />
+            </div>
+          )}
           {speedLimit && (
-            <div className="nav-alert-pill glass">
-              <SpeedLimitPillView limit={speedLimit} label={text.speedLimitAhead} american={american} standalone />
+            <div
+              className={`nav-alert-pill nav-alert-speed-limit glass${speedLimit.overspeed ? ' is-overspeed' : ''}${speedLimit.urgent ? ' is-urgent' : ''}`}
+            >
+              <SpeedLimitPillView
+                limit={speedLimit}
+                label={speedLimit.stage ? text.speedLimitDrop[speedLimit.stage] : text.speedLimitAhead}
+                american={american}
+                standalone
+              />
             </div>
           )}
           {camera && (
@@ -372,8 +388,9 @@ export function NavGuidancePanel({ onNotify }: { onNotify?: (message: string) =>
   const lane = useLaneHint()
   const trip = useQuantizedTrip()
   const waypoints = useNavWaypoints()
+  const trafficLight = useUpcomingTrafficLight()
   const camera = useUpcomingSpeedCamera()
-  const { snapshot: speedLimit, american } = useUpcomingSpeedLimit()
+  const { snapshot: speedLimit, american } = useUpcomingSpeedLimit(true, 'nav')
   const places = usePlaces()
   const scale = useMapScale()
   const [endingRoute, setEndingRoute] = useState(false)
@@ -492,6 +509,7 @@ export function NavGuidancePanel({ onNotify }: { onNotify?: (message: string) =>
       waypoints={waypoints}
       activeLanes={activeLanes}
       activeTurn={activeTurn}
+      trafficLight={trafficLight}
       camera={camera}
       speedLimit={speedLimit}
       american={american}

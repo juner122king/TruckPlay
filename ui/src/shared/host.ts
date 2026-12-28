@@ -346,7 +346,7 @@ export interface SemaphoreInfo {
   heading: number
   /** Prism3D state: 0 = Yellow/Amber, 1 = Red, 2 = Red+Amber, 3 = Green, 4 = Off. */
   state: number
-  /** 0 = standard through/general light, 1 = protected left-turn arrow signal. */
+  /** 0 = standard through/general light, 1 = protected left-turn arrow signal, 2 = protected right-turn arrow signal. */
   kind?: number
   /** Seconds left until phase change. */
   countdown: number

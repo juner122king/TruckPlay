@@ -1445,7 +1445,13 @@ function syncLoopState() {
     const overviewActive = currentOverview.active()
     const cameras = getLoadedSpeedCameras(current.data.speedCameras)
     const matches = overviewActive ? null : corridorMatchesFor(useLive.getState(), cameras)
-    syncTrafficLights(current.map, current.trafficLights, overviewActive, matches?.light ?? null, current.containerSize)
+    syncTrafficLights(
+      current.map,
+      current.trafficLights,
+      overviewActive,
+      matches?.lights ?? null,
+      current.containerSize,
+    )
     syncSpeedCameras(
       current.map,
       current.speedCameras,

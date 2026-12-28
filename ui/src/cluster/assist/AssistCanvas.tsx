@@ -2523,6 +2523,7 @@ export const AssistCanvas = memo(function AssistCanvas({ state, preview = false 
       const liveSemaphores = useLiveRef ? assistLiveRef.semaphores : s.semaphores
 
       const wantLeftSignal = Boolean(t.leftBlinker && !t.rightBlinker)
+      const wantRightSignal = Boolean(t.rightBlinker && !t.leftBlinker)
       const scene = analyzeAssistScene(
         t.x,
         t.z,
@@ -2533,6 +2534,7 @@ export const AssistCanvas = memo(function AssistCanvas({ state, preview = false 
         spine,
         t.y,
         wantLeftSignal,
+        wantRightSignal,
       )
       const laneW = hasLaneBracket ? Math.max(3.4, Math.min(4.65, laneBracketTmp.laneWidth)) : hasRealTiles ? 4.35 : 3.7
 
@@ -3052,15 +3054,15 @@ export const AssistCanvas = memo(function AssistCanvas({ state, preview = false 
         playerBraking,
       )
       if (s.settings.showAssistTrafficLights && scene.aheadSemaphore) {
-        const sem = scene.aheadSemaphore
-        const semS = sem.roadS ?? sem.forward
+        const primarySem = scene.aheadSemaphore
+        const heads = scene.aheadSemaphores.length > 0 ? scene.aheadSemaphores : [primarySem]
+        const semS = primarySem.roadS ?? primarySem.forward
         if (semS <= visibleMaxS + 4) {
-          const isRed = sem.state === 1 || sem.state === 2
-          const isAmber = sem.state === 0 || sem.state === 2
-          const isGreen = sem.state === 3
+          const primaryRed = primarySem.state === 1 || primarySem.state === 2
+          const primaryAmber = primarySem.state === 0 || primarySem.state === 2
 
           if (
-            (isRed || isAmber) &&
+            (primaryRed || primaryAmber) &&
             sampleRoadSpineInto(spine, semS, -laneW * 0.5, sTmp0) &&
             sampleRoadSpineInto(spine, semS, laneW * 0.5, sTmp1) &&
             projectEgoInto(sTmp0.right, sTmp0.up + 0.05, sTmp0.forward, w, h, pTmp0) &&
@@ -3075,7 +3077,7 @@ export const AssistCanvas = memo(function AssistCanvas({ state, preview = false 
               ctx.lineTo(pTmp1.x, pTmp1.y)
               ctx.stroke()
             }
-            ctx.strokeStyle = isRed ? '#FF453A' : '#FF9F0A'
+            ctx.strokeStyle = primaryRed ? '#FF453A' : '#FF9F0A'
             ctx.lineWidth = redLightHint ? 5.2 : 4
             ctx.lineCap = 'round'
             ctx.beginPath()
@@ -3084,51 +3086,120 @@ export const AssistCanvas = memo(function AssistCanvas({ state, preview = false 
             ctx.stroke()
           }
 
-          const semBaseY = sem.groundY ?? 0
+          let avgRight = 0
+          let avgForward = 0
+          let avgGroundY = 0
+          for (let hi = 0; hi < heads.length; hi++) {
+            avgRight += heads[hi].right
+            avgForward += heads[hi].forward
+            avgGroundY += heads[hi].groundY ?? 0
+          }
+          avgRight /= heads.length
+          avgForward /= heads.length
+          avgGroundY /= heads.length
+
           if (
-            projectEgoInto(sem.right, semBaseY, sem.forward, w, h, pTmp0) &&
-            projectEgoInto(sem.right, semBaseY + 5.4, sem.forward, w, h, pTmp1)
+            projectEgoInto(avgRight, avgGroundY, avgForward, w, h, pTmp0) &&
+            projectEgoInto(avgRight, avgGroundY + 5.4, avgForward, w, h, pTmp1)
           ) {
+            const boxW = Math.max(12, pTmp1.scale * 0.68)
+            const boxH = boxW * 2.25
+            const multi = heads.length > 1
+            const gap = Math.max(4, boxW * 0.42)
+            const step = boxW + gap
+            const startX = pTmp1.x - (heads.length - 1) * step * 0.5
+            const topY = pTmp1.y
+
+            // Vertical support pole + horizontal gantry bar when multiple heads sit side-by-side
             ctx.strokeStyle = 'rgba(235, 235, 245, 0.32)'
             ctx.lineWidth = Math.max(1.2, pTmp1.scale * 0.1)
             ctx.beginPath()
             ctx.moveTo(pTmp0.x, pTmp0.y)
-            ctx.lineTo(pTmp1.x, pTmp1.y)
-            ctx.stroke()
-
-            const boxW = Math.max(12, pTmp1.scale * 0.68)
-            const boxH = boxW * 2.25
-            ctx.fillStyle = '#141416'
-            ctx.strokeStyle = 'rgba(255,255,255,0.22)'
-            ctx.lineWidth = 1.2
-            ctx.beginPath()
-            ctx.roundRect(pTmp1.x - boxW / 2, pTmp1.y - boxH / 2, boxW, boxH, 5)
-            ctx.fill()
+            ctx.lineTo(pTmp1.x, topY)
+            if (multi) {
+              ctx.moveTo(startX, topY)
+              ctx.lineTo(startX + (heads.length - 1) * step, topY)
+            }
             ctx.stroke()
 
             const r = boxW * 0.27
-            const topX = pTmp1.x
-            const topY = pTmp1.y
-            ctx.fillStyle = isRed ? '#FF453A' : 'rgba(255,255,255,0.10)'
-            ctx.beginPath()
-            ctx.arc(topX, topY - boxH * 0.3, r, 0, TWO_PI)
-            ctx.fill()
+            const arrowSize = Math.max(7, boxW * 0.58)
+            const timerFontSize = Math.max(11, Math.round(boxW * 0.82))
 
-            ctx.fillStyle = isAmber ? '#FF9F0A' : 'rgba(255,255,255,0.10)'
-            ctx.beginPath()
-            ctx.arc(topX, topY, r, 0, TWO_PI)
-            ctx.fill()
+            for (let hi = 0; hi < heads.length; hi++) {
+              const head = heads[hi]
+              const hx = startX + hi * step
+              const isRed = head.state === 1 || head.state === 2
+              const isAmber = head.state === 0 || head.state === 2
+              const isGreen = head.state === 3
+              const accent = isRed ? '#FF453A' : isAmber ? '#FF9F0A' : isGreen ? '#30D158' : '#E5E7EB'
+              const seconds = Math.max(0, Math.ceil(head.countdown))
+              const urgent = seconds > 0 && seconds <= 3
+              const showDir = multi || head.direction !== 'straight'
 
-            ctx.fillStyle = isGreen ? '#30D158' : 'rgba(255,255,255,0.10)'
-            ctx.beginPath()
-            ctx.arc(topX, topY + boxH * 0.3, r, 0, TWO_PI)
-            ctx.fill()
+              ctx.fillStyle = '#141416'
+              ctx.strokeStyle = urgent && blinkOn ? accent : 'rgba(255,255,255,0.24)'
+              ctx.lineWidth = urgent && blinkOn ? 2 : 1.2
+              ctx.beginPath()
+              ctx.roundRect(hx - boxW / 2, topY - boxH / 2, boxW, boxH, 5)
+              ctx.fill()
+              ctx.stroke()
 
-            if (sem.countdown > 0 && sem.countdown < 99) {
-              ctx.font = `600 ${Math.max(11, Math.round(boxW * 0.85))}px "Instrument Sans Variable", "Inter Variable", sans-serif`
-              ctx.fillStyle = '#ffffff'
-              ctx.textAlign = 'center'
-              ctx.fillText(`${Math.ceil(sem.countdown)}s`, topX, topY - boxH * 0.68)
+              ctx.fillStyle = isRed ? '#FF453A' : 'rgba(255,255,255,0.10)'
+              ctx.beginPath()
+              ctx.arc(hx, topY - boxH * 0.3, r, 0, TWO_PI)
+              ctx.fill()
+
+              ctx.fillStyle = isAmber ? '#FF9F0A' : 'rgba(255,255,255,0.10)'
+              ctx.beginPath()
+              ctx.arc(hx, topY, r, 0, TWO_PI)
+              ctx.fill()
+
+              ctx.fillStyle = isGreen ? '#30D158' : 'rgba(255,255,255,0.10)'
+              ctx.beginPath()
+              ctx.arc(hx, topY + boxH * 0.3, r, 0, TWO_PI)
+              ctx.fill()
+
+              let labelBaseY = topY - boxH * 0.62
+              if (showDir) {
+                const ay = topY - boxH * 0.5 - arrowSize * 0.85
+                const hs = arrowSize * 0.44
+                ctx.strokeStyle = accent
+                ctx.lineWidth = Math.max(1.5, boxW * 0.13)
+                ctx.lineCap = 'round'
+                ctx.lineJoin = 'round'
+                ctx.beginPath()
+                if (head.direction === 'left') {
+                  ctx.moveTo(hx + hs * 0.45, ay + hs)
+                  ctx.lineTo(hx + hs * 0.45, ay - hs * 0.1)
+                  ctx.lineTo(hx - hs * 0.85, ay - hs * 0.1)
+                  ctx.moveTo(hx - hs * 0.2, ay - hs * 0.72)
+                  ctx.lineTo(hx - hs * 0.85, ay - hs * 0.1)
+                  ctx.lineTo(hx - hs * 0.2, ay + hs * 0.52)
+                } else if (head.direction === 'right') {
+                  ctx.moveTo(hx - hs * 0.45, ay + hs)
+                  ctx.lineTo(hx - hs * 0.45, ay - hs * 0.1)
+                  ctx.lineTo(hx + hs * 0.85, ay - hs * 0.1)
+                  ctx.moveTo(hx + hs * 0.2, ay - hs * 0.72)
+                  ctx.lineTo(hx + hs * 0.85, ay - hs * 0.1)
+                  ctx.lineTo(hx + hs * 0.2, ay + hs * 0.52)
+                } else {
+                  ctx.moveTo(hx, ay + hs)
+                  ctx.lineTo(hx, ay - hs)
+                  ctx.moveTo(hx - hs * 0.68, ay - hs * 0.3)
+                  ctx.lineTo(hx, ay - hs)
+                  ctx.lineTo(hx + hs * 0.68, ay - hs * 0.3)
+                }
+                ctx.stroke()
+                labelBaseY = ay - hs - Math.max(3, boxW * 0.22)
+              }
+
+              if (seconds > 0 && seconds < 99) {
+                ctx.font = `700 ${timerFontSize}px "Instrument Sans Variable", "Inter Variable", sans-serif`
+                ctx.fillStyle = urgent ? accent : '#ffffff'
+                ctx.textAlign = 'center'
+                ctx.fillText(`${seconds}s`, hx, labelBaseY)
+              }
             }
           }
         }

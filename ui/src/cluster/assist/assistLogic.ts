@@ -16,7 +16,9 @@ import {
   LIGHT_ALIGN_MIN,
   LIGHT_MAX_LATERAL,
   type LightCandidate,
-  selectBestLightCandidate,
+  selectIntersectionLights,
+  semaphoreDirectionOf,
+  type TrafficLightDirection,
 } from '../../shared/semaphores'
 import type { NearbyPlayerPoint } from '../state/clusterStore'
 import {
@@ -61,12 +63,21 @@ export interface AssistVehicle {
   groundY?: number
 }
 
+export interface AssistSemaphore extends SemaphoreInfo, EgoPoint {
+  direction: TrafficLightDirection
+  groundY?: number
+  roadS?: number
+}
+
 export interface AssistAnalysis {
   vehicles: AssistVehicle[]
   leadVehicle: AssistVehicle | null
   leftBlindSpot: boolean
   rightBlindSpot: boolean
-  aheadSemaphore: (SemaphoreInfo & EgoPoint & { groundY?: number; roadS?: number }) | null
+  /** Primary ahead semaphore matching current turn intent (used for stop-line color and red-light braking hint). */
+  aheadSemaphore: AssistSemaphore | null
+  /** All distinct directional semaphores at the upcoming intersection, ordered left -> straight -> right (0..3 items). */
+  aheadSemaphores: AssistSemaphore[]
 }
 
 export interface ProjectedPoint {
@@ -206,6 +217,7 @@ let cachedScene: {
   semaphores: SemaphoreInfo[]
   spineHash: number
   wantLeft: boolean
+  wantRight: boolean
   result: AssistAnalysis
 } | null = null
 
@@ -239,6 +251,7 @@ export function analyzeAssistScene(
   roadSpine?: RoadSpine | null,
   py?: number,
   wantLeft = false,
+  wantRight = false,
 ): AssistAnalysis {
   const sHash = spineSignature(roadSpine)
   if (
@@ -251,7 +264,8 @@ export function analyzeAssistScene(
     cachedScene.nearbyPlayers === nearbyPlayers &&
     cachedScene.semaphores === semaphores &&
     cachedScene.spineHash === sHash &&
-    cachedScene.wantLeft === wantLeft
+    cachedScene.wantLeft === wantLeft &&
+    cachedScene.wantRight === wantRight
   ) {
     return cachedScene.result
   }
@@ -430,6 +444,7 @@ export function analyzeAssistScene(
     const absDot = Math.abs(dot)
     if (absDot < LIGHT_ALIGN_MIN) continue
     let candWantLeft = wantLeft
+    let candWantRight = wantRight
     if (hasSpine && roadSpine!.routeWeight > 0.5) {
       const maxS = roadSpine!.s[roadSpine!.length - 1]
       const beforeS = Math.max(0, semS - 25)
@@ -440,8 +455,13 @@ export function analyzeAssistScene(
         sampleRoadSpineInto(roadSpine!, afterS, 0, afterSpineScratch)
       ) {
         const turnYaw = normalizeAngle(afterSpineScratch.yaw - beforeSpineScratch.yaw)
-        if (turnYaw > 0.85) candWantLeft = true
-        else if (turnYaw < -0.85) candWantLeft = false
+        if (turnYaw > 0.85) {
+          candWantLeft = true
+          candWantRight = false
+        } else if (turnYaw < -0.85) {
+          candWantLeft = false
+          candWantRight = true
+        }
       }
     }
     semCandidates.push({
@@ -451,25 +471,46 @@ export function analyzeAssistScene(
       align: absDot,
       forwardAligned: dot >= LIGHT_ALIGN_MIN,
       wantLeft: candWantLeft,
+      wantRight: candWantRight,
       approachDir: [ux, uz],
       right,
       forward,
       groundY,
     })
   }
-  const bestSem = selectBestLightCandidate(semCandidates)
-  const aheadSemaphore = bestSem
-    ? {
-        ...bestSem.semaphore,
-        right: bestSem.right,
-        forward: bestSem.forward,
-        groundY: bestSem.groundY,
-        roadS: bestSem.distance,
-      }
-    : null
+  const semGroup = selectIntersectionLights(semCandidates)
+  const toAssistSem = (cand: AssistLightCandidate): AssistSemaphore => ({
+    ...cand.semaphore,
+    direction: semaphoreDirectionOf(cand.semaphore.kind),
+    right: cand.right,
+    forward: cand.forward,
+    groundY: cand.groundY,
+    roadS: cand.distance,
+  })
+  const aheadSemaphore = semGroup ? toAssistSem(semGroup.primary) : null
+  const aheadSemaphores = semGroup ? semGroup.signals.map(toAssistSem) : []
 
-  const result: AssistAnalysis = { vehicles, leadVehicle, leftBlindSpot, rightBlindSpot, aheadSemaphore }
-  cachedScene = { px, py, pz, headingTurns, traffic, nearbyPlayers, semaphores, spineHash: sHash, wantLeft, result }
+  const result: AssistAnalysis = {
+    vehicles,
+    leadVehicle,
+    leftBlindSpot,
+    rightBlindSpot,
+    aheadSemaphore,
+    aheadSemaphores,
+  }
+  cachedScene = {
+    px,
+    py,
+    pz,
+    headingTurns,
+    traffic,
+    nearbyPlayers,
+    semaphores,
+    spineHash: sHash,
+    wantLeft,
+    wantRight,
+    result,
+  }
   return result
 }
 

@@ -196,21 +196,33 @@ describe('assistLogic', () => {
     expect(tracks.left[0].right).toBeCloseTo(-tracks.right[0].right, 4)
   })
 
-  it('filters cross-street signals and separates ATS left-turn vs through signals in 3D assist', () => {
+  it('filters cross-street signals and returns multi-direction signals while tracking primary turn intent in 3D assist', () => {
     const semaphores = [
       // Near-side perpendicular cross-street pole (facing East = 0.75 turns)
       { x: 6, y: 0, z: -18, heading: 0.75, state: 1, kind: 0, countdown: 5, duration: 44 },
       // Far-side approach protected left-turn pole (facing North = 0 turns)
       { x: 12.2, y: 0, z: -42, heading: 0, state: 1, kind: 1, countdown: 55, duration: 70 },
       // Far-side approach through pole (facing North = 0 turns)
-      { x: 13.2, y: 0, z: -42, heading: 0, state: 1, kind: 0, countdown: 41, duration: 60 },
+      { x: 13.2, y: 0, z: -42, heading: 0, state: 3, kind: 0, countdown: 41, duration: 60 },
+      // Far-side approach protected right-turn pole (facing North = 0 turns)
+      { x: 14.2, y: 0, z: -42, heading: 0, state: 0, kind: 2, countdown: 8, duration: 30 },
     ]
 
-    const straightScene = analyzeAssistScene(4, 0, 0, [], [], semaphores, null, 0, false)
+    const straightScene = analyzeAssistScene(4, 0, 0, [], [], semaphores, null, 0, false, false)
     expect(straightScene.aheadSemaphore?.countdown).toBe(41)
+    expect(straightScene.aheadSemaphores.map((s) => [s.direction, s.countdown])).toEqual([
+      ['left', 55],
+      ['straight', 41],
+      ['right', 8],
+    ])
 
-    const leftScene = analyzeAssistScene(1, 0, 0, [], [], semaphores, null, 0, true)
+    const leftScene = analyzeAssistScene(1, 0, 0, [], [], semaphores, null, 0, true, false)
     expect(leftScene.aheadSemaphore?.countdown).toBe(55)
+    expect(leftScene.aheadSemaphores).toHaveLength(3)
+
+    const rightScene = analyzeAssistScene(6, 0, 0, [], [], semaphores, null, 0, false, true)
+    expect(rightScene.aheadSemaphore?.countdown).toBe(8)
+    expect(rightScene.aheadSemaphore?.direction).toBe('right')
   })
 
   it('decodes authoritative TrafficVehicle flags & kinds accurately and excludes parked cars from blind spots', () => {

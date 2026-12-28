@@ -43,6 +43,11 @@ export interface Strings {
   unavailableLane: string
   speedCamera: string
   speedLimitAhead: string
+  speedLimitDrop: {
+    ahead: string
+    soon: string
+    slow: string
+  }
   /** The compass: turns the map north up, seen from above. */
   northUp: string
   zoomIn: string

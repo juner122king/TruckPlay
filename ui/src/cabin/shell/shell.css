@@ -216,7 +216,7 @@ body,
   :is(
     .nav-main-card,
     .nav-lane-card,
-    .nav-alert-pill,
+    .nav-alert-pill:not(.is-overspeed),
     .nav-dock-tile:not([aria-pressed='true']),
     .nav-dock-capsule,
     .nav-dock-resume,
@@ -235,7 +235,7 @@ body,
   :is(
     .nav-main-card,
     .nav-lane-card,
-    .nav-alert-pill,
+    .nav-alert-pill:not(.is-overspeed),
     .nav-dock-tile:not([aria-pressed='true']),
     .nav-dock-capsule,
     .nav-dock-resume,
@@ -248,6 +248,14 @@ body,
     .map-navigation .map-search
   ) {
   background: linear-gradient(158deg, rgb(246 251 252 / 0.98) 0%, rgb(235 244 246 / 0.98) 100%);
+}
+
+.shell[data-lite].appearance-dark .nav-alert-speed-limit.is-overspeed {
+  background: linear-gradient(158deg, rgb(78 32 34 / 0.97) 0%, rgb(54 22 26 / 0.98) 100%);
+}
+
+.shell[data-lite].appearance-light .nav-alert-speed-limit.is-overspeed {
+  background: linear-gradient(158deg, rgb(254 238 237 / 0.98) 0%, rgb(251 224 222 / 0.98) 100%);
 }
 
 .shell[data-lite]:is(.appearance-dark, .appearance-light) .nav-dock-tile.glass[aria-pressed='true'] {

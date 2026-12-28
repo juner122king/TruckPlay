@@ -8,12 +8,28 @@ import type { Point, RouteNode } from './route'
 export const SPEED_LIMIT_MIN_LOOKAHEAD_M = 350
 export const SPEED_LIMIT_MAX_LOOKAHEAD_M = 550
 export const SPEED_LIMIT_TTC_SECONDS = 14
+/** Extended TTC lookahead (18s) for large speed drops (>= 25 km/h or >= 15 mph), clamped between 450 m and 700 m. */
+export const SPEED_LIMIT_LARGE_DROP_MIN_LOOKAHEAD_M = 450
+export const SPEED_LIMIT_LARGE_DROP_MAX_LOOKAHEAD_M = 700
+export const SPEED_LIMIT_LARGE_DROP_TTC_SECONDS = 18
 /** Extra exit hysteresis (m) so a previously shown alert does not flicker at the lookahead boundary. */
 export const SPEED_LIMIT_EXIT_HYSTERESIS_M = 70
-/** Slightly longer horizon (m) for drawing compact route markers on the live map. */
-export const SPEED_LIMIT_MARKER_MAX_M = 650
+/** Slightly longer horizon (m) for drawing compact route markers on the live map (covers large-drop window). */
+export const SPEED_LIMIT_MARKER_MAX_M = 700
 export const SPEED_LIMIT_PASSED_M = -1
 export const SPEED_LIMIT_URGENT_M = 180
+export const SPEED_LIMIT_LARGE_DROP_URGENT_M = 220
+/** Minimum meaningful speed-limit change (10 km/h metric, 5 mph imperial) for nav HUD & map markers. */
+export const SPEED_LIMIT_MIN_DELTA_KMH = 10
+export const SPEED_LIMIT_MIN_DELTA_MPH = 5
+/** Large drop threshold (25 km/h metric, 15 mph imperial) triggering extended braking lookahead. */
+export const SPEED_LIMIT_LARGE_DROP_KMH = 25
+export const SPEED_LIMIT_LARGE_DROP_MPH = 15
+/** Overspeed tolerance above target limit (5 km/h metric, 3 mph imperial) before triggering red overspeed state. */
+export const SPEED_LIMIT_OVERSPEED_TOLERANCE_KMH = 5
+export const SPEED_LIMIT_OVERSPEED_TOLERANCE_MPH = 3
+/** Lookahead after the first drop (m) to promote a lower downstream speed limit in cascaded slowdowns. */
+export const SPEED_LIMIT_CASCADE_WINDOW_M = 250
 /** Minimum plausible legal road speed limit (`15 km/h` metric, `10 mph` imperial). */
 export const MIN_ROAD_SPEED_KMH = 15
 export const MIN_ROAD_SPEED_MPH = 10
@@ -22,6 +38,18 @@ export const SPEED_LIMIT_BASELINE_CONFIRM_MS = 450
 
 function minRoadSpeed(mph: boolean): number {
   return mph ? MIN_ROAD_SPEED_MPH : MIN_ROAD_SPEED_KMH
+}
+
+export function minSpeedDelta(mph: boolean): number {
+  return mph ? SPEED_LIMIT_MIN_DELTA_MPH : SPEED_LIMIT_MIN_DELTA_KMH
+}
+
+export function largeDropDelta(mph: boolean): number {
+  return mph ? SPEED_LIMIT_LARGE_DROP_MPH : SPEED_LIMIT_LARGE_DROP_KMH
+}
+
+export function overspeedTolerance(mph: boolean): number {
+  return mph ? SPEED_LIMIT_OVERSPEED_TOLERANCE_MPH : SPEED_LIMIT_OVERSPEED_TOLERANCE_KMH
 }
 
 export interface SpeedLimitBaselineState {
@@ -88,6 +116,7 @@ export function resolveStableSpeedLimit(
 }
 
 export type SpeedLimitDirection = 'down' | 'up'
+export type SpeedLimitUrgencyStage = 'ahead' | 'soon' | 'slow'
 
 export interface SpeedLimitRoute {
   nodes: readonly RouteNode[]
@@ -116,6 +145,17 @@ export interface SpeedLimitSnapshot {
   distanceText: string
   overspeed: boolean
   urgent: boolean
+  /** Standalone full-screen navigation HUD stage: `'ahead'` (far), `'soon'` (near), `'slow'` (near & overspeed). */
+  stage?: SpeedLimitUrgencyStage
+  /** Normalized remaining distance in `[0, 1]` for countdown progress bar (`1` = entering window, `0` = at sign). */
+  remainingRatio?: number
+}
+
+export interface SpeedLimitQueryOptions {
+  /** Minimum absolute delta between baseline/previous limit and target limit to include (default: 2). */
+  minDelta?: number
+  /** Margin above target limit required for `overspeed` (undefined preserves legacy `speed > limit`). */
+  overspeedTolerance?: number
 }
 
 /** Validates and sorts host-provided `speedLimits` tuples into typed objects. */
@@ -164,8 +204,13 @@ export function changeKey(change: SpeedLimitChange, displayLimit: number): strin
   return `${change.span}:${Math.round(change.t * 1000)}:${displayLimit}`
 }
 
-function lookaheadMetres(speedMps: number): number {
-  const raw = Math.abs(speedMps) * SPEED_LIMIT_TTC_SECONDS
+function lookaheadMetres(speedMps: number, largeDrop = false): number {
+  const absSpeed = Math.abs(speedMps)
+  if (largeDrop) {
+    const raw = absSpeed * SPEED_LIMIT_LARGE_DROP_TTC_SECONDS
+    return Math.min(SPEED_LIMIT_LARGE_DROP_MAX_LOOKAHEAD_M, Math.max(SPEED_LIMIT_LARGE_DROP_MIN_LOOKAHEAD_M, raw))
+  }
+  const raw = absSpeed * SPEED_LIMIT_TTC_SECONDS
   return Math.min(SPEED_LIMIT_MAX_LOOKAHEAD_M, Math.max(SPEED_LIMIT_MIN_LOOKAHEAD_M, raw))
 }
 
@@ -185,6 +230,7 @@ export function upcomingSpeedLimitsFor(
   previousKey: string | null = null,
   maxCount = 2,
   baselineLimit?: number,
+  options?: SpeedLimitQueryOptions,
 ): UpcomingSpeedLimitCandidate[] {
   const changes = route?.speedLimits
   if (!route || !telemetry || !changes || changes.length === 0) return []
@@ -200,6 +246,8 @@ export function upcomingSpeedLimitsFor(
   if (!phys || !game) return []
 
   const currentSpeed = roadSpeed(telemetry.speed, mph)
+  const minDelta = options?.minDelta ?? 2
+  const tolerance = options?.overspeedTolerance
   const minSpan = Math.max(0, routeNext - 1)
   const out: UpcomingSpeedLimitCandidate[] = []
   let lastEmittedLimit: number | null = null
@@ -215,11 +263,12 @@ export function upcomingSpeedLimitsFor(
     if (physicalDistance < SPEED_LIMIT_PASSED_M) continue
 
     const targetLimit = mph === change.nativeMph ? change.nativeValue : roadSpeed(change.limitMps, mph)
+    const refLimit = lastEmittedLimit ?? currentLimit
     if (
       targetLimit < minRoadSpeed(mph) ||
       Math.abs(targetLimit - rawCurrentLimit) <= 1 ||
       Math.abs(targetLimit - currentLimit) <= 1 ||
-      (lastEmittedLimit !== null && Math.abs(targetLimit - lastEmittedLimit) <= 1)
+      Math.abs(targetLimit - refLimit) < minDelta
     ) {
       continue
     }
@@ -229,7 +278,9 @@ export function upcomingSpeedLimitsFor(
     if (physicalDistance > limitWindow) continue
 
     const direction: SpeedLimitDirection = targetLimit < currentLimit ? 'down' : 'up'
-    const overspeed = direction === 'down' && currentSpeed > targetLimit
+    const overspeed =
+      direction === 'down' &&
+      (tolerance !== undefined ? currentSpeed >= targetLimit + tolerance : currentSpeed > targetLimit)
     const urgent = overspeed && physicalDistance <= SPEED_LIMIT_URGENT_M
 
     out.push({
@@ -249,7 +300,120 @@ export function upcomingSpeedLimitsFor(
   return out
 }
 
-/** Selects and quantizes the single nearest upcoming speed-limit transition for the top-left HUD pill. */
+/**
+ * Standalone full-screen navigation HUD selector:
+ * - Drops only (increases are left to lightweight on-map road signs).
+ * - Filters minor steps (< 10 km/h or < 5 mph) and hides automatically once current speed is at/below target limit.
+ * - Uses drop-adaptive TTC lookahead (standard 14s / 350-550m, large drop >= 25 km/h or >= 15 mph 18s / 450-700m).
+ * - Promotes a lower cascaded speed limit within 250 m after the first drop when current speed exceeds it.
+ * - Applies overspeed tolerance (>= +5 km/h or >= +3 mph) and returns normalized remaining progress ratio (no distance text).
+ */
+export function upcomingNavSpeedLimitFor(
+  route: SpeedLimitRoute | null,
+  routeNext: number,
+  telemetry: Pick<
+    Telemetry,
+    'x' | 'z' | 'heading' | 'speed' | 'navigationDistance' | 'navigationSpeedLimit' | 'localScale'
+  > | null,
+  mph: boolean,
+  previousKey: string | null = null,
+  baselineLimit?: number,
+): SpeedLimitSnapshot | null {
+  const changes = route?.speedLimits
+  if (!route || !telemetry || !changes || changes.length === 0) return null
+  if (!Number.isFinite(telemetry.navigationDistance) || telemetry.navigationDistance <= 0) return null
+
+  const rawCurrentLimit = roadSpeed(telemetry.navigationSpeedLimit, mph)
+  if (rawCurrentLimit <= 0) return null
+  const currentLimit = baselineLimit && baselineLimit > 0 ? baselineLimit : rawCurrentLimit
+
+  const phys = guidanceDistancesOf({ route, routeNext, telemetry })
+  if (!phys) return null
+
+  const currentSpeed = roadSpeed(telemetry.speed, mph)
+  const minDelta = minSpeedDelta(mph)
+  const largeDelta = largeDropDelta(mph)
+  const tolerance = overspeedTolerance(mph)
+  const minSpan = Math.max(0, routeNext - 1)
+  const hardHorizonM =
+    SPEED_LIMIT_LARGE_DROP_MAX_LOOKAHEAD_M + SPEED_LIMIT_EXIT_HYSTERESIS_M + SPEED_LIMIT_CASCADE_WINDOW_M
+
+  interface DropCandidate {
+    key: string
+    limit: number
+    physicalDistance: number
+    windowM: number
+    urgentM: number
+    inWindow: boolean
+  }
+
+  const drops: DropCandidate[] = []
+
+  for (const change of changes) {
+    if (change.span < minSpan) continue
+    const physRem = interpRemaining(phys.distances, change.span, change.t)
+    if (physRem === null) continue
+
+    const physicalDistance = phys.distanceLeft - physRem
+    if (physicalDistance < SPEED_LIMIT_PASSED_M) continue
+    if (physicalDistance > hardHorizonM) break
+
+    const targetLimit = mph === change.nativeMph ? change.nativeValue : roadSpeed(change.limitMps, mph)
+    if (targetLimit < minRoadSpeed(mph)) continue
+    if (Math.abs(targetLimit - rawCurrentLimit) <= 1 || Math.abs(targetLimit - currentLimit) <= 1) continue
+    if (targetLimit >= currentLimit) continue
+
+    const drop = currentLimit - targetLimit
+    if (drop < minDelta) continue
+
+    const isLarge = drop >= largeDelta
+    const windowM = lookaheadMetres(telemetry.speed, isLarge)
+    const urgentM = isLarge ? SPEED_LIMIT_LARGE_DROP_URGENT_M : SPEED_LIMIT_URGENT_M
+    const key = changeKey(change, targetLimit)
+    const limitWindow = key === previousKey ? windowM + SPEED_LIMIT_EXIT_HYSTERESIS_M : windowM
+
+    drops.push({
+      key,
+      limit: targetLimit,
+      physicalDistance,
+      windowM,
+      urgentM,
+      inWindow: physicalDistance <= limitWindow,
+    })
+  }
+
+  const first = drops.find((d) => d.inWindow && currentSpeed > d.limit)
+  if (!first) return null
+
+  let chosen = first
+  for (const candidate of drops) {
+    if (candidate.physicalDistance <= first.physicalDistance) continue
+    if (candidate.physicalDistance - first.physicalDistance > SPEED_LIMIT_CASCADE_WINDOW_M) break
+    if (candidate.limit < chosen.limit && currentSpeed > candidate.limit) {
+      chosen = candidate
+    }
+  }
+
+  const overspeed = currentSpeed >= chosen.limit + tolerance
+  const near = chosen.physicalDistance <= chosen.urgentM
+  const urgent = overspeed && near
+  const stage: SpeedLimitUrgencyStage = urgent ? 'slow' : near ? 'soon' : 'ahead'
+  const progressSpan = Math.max(chosen.windowM, chosen.physicalDistance, 1)
+  const remainingRatio = Math.round(Math.max(0, Math.min(1, chosen.physicalDistance / progressSpan)) * 100) / 100
+
+  return {
+    key: chosen.key,
+    limit: chosen.limit,
+    direction: 'down',
+    distanceText: '',
+    overspeed,
+    urgent,
+    stage,
+    remainingRatio,
+  }
+}
+
+/** Selects and quantizes the single nearest upcoming speed-limit transition for the Dashboard guidance card. */
 export function upcomingSpeedLimitFor(
   route: SpeedLimitRoute | null,
   routeNext: number,

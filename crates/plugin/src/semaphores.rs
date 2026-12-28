@@ -10,7 +10,10 @@ use std::sync::{LazyLock, Mutex};
 use crate::mem::{ReadableRegionCache, heading_from_quat, insert_nearest};
 use crate::navigation::Image;
 use crate::{bridge, hooks, log};
-use westplay_shared::{SEMAPHORE_KIND_LEFT_TURN, SEMAPHORE_KIND_STANDARD, SEMAPHORES_MAX, Semaphore, SemaphoresBlock};
+use westplay_shared::{
+    SEMAPHORE_KIND_LEFT_TURN, SEMAPHORE_KIND_RIGHT_TURN, SEMAPHORE_KIND_STANDARD, SEMAPHORES_MAX, Semaphore,
+    SemaphoresBlock,
+};
 
 /// The start of `traffic_semaphore_actor_t` update state:
 /// `push rbx; sub rsp, 20h; mov rax, [rcx+100h]; mov rbx, rcx; test rax, rax; je short; movsxd rdx, dword ptr [rax+70h]; mov [rsp+30h], rdi; movzx edi, byte ptr [rcx+108h]; cmp edx, 20h`
@@ -118,6 +121,7 @@ enum ModelClass {
     Ignore,
     Standard,
     LeftTurn,
+    RightTurn,
 }
 
 /// Classifies a `tr_semaphore_model_u::model_desc` path (already lowercased ASCII).
@@ -143,12 +147,27 @@ fn classify_model_desc(desc_lower: &str) -> ModelClass {
         return ModelClass::Ignore;
     }
 
-    // Protected left-turn signals in ATS (explicitly avoids ETS2 left-mounted regular poles like `city_left_*`
-    // and ATS left-cantilever through signals `us_left_light*`).
-    const LEFT_TURN_PATTERNS: &[&str] =
-        &["us_left_turn", "us_left_single", "us_cross_triple_turn", "us_cross_left_column"];
+    // Protected left-turn signals in ATS / ETS2 (explicitly avoids roadside-mount standard poles like
+    // ETS2 `city_left_*`, `duo_left_*` and ATS left-cantilever through signals `us_left_light*`).
+    const LEFT_TURN_PATTERNS: &[&str] = &[
+        "us_left_turn",
+        "us_left_single",
+        "us_cross_triple_turn",
+        "us_cross_left_column",
+        "left_turn",
+        "turn_left",
+        "arrow_left",
+    ];
     if LEFT_TURN_PATTERNS.iter().any(|p| desc_lower.contains(p)) {
         return ModelClass::LeftTurn;
+    }
+
+    // Protected right-turn arrow signals (explicitly avoids standard right-side mounted poles like
+    // `us_right_light*`, `city_right_*`, `duo_right_*`).
+    const RIGHT_TURN_PATTERNS: &[&str] =
+        &["us_right_turn", "us_right_single", "right_turn", "turn_right", "arrow_right"];
+    if RIGHT_TURN_PATTERNS.iter().any(|p| desc_lower.contains(p)) {
+        return ModelClass::RightTurn;
     }
 
     ModelClass::Standard
@@ -346,6 +365,7 @@ unsafe fn record_actor(actor: *mut u8, frame: u64) {
                 let (duration, countdown) = unsafe { read_controller_timing(ctrl_ptr) };
                 let kind = match class {
                     ModelClass::LeftTurn => SEMAPHORE_KIND_LEFT_TURN,
+                    ModelClass::RightTurn => SEMAPHORE_KIND_RIGHT_TURN,
                     ModelClass::Standard | ModelClass::Ignore => SEMAPHORE_KIND_STANDARD,
                 };
                 let sem = Semaphore { x: world_x, y: world_y, z: world_z, heading, state, kind, countdown, duration };
@@ -504,13 +524,23 @@ mod tests {
         assert_eq!(classify_model_desc("/model/sign/traffic_light/us_left_single_only.pmd"), ModelClass::LeftTurn);
         assert_eq!(classify_model_desc("/model/sign/traffic_light/us_cross_triple_turn.pmd"), ModelClass::LeftTurn);
         assert_eq!(classify_model_desc("/model/sign/traffic_light/us_cross_left_column.pmd"), ModelClass::LeftTurn);
+        assert_eq!(classify_model_desc("/model/traffic_light/city_arrow_left_de.pmd"), ModelClass::LeftTurn);
 
-        // Standard ATS and ETS2 poles (including `us_left_light*` cantilever through lights and ETS2 left-mounted poles)
+        // Protected right-turn arrow models
+        assert_eq!(classify_model_desc("/model/sign/traffic_light/us_right_turn.pmd"), ModelClass::RightTurn);
+        assert_eq!(classify_model_desc("/model/sign/traffic_light/us_right_single_only.pmd"), ModelClass::RightTurn);
+        assert_eq!(classify_model_desc("/model/traffic_light/city_arrow_right_de.pmd"), ModelClass::RightTurn);
+        assert_eq!(classify_model_desc("/model/traffic_light/turn_right_signal.pmd"), ModelClass::RightTurn);
+
+        // Standard ATS and ETS2 poles (including `us_left_light*` / `us_right_light*` cantilever through lights and ETS2 side-mounted poles)
         assert_eq!(classify_model_desc("/model/sign/traffic_light/us_left_light.pmd"), ModelClass::Standard);
         assert_eq!(classify_model_desc("/model/sign/traffic_light/us_left_light_var1_ca.pmd"), ModelClass::Standard);
+        assert_eq!(classify_model_desc("/model/sign/traffic_light/us_right_light.pmd"), ModelClass::Standard);
         assert_eq!(classify_model_desc("/model/sign/traffic_light/us_cross_double_short.pmd"), ModelClass::Standard);
         assert_eq!(classify_model_desc("/model/traffic_light/city_left_lv.pmd"), ModelClass::Standard);
+        assert_eq!(classify_model_desc("/model/traffic_light/city_right_de.pmd"), ModelClass::Standard);
         assert_eq!(classify_model_desc("/model/traffic_light/duo_left_fi.pmd"), ModelClass::Standard);
+        assert_eq!(classify_model_desc("/model/traffic_light/duo_right_fi.pmd"), ModelClass::Standard);
 
         // Non-intersection barriers, railroad crossings, toll gates, drawbridges
         assert_eq!(classify_model_desc("/model/mover/train/rr_level1_left_2lines.pmd"), ModelClass::Ignore);

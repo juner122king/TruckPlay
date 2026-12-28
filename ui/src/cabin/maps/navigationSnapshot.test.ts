@@ -71,8 +71,10 @@ describe('navigationSnapshot corridor caching', () => {
     const first = corridorMatchesFor(state, cameras)
     const second = corridorMatchesFor(state, cameras)
     expect(first.light?.semaphore.countdown).toBe(9)
+    expect(first.lights?.signals).toHaveLength(1)
     expect(first.camera?.camera.z).toBe(-130)
     expect(second.light).toBe(first.light)
+    expect(second.lights).toBe(first.lights)
     expect(second.camera).toBe(first.camera)
 
     // Replacing semaphores invalidates only light while keeping camera cached

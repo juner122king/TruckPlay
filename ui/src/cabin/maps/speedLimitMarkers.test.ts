@@ -60,9 +60,9 @@ function makePool() {
     elements.push({
       badge: { className: '' },
       pin: {},
-      dirIcon: { innerHTML: '' },
       signBox: {},
       limitText: { textContent: '' },
+      pointer: {},
     })
   }
   return {
@@ -171,7 +171,7 @@ describe('syncSpeedLimitMarkers', () => {
     }
     const pool = {
       markers: [marker],
-      elements: [{ badge, pin: {}, dirIcon: { innerHTML: '' }, signBox: {}, limitText: { textContent: '' } }],
+      elements: [{ badge, pin: {}, signBox: {}, limitText: { textContent: '' }, pointer: {} }],
     } as unknown as SpeedLimitMarkerPool
     const mockMap: any = {
       getZoom: () => 16,
@@ -279,5 +279,56 @@ describe('syncSpeedLimitMarkers', () => {
     expect(pointOnRouteSpan(route, 0, 1)).toEqual([6, -500])
     expect(pointOnRouteSpan(route, 2, 0.5)).toBeNull()
     expect(pointOnRouteSpan(null, 0, 0.5)).toBeNull()
+  })
+
+  it('filters minor speed deltas (< 10 km/h) and applies overspeed tolerance (+5 km/h) on map signs', () => {
+    const { pool, markers, elements } = makePool()
+    const mockMap: any = {
+      getZoom: () => 16,
+      getContainer: () => ({ clientWidth: 1000, clientHeight: 1000 }),
+      project: () => ({ x: 500, y: 500 }),
+    }
+    const route = {
+      id: 5,
+      nodes: [
+        { position: [0, 0] as [number, number], forward: [0, -1] as [number, number] },
+        { position: [0, -700] as [number, number], forward: [0, -1] as [number, number] },
+      ],
+      distances: [14000, 0],
+      heights: [0, 0],
+      paths: new Map(),
+      shifts: new Map(),
+      maneuvers: [],
+      speedLimits: [
+        // Minor 5 km/h drop (80 -> 75) should be filtered out.
+        { span: 0, t: 0.15, x: 0, z: -105, limitMps: 75 / 3.6, nativeValue: 75, nativeMph: false },
+        // Real drop to 50 at 210m and speed increase to 100 at 680m (within 700m marker horizon).
+        { span: 0, t: 0.3, x: 0, z: -210, limitMps: 50 / 3.6, nativeValue: 50, nativeMph: false },
+        { span: 0, t: 0.97, x: 0, z: -679, limitMps: 100 / 3.6, nativeValue: 100, nativeMph: false },
+      ],
+    }
+
+    // At 53 km/h (+3 km/h < 5 km/h tolerance): sign shows 50 without overspeed pulse; second marker shows 100 increase.
+    useLive.setState({
+      telemetry: { ...baseTelemetry, speed: 53 / 3.6 },
+      mph: false,
+      game: 'ets2',
+      truckersmpGame: null,
+      routeNext: 0,
+      route,
+    })
+    syncSpeedLimitMarkers(mockMap, pool, false)
+    expect(markers[0].getElement().isConnected).toBe(true)
+    expect(markers[1].getElement().isConnected).toBe(true)
+    expect(elements[0].limitText.textContent).toBe('50')
+    expect(elements[0].badge.className).toContain('dir-down')
+    expect(elements[0].badge.className).not.toContain('overspeed')
+    expect(elements[1].limitText.textContent).toBe('100')
+    expect(elements[1].badge.className).toContain('dir-up')
+
+    // At 55 km/h (+5 km/h >= tolerance): sign activates overspeed halo.
+    useLive.setState({ telemetry: { ...baseTelemetry, speed: 55 / 3.6 } })
+    syncSpeedLimitMarkers(mockMap, pool, false)
+    expect(elements[0].badge.className).toContain('overspeed')
   })
 })

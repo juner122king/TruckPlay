@@ -4,7 +4,9 @@ import {
   LIGHT_ALIGN_MIN,
   LIGHT_MAX_LATERAL,
   type LightCandidate,
-  selectBestLightCandidate,
+  selectIntersectionLights,
+  semaphoreDirectionOf,
+  type TrafficLightDirection,
 } from '../../shared/semaphores'
 import {
   type CorridorRoute,
@@ -24,6 +26,23 @@ export type TrafficLightRoute = CorridorRoute
 export interface NearestTrafficLight {
   semaphore: SemaphoreInfo
   distance: number
+}
+
+export interface IntersectionTrafficSignal {
+  direction: TrafficLightDirection
+  semaphore: SemaphoreInfo
+  distance: number
+}
+
+export interface UpcomingIntersectionLights {
+  /** Distinct physical direction signals on the upcoming approach, ordered left -> straight -> right (1..3 items). */
+  signals: IntersectionTrafficSignal[]
+  /** Primary signal matching the vehicle's current turn intent (`wantLeft` / `wantRight` / straight). */
+  primary: IntersectionTrafficSignal
+  /** Representative distance (metres) to the upcoming intersection. */
+  distance: number
+  /** World `(x, z)` anchor point for placing the unified on-map intersection marker. */
+  anchor: [number, number]
 }
 
 /**
@@ -81,10 +100,11 @@ function routeDirectionAt(
 interface RouteTurnInfo {
   turns: boolean
   left: boolean
+  right: boolean
   turnAlong: number
 }
 
-/** Inspects the route ahead of `atAlong` across multiple lookahead distances for turns (> ~35°) and left turns. */
+/** Inspects the route ahead of `atAlong` across multiple lookahead distances for turns (> ~35°) and left/right turns. */
 function routeTurnInfo(
   line: readonly [number, number][],
   along: readonly number[],
@@ -95,10 +115,11 @@ function routeTurnInfo(
 ): RouteTurnInfo {
   const totalAlong = along[along.length - 1]
   if (totalAlong - atAlong < 8) {
-    return { turns: false, left: false, turnAlong: totalAlong }
+    return { turns: false, left: false, right: false, turnAlong: totalAlong }
   }
   let turns = false
   let left = false
+  let right = false
   let turnAlong: number | null = null
 
   for (const delta of deltas) {
@@ -117,32 +138,64 @@ function routeTurnInfo(
         break
       }
       if (dot < 0.5 && cross > 0.5) {
-        // Clear right turn ahead: stop scanning so a downstream left turn doesn't bleed into this intersection.
+        right = true
+        if (turnAlong === null) turnAlong = sample
         break
       }
     }
     if (sample >= totalAlong) break
   }
 
-  return { turns, left, turnAlong: turnAlong ?? atAlong }
+  return { turns, left, right, turnAlong: turnAlong ?? atAlong }
+}
+
+function finalizeIntersectionLights(candidates: readonly LightCandidate[]): UpcomingIntersectionLights | null {
+  const selected = selectIntersectionLights(candidates)
+  if (!selected) return null
+
+  const signals: IntersectionTrafficSignal[] = selected.signals.map((c) => ({
+    direction: semaphoreDirectionOf(c.semaphore.kind),
+    semaphore: c.semaphore,
+    distance: c.distance,
+  }))
+  const primary: IntersectionTrafficSignal = {
+    direction: semaphoreDirectionOf(selected.primary.semaphore.kind),
+    semaphore: selected.primary.semaphore,
+    distance: selected.primary.distance,
+  }
+
+  let sumX = 0
+  let sumZ = 0
+  for (const entry of signals) {
+    sumX += entry.semaphore.x
+    sumZ += entry.semaphore.z
+  }
+  const count = signals.length
+
+  return {
+    signals,
+    primary,
+    distance: primary.distance,
+    anchor: [sumX / count, sumZ / count],
+  }
 }
 
 /**
- * Finds the single upcoming traffic light controlling the vehicle's current approach:
+ * Finds all distinct directional traffic lights controlling the vehicle's upcoming intersection approach:
  * - Filters out perpendicular/angled cross-street poles by comparing `semaphore.heading` to the approach direction.
  * - Prefers forward-aligned poles over near-side opposing poles (critical for asymmetric ATS T-junctions),
  *   with automatic fallback to 180°-opposite poles for UK left-hand prefabs.
- * - Separates protected left-turn arrow signals (`kind === 1`) from through signals (`kind === 0`) using route
- *   turn intent (or left blinker when free-driving).
+ * - Groups distinct physical directions (`left`, `straight`, `right`) present on the approach while also
+ *   identifying `primary` via route turn intent (or blinkers when free-driving).
  * - Projects across route turn vertices and stop-line ego approach rays to capture US far-side poles when turning.
  */
-export function nearestTrafficLightAhead(
+export function upcomingTrafficLightsAhead(
   semaphores: readonly SemaphoreInfo[],
   telemetry: Telemetry | null,
   route: TrafficLightRoute | null = null,
   routeNext = 0,
   precomputedUpcoming?: UpcomingCorridor | null,
-): NearestTrafficLight | null {
+): UpcomingIntersectionLights | null {
   if (!telemetry || semaphores.length === 0) return null
   const { x: tx, z: tz, heading } = telemetry
   if (!Number.isFinite(tx) || !Number.isFinite(tz) || !Number.isFinite(heading)) return null
@@ -193,6 +246,7 @@ export function nearestTrafficLightAhead(
               align: dotEgo,
               forwardAligned: true,
               wantLeft: egoTurn.left,
+              wantRight: egoTurn.right,
               approachDir: [fx, fz],
             }
           }
@@ -244,16 +298,17 @@ export function nearestTrafficLightAhead(
         if (routeDist < -STOP_LINE_BEHIND || routeDist > ROUTE_MAX_FORWARD) continue
         if (routeDist < 25 && forwardFromTruck < -STOP_LINE_BEHIND) continue
 
-        const wantLeft = isFarSideTurnExt
-          ? pastTurn!.left
-          : routeTurnInfo(line, along, routeDist, ux, uz, SEGMENT_TURN_SAMPLE_DELTAS).left
+        const turnInfo = isFarSideTurnExt
+          ? pastTurn!
+          : routeTurnInfo(line, along, routeDist, ux, uz, SEGMENT_TURN_SAMPLE_DELTAS)
         const cand: LightCandidate = {
           semaphore: s,
           distance: routeDist,
           lateral,
           align: absDot,
           forwardAligned,
-          wantLeft,
+          wantLeft: turnInfo.left,
+          wantRight: turnInfo.right,
           approachDir: [ux, uz],
         }
 
@@ -275,11 +330,11 @@ export function nearestTrafficLightAhead(
       }
     }
 
-    const best = selectBestLightCandidate(candidates)
-    return best ? { semaphore: best.semaphore, distance: best.distance } : null
+    return finalizeIntersectionLights(candidates)
   }
 
   const wantLeft = Boolean(telemetry.leftBlinker && !telemetry.rightBlinker)
+  const wantRight = Boolean(telemetry.rightBlinker && !telemetry.leftBlinker)
 
   for (const s of semaphores) {
     if (s.state > 3) continue
@@ -312,10 +367,22 @@ export function nearestTrafficLightAhead(
       align: absDot,
       forwardAligned: dot >= LIGHT_ALIGN_MIN,
       wantLeft,
+      wantRight,
       approachDir: [fx, fz],
     })
   }
 
-  const best = selectBestLightCandidate(candidates)
-  return best ? { semaphore: best.semaphore, distance: best.distance } : null
+  return finalizeIntersectionLights(candidates)
+}
+
+/** Finds the single primary upcoming traffic light controlling the vehicle's current approach. */
+export function nearestTrafficLightAhead(
+  semaphores: readonly SemaphoreInfo[],
+  telemetry: Telemetry | null,
+  route: TrafficLightRoute | null = null,
+  routeNext = 0,
+  precomputedUpcoming?: UpcomingCorridor | null,
+): NearestTrafficLight | null {
+  const group = upcomingTrafficLightsAhead(semaphores, telemetry, route, routeNext, precomputedUpcoming)
+  return group ? { semaphore: group.primary.semaphore, distance: group.primary.distance } : null
 }

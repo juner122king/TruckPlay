@@ -1,58 +1,117 @@
-import { useShallow } from 'zustand/react/shallow'
-import { formatTripDistance } from '../../shared/format'
+import { useEffect, useState } from 'react'
 import type { SemaphoreInfo, Telemetry } from '../../shared/host'
+import type { TrafficLightDirection } from '../../shared/semaphores'
 import { useLive } from '../state/store'
-import { useText } from '../state/text'
-import { nearestLightFor } from './navigationSnapshot'
+import { upcomingLightsFor } from './navigationSnapshot'
 import { type TrafficLightRoute, trafficLightStateClass } from './trafficLightData'
 
-export interface TrafficLightSnapshot {
+export interface TrafficLightHeadSnapshot {
+  direction: TrafficLightDirection
+  /** True when this direction cell should render a directional arrow (`←` / `↑` / `→`). */
+  showDirection: boolean
   stateClass: string
   countdown: number
-  distanceText: string
-  progressPct: number | null
   urgent: boolean
 }
 
-/** Quantizes upcoming signal telemetry into primitive fields so HUD renders only when displayed values change. */
+export interface TrafficLightSnapshot {
+  /** Distinct active direction signals at the upcoming intersection, ordered left -> straight -> right (1..3 items). */
+  signals: TrafficLightHeadSnapshot[]
+  /** True when more than one direction signal is displayed side-by-side. */
+  multi: boolean
+  /** True when any displayed direction signal is in urgent countdown (<= 3s). */
+  urgent: boolean
+}
+
+export function sameTrafficLightSnapshot(a: TrafficLightSnapshot | null, b: TrafficLightSnapshot | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.multi !== b.multi || a.urgent !== b.urgent || a.signals.length !== b.signals.length) return false
+  for (let i = 0; i < a.signals.length; i++) {
+    const sa = a.signals[i]
+    const sb = b.signals[i]
+    if (
+      sa.direction !== sb.direction ||
+      sa.showDirection !== sb.showDirection ||
+      sa.stateClass !== sb.stateClass ||
+      sa.countdown !== sb.countdown ||
+      sa.urgent !== sb.urgent
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/** Quantizes upcoming intersection signals into flat head snapshots so HUDs re-render only when displayed values change. */
 export function trafficLightSnapshotOf(
   semaphores: readonly SemaphoreInfo[],
   telemetry: Telemetry | null,
   route: TrafficLightRoute | null,
   routeNext: number,
-  decimal: string,
-  mph: boolean,
 ): TrafficLightSnapshot | null {
-  const nearest = nearestLightFor(semaphores, telemetry, route, routeNext)
-  if (!nearest) return null
+  const group = upcomingLightsFor(semaphores, telemetry, route, routeNext)
+  if (!group) return null
 
-  const s = nearest.semaphore
-  const stateClass = trafficLightStateClass(s.state)
-  if (stateClass === 'traffic-off') return null
+  const active = group.signals.filter((entry) => trafficLightStateClass(entry.semaphore.state) !== 'traffic-off')
+  if (active.length === 0) return null
 
-  const countdown = Math.max(0, Math.ceil(s.countdown))
-  const distanceText = nearest.distance >= 15 ? formatTripDistance(nearest.distance, decimal, mph) : ''
-  const progressPct =
-    Number.isFinite(s.duration) && s.duration > 0 && countdown > 0
-      ? Math.round(Math.max(0, Math.min(1, s.countdown / s.duration)) * 20) * 5
-      : null
+  const multi = active.length > 1
+  const signals: TrafficLightHeadSnapshot[] = active.map((entry) => {
+    const stateClass = trafficLightStateClass(entry.semaphore.state)
+    const countdown = Math.max(0, Math.ceil(entry.semaphore.countdown))
+    return {
+      direction: entry.direction,
+      showDirection: multi || entry.direction !== 'straight',
+      stateClass,
+      countdown,
+      urgent: countdown > 0 && countdown <= 3,
+    }
+  })
 
   return {
-    stateClass,
-    countdown,
-    distanceText,
-    progressPct,
-    urgent: countdown > 0 && countdown <= 3,
+    signals,
+    multi,
+    urgent: signals.some((s) => s.urgent),
   }
 }
 
 export function useUpcomingTrafficLight(enabled = true): TrafficLightSnapshot | null {
-  const { decimal } = useText()
-  return useLive(
-    useShallow((state) =>
-      enabled
-        ? trafficLightSnapshotOf(state.semaphores, state.telemetry, state.route, state.routeNext, decimal, state.mph)
-        : null,
-    ),
-  )
+  const [snapshot, setSnapshot] = useState<TrafficLightSnapshot | null>(() => {
+    if (!enabled) return null
+    const state = useLive.getState()
+    return trafficLightSnapshotOf(state.semaphores, state.telemetry, state.route, state.routeNext)
+  })
+
+  useEffect(() => {
+    if (!enabled) return
+    let cancelled = false
+    const sync = (state: ReturnType<typeof useLive.getState>) => {
+      const next = trafficLightSnapshotOf(state.semaphores, state.telemetry, state.route, state.routeNext)
+      setSnapshot((cur) => (sameTrafficLightSnapshot(cur, next) ? cur : next))
+    }
+
+    queueMicrotask(() => {
+      if (!cancelled) sync(useLive.getState())
+    })
+
+    const unsub = useLive.subscribe((state, prev) => {
+      if (
+        state.semaphores === prev.semaphores &&
+        state.telemetry === prev.telemetry &&
+        state.route === prev.route &&
+        state.routeNext === prev.routeNext
+      ) {
+        return
+      }
+      sync(state)
+    })
+
+    return () => {
+      cancelled = true
+      unsub()
+    }
+  }, [enabled])
+
+  return enabled ? snapshot : null
 }

@@ -39,6 +39,11 @@ export const strings: Strings = {
   unavailableLane: '非推荐车道',
   speedCamera: '前方测速',
   speedLimitAhead: '前方限速',
+  speedLimitDrop: {
+    ahead: '前方降至',
+    soon: '即将降至',
+    slow: '请减速至',
+  },
   northUp: '北方朝上',
   zoomIn: '放大',
   zoomOut: '缩小',

@@ -13,7 +13,11 @@ import { nextStop } from './nextStop'
 import { type Destination, type DestinationKind, usePlaces } from './places'
 import { indexPlacesByNode, rawTargetsOf, resolveTargetPlaceMeta } from './routeTargets'
 import { nearestSpeedCameraAhead, type NearestSpeedCamera, type SpeedCamera } from './speedCameraData'
-import { nearestTrafficLightAhead, type NearestTrafficLight } from './trafficLightData'
+import {
+  type NearestTrafficLight,
+  type UpcomingIntersectionLights,
+  upcomingTrafficLightsAhead,
+} from './trafficLightData'
 
 interface UpcomingCache {
   telemetry: Telemetry | null
@@ -48,18 +52,19 @@ interface LightCache {
   telemetry: Telemetry | null
   route: CorridorRoute | null
   routeNext: number
-  value: NearestTrafficLight | null
+  value: UpcomingIntersectionLights | null
+  nearest: NearestTrafficLight | null
 }
 
 let lightCache: LightCache | null = null
 
-/** Reference-memoized nearest traffic light ahead, sharing the upcoming route polyline with speed cameras. */
-export function nearestLightFor(
+/** Reference-memoized upcoming intersection traffic lights group, sharing the upcoming route polyline with speed cameras. */
+export function upcomingLightsFor(
   semaphores: readonly SemaphoreInfo[],
   telemetry: Telemetry | null,
   route: CorridorRoute | null = null,
   routeNext = 0,
-): NearestTrafficLight | null {
+): UpcomingIntersectionLights | null {
   if (
     lightCache &&
     lightCache.semaphores === semaphores &&
@@ -70,9 +75,21 @@ export function nearestLightFor(
     return lightCache.value
   }
   const upcoming = route ? upcomingCorridorFor(telemetry, route, routeNext) : undefined
-  const value = nearestTrafficLightAhead(semaphores, telemetry, route, routeNext, upcoming)
-  lightCache = { semaphores, telemetry, route, routeNext, value }
+  const value = upcomingTrafficLightsAhead(semaphores, telemetry, route, routeNext, upcoming)
+  const nearest = value ? { semaphore: value.primary.semaphore, distance: value.primary.distance } : null
+  lightCache = { semaphores, telemetry, route, routeNext, value, nearest }
   return value
+}
+
+/** Reference-memoized nearest primary traffic light ahead, backed by the same cache as `upcomingLightsFor`. */
+export function nearestLightFor(
+  semaphores: readonly SemaphoreInfo[],
+  telemetry: Telemetry | null,
+  route: CorridorRoute | null = null,
+  routeNext = 0,
+): NearestTrafficLight | null {
+  upcomingLightsFor(semaphores, telemetry, route, routeNext)
+  return lightCache?.nearest ?? null
 }
 
 interface CameraCache {
@@ -111,9 +128,15 @@ export function nearestCameraFor(
 export function corridorMatchesFor(
   state: Pick<LiveState, 'semaphores' | 'telemetry' | 'route' | 'routeNext'>,
   cameras: readonly SpeedCamera[],
-): { light: NearestTrafficLight | null; camera: NearestSpeedCamera | null } {
+): {
+  light: NearestTrafficLight | null
+  lights: UpcomingIntersectionLights | null
+  camera: NearestSpeedCamera | null
+} {
+  const lights = upcomingLightsFor(state.semaphores, state.telemetry, state.route, state.routeNext)
   return {
-    light: nearestLightFor(state.semaphores, state.telemetry, state.route, state.routeNext),
+    light: lightCache?.nearest ?? null,
+    lights,
     camera: cameras.length > 0 ? nearestCameraFor(cameras, state.telemetry, state.route, state.routeNext) : null,
   }
 }

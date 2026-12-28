@@ -6,6 +6,8 @@ import { pointOnRouteSpan } from './guidanceDistance'
 import { toLngLat } from './projection'
 import {
   createSpeedLimitBaseline,
+  minSpeedDelta,
+  overspeedTolerance,
   resolveStableSpeedLimit,
   SPEED_LIMIT_MARKER_MAX_M,
   type SpeedLimitBaselineState,
@@ -16,22 +18,12 @@ import {
 
 const MAX_MARKERS = 2
 
-const DOWN_SVG =
-  '<svg viewBox="0 0 16 16" aria-hidden="true">' +
-  '<path d="M8 2.8v9.4m0 0-3.4-3.4M8 12.2l3.4-3.4" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' +
-  '</svg>'
-
-const UP_SVG =
-  '<svg viewBox="0 0 16 16" aria-hidden="true">' +
-  '<path d="M8 13.2V3.8m0 0-3.4 3.4M8 3.8l3.4 3.4" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>' +
-  '</svg>'
-
 export interface SpeedLimitMarkerElements {
   badge: HTMLDivElement
   pin: HTMLDivElement
-  dirIcon: HTMLSpanElement
   signBox: HTMLSpanElement
   limitText: HTMLSpanElement
+  pointer: HTMLSpanElement
 }
 
 export interface SpeedLimitMarkerPool {
@@ -52,7 +44,7 @@ interface MarkerRenderState {
 const poolRenderState = new WeakMap<SpeedLimitMarkerPool, MarkerRenderState[]>()
 const poolBaselineState = new WeakMap<SpeedLimitMarkerPool, SpeedLimitBaselineState>()
 
-/** Creates a reusable pool of MapLibre DOM markers for upcoming route speed-limit changes. */
+/** Creates a reusable pool of minimalist pure-road-sign MapLibre DOM markers for upcoming route speed-limit changes. */
 export function createSpeedLimitMarkerPool(): SpeedLimitMarkerPool {
   const markers: maplibregl.Marker[] = []
   const elements: SpeedLimitMarkerElements[] = []
@@ -64,10 +56,6 @@ export function createSpeedLimitMarkerPool(): SpeedLimitMarkerPool {
     const pin = document.createElement('div')
     pin.className = 'speed-limit-pin'
 
-    const dirIcon = document.createElement('span')
-    dirIcon.className = 'speed-limit-pin-dir'
-    dirIcon.innerHTML = DOWN_SVG
-
     const signBox = document.createElement('span')
     signBox.className = 'speed-limit-pin-sign'
 
@@ -75,20 +63,23 @@ export function createSpeedLimitMarkerPool(): SpeedLimitMarkerPool {
     limitText.className = 'speed-limit-pin-value'
     signBox.appendChild(limitText)
 
-    pin.appendChild(dirIcon)
+    const pointer = document.createElement('span')
+    pointer.className = 'speed-limit-pin-pointer'
+
     pin.appendChild(signBox)
+    pin.appendChild(pointer)
     badge.appendChild(pin)
 
     const marker = new maplibregl.Marker({
       element: badge,
       anchor: 'bottom',
-      offset: [0, -8],
+      offset: [0, -6],
       pitchAlignment: 'viewport',
       rotationAlignment: 'viewport',
     })
 
     markers.push(marker)
-    elements.push({ badge, pin, dirIcon, signBox, limitText })
+    elements.push({ badge, pin, signBox, limitText, pointer })
   }
 
   return { markers, elements }
@@ -125,7 +116,7 @@ function setDirectionClass(
 }
 
 /**
- * Synchronizes compact speed-limit-change markers directly along the upcoming navigation route when
+ * Synchronizes pure-sign speed-limit markers directly along the upcoming navigation route when
  * `zoom >= CORRIDOR_MIN_ZOOM` and not in Route Overview.
  */
 export function syncSpeedLimitMarkers(
@@ -176,7 +167,20 @@ export function syncSpeedLimitMarkers(
   const candidates =
     precomputed !== undefined && precomputed !== null
       ? precomputed
-      : upcomingSpeedLimitsFor(route, routeNext, telemetry, mph, SPEED_LIMIT_MARKER_MAX_M, null, MAX_MARKERS, baseline)
+      : upcomingSpeedLimitsFor(
+          route,
+          routeNext,
+          telemetry,
+          mph,
+          SPEED_LIMIT_MARKER_MAX_M,
+          null,
+          MAX_MARKERS,
+          baseline,
+          {
+            minDelta: minSpeedDelta(mph),
+            overspeedTolerance: overspeedTolerance(mph),
+          },
+        )
 
   if (candidates.length === 0) {
     clearFrom(0)
@@ -196,7 +200,7 @@ export function syncSpeedLimitMarkers(
     if (!isPointInsideViewport(map, lngLat, 50, viewport)) continue
 
     const marker = pool.markers[used]
-    const { badge, dirIcon, limitText } = pool.elements[used]
+    const { badge, limitText } = pool.elements[used]
     const connectedNow = marker.getElement().isConnected
     const prev = states[used]
 
@@ -223,10 +227,6 @@ export function syncSpeedLimitMarkers(
       prev.limit >= 100 !== item.limit >= 100
     ) {
       setDirectionClass(badge, item.direction, item.overspeed, american, item.limit)
-    }
-
-    if (!prev || prev.direction !== item.direction) {
-      dirIcon.innerHTML = item.direction === 'down' ? DOWN_SVG : UP_SVG
     }
 
     if (!prev || prev.limit !== item.limit) {

@@ -7,8 +7,11 @@ import {
   resolveStableSpeedLimit,
   type SpeedLimitBaselineState,
   type SpeedLimitSnapshot,
+  upcomingNavSpeedLimitFor,
   upcomingSpeedLimitFor,
 } from './upcomingSpeedLimit'
+
+export type UpcomingSpeedLimitMode = 'default' | 'nav'
 
 function sameSnapshot(a: SpeedLimitSnapshot | null, b: SpeedLimitSnapshot | null): boolean {
   if (a === b) return true
@@ -19,12 +22,15 @@ function sameSnapshot(a: SpeedLimitSnapshot | null, b: SpeedLimitSnapshot | null
     a.direction === b.direction &&
     a.distanceText === b.distanceText &&
     a.overspeed === b.overspeed &&
-    a.urgent === b.urgent
+    a.urgent === b.urgent &&
+    a.stage === b.stage &&
+    a.remainingRatio === b.remainingRatio
   )
 }
 
 function computeSnapshot(
   enabled: boolean,
+  mode: UpcomingSpeedLimitMode,
   decimal: string,
   state: ReturnType<typeof useLive.getState>,
   baselineState: SpeedLimitBaselineState,
@@ -38,11 +44,21 @@ function computeSnapshot(
   }
   const rawLimit = roadSpeed(state.telemetry.navigationSpeedLimit, state.mph)
   const baseline = resolveStableSpeedLimit(baselineState, state.route.id, rawLimit, prevTargetLimit, nowMs)
+  if (mode === 'nav') {
+    return upcomingNavSpeedLimitFor(state.route, state.routeNext, state.telemetry, state.mph, prevKey, baseline)
+  }
   return upcomingSpeedLimitFor(state.route, state.routeNext, state.telemetry, decimal, state.mph, prevKey, baseline)
 }
 
-/** Quantized hook returning the active upcoming speed limit pill state (drops and increases) with hysteresis. */
-export function useUpcomingSpeedLimit(enabled = true): {
+/**
+ * Quantized hook returning the active upcoming speed limit pill state with hysteresis.
+ * - `'default'`: legacy Dashboard guidance card behavior (drops & increases, game-scaled distance).
+ * - `'nav'`: full-screen navigation HUD behavior (drops only, speed-gated, cascaded, countdown progress).
+ */
+export function useUpcomingSpeedLimit(
+  enabled = true,
+  mode: UpcomingSpeedLimitMode = 'default',
+): {
   snapshot: SpeedLimitSnapshot | null
   american: boolean
 } {
@@ -53,6 +69,9 @@ export function useUpcomingSpeedLimit(enabled = true): {
     const state = useLive.getState()
     if (!enabled || !state.route?.speedLimits?.length || !state.telemetry) return null
     const rawLimit = roadSpeed(state.telemetry.navigationSpeedLimit, state.mph)
+    if (mode === 'nav') {
+      return upcomingNavSpeedLimitFor(state.route, state.routeNext, state.telemetry, state.mph, null, rawLimit)
+    }
     return upcomingSpeedLimitFor(state.route, state.routeNext, state.telemetry, decimal, state.mph, null, rawLimit)
   })
 
@@ -63,7 +82,7 @@ export function useUpcomingSpeedLimit(enabled = true): {
     let cancelled = false
 
     const sync = (state: ReturnType<typeof useLive.getState>) => {
-      const next = computeSnapshot(enabled, decimal, state, baselineState, prevKey, prevTargetLimit, Date.now())
+      const next = computeSnapshot(enabled, mode, decimal, state, baselineState, prevKey, prevTargetLimit, Date.now())
       prevKey = next?.key ?? null
       prevTargetLimit = next?.limit ?? null
       setSnapshot((cur) => (sameSnapshot(cur, next) ? cur : next))
@@ -89,7 +108,7 @@ export function useUpcomingSpeedLimit(enabled = true): {
       cancelled = true
       unsub()
     }
-  }, [enabled, decimal])
+  }, [enabled, mode, decimal])
 
   return useMemo(() => ({ snapshot, american }), [snapshot, american])
 }

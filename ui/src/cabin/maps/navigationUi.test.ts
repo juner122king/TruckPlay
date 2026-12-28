@@ -95,55 +95,79 @@ describe('LaneRibbon direction emphasis', () => {
 })
 
 describe('TrafficLightPill quantization and rendering', () => {
-  it('quantizes distance, progressPct to 5% steps, and marks urgent <= 3s', () => {
+  it('quantizes single-phase standard signal cleanly without distance or progress bar and marks urgent <= 3s', () => {
     const semaphores: SemaphoreInfo[] = [{ x: 2, y: 0, z: -93, heading: 0.5, state: 1, countdown: 2.3, duration: 30 }]
-    const snap = trafficLightSnapshotOf(semaphores, baseTelemetry, null, 0, '.', false)
+    const snap = trafficLightSnapshotOf(semaphores, baseTelemetry, null, 0)
     expect(snap).toEqual({
-      stateClass: 'traffic-red',
-      countdown: 3,
-      distanceText: '90 m',
-      progressPct: 10,
+      signals: [
+        {
+          direction: 'straight',
+          showDirection: false,
+          stateClass: 'traffic-red',
+          countdown: 3,
+          urgent: true,
+        },
+      ],
+      multi: false,
       urgent: true,
     })
   })
 
-  it('omits distance when closer than 15m and returns null for inactive state', () => {
-    const near: SemaphoreInfo[] = [{ x: 1, y: 0, z: -10, heading: 0.5, state: 3, countdown: 12, duration: 30 }]
-    const snap = trafficLightSnapshotOf(near, baseTelemetry, null, 0, '.', false)
+  it('produces ordered multi-direction snapshots for left, straight, and right signals and returns null for off state', () => {
+    const multi: SemaphoreInfo[] = [
+      { x: 1, y: 0, z: -45, heading: 0, state: 1, kind: 1, countdown: 2.2, duration: 54 },
+      { x: 3, y: 0, z: -45, heading: 0, state: 3, kind: 0, countdown: 18.4, duration: 40 },
+      { x: 5, y: 0, z: -45, heading: 0, state: 0, kind: 2, countdown: 6.1, duration: 20 },
+    ]
+    const snap = trafficLightSnapshotOf(multi, baseTelemetry, null, 0)
     expect(snap).toEqual({
-      stateClass: 'traffic-green',
-      countdown: 12,
-      distanceText: '',
-      progressPct: 40,
-      urgent: false,
+      signals: [
+        { direction: 'left', showDirection: true, stateClass: 'traffic-red', countdown: 3, urgent: true },
+        { direction: 'straight', showDirection: true, stateClass: 'traffic-green', countdown: 19, urgent: false },
+        { direction: 'right', showDirection: true, stateClass: 'traffic-yellow', countdown: 7, urgent: false },
+      ],
+      multi: true,
+      urgent: true,
     })
 
     const off: SemaphoreInfo[] = [{ x: 1, y: 0, z: -50, heading: 0.5, state: 4, countdown: 0, duration: 0 }]
-    expect(trafficLightSnapshotOf(off, baseTelemetry, null, 0, '.', false)).toBeNull()
+    expect(trafficLightSnapshotOf(off, baseTelemetry, null, 0)).toBeNull()
   })
 
-  it('renders full HUD pill and compact widget variant appropriately', () => {
-    const signal = {
-      stateClass: 'traffic-yellow',
-      countdown: 2,
-      distanceText: '150 m',
-      progressPct: 50,
+  it('renders side-by-side 3-lamp direction cells for standalone and compact pills without distance or progress track', () => {
+    const multiSignal = {
+      signals: [
+        { direction: 'left' as const, showDirection: true, stateClass: 'traffic-red', countdown: 2, urgent: true },
+        {
+          direction: 'straight' as const,
+          showDirection: true,
+          stateClass: 'traffic-green',
+          countdown: 34,
+          urgent: false,
+        },
+      ],
+      multi: true,
       urgent: true,
     }
-    const fullHtml = renderToStaticMarkup(createElement(TrafficLightPillView, { signal }))
-    expect(fullHtml).toContain('traffic-pill traffic-yellow urgent')
-    expect(fullHtml).toContain('lamp-red')
-    expect(fullHtml).toContain('lamp-yellow')
-    expect(fullHtml).toContain('lamp-green')
-    expect(fullHtml).toContain('2s')
-    expect(fullHtml).toContain('150 m')
-    expect(fullHtml).toContain('width:50%')
+    const fullHtml = renderToStaticMarkup(
+      createElement(TrafficLightPillView, { signal: multiSignal, standalone: true }),
+    )
+    expect(fullHtml).toContain('traffic-pill is-multi urgent standalone')
+    expect(fullHtml).toContain('traffic-pill-cell traffic-red dir-left urgent has-dir')
+    expect(fullHtml).toContain('traffic-pill-cell traffic-green dir-straight has-dir')
+    expect(fullHtml).toContain('traffic-pill-housing')
+    expect(fullHtml).toContain('traffic-pill-dir')
+    expect(fullHtml).toContain('>2<')
+    expect(fullHtml).toContain('>34<')
+    expect(fullHtml).not.toContain('traffic-pill-track')
+    expect(fullHtml).not.toContain('traffic-pill-distance')
 
-    const compactHtml = renderToStaticMarkup(createElement(TrafficLightPillView, { signal, compact: true }))
-    expect(compactHtml).toContain('traffic-pill traffic-yellow urgent compact')
-    expect(compactHtml).toContain('2s')
-    expect(compactHtml).not.toContain('150 m')
-    expect(compactHtml).not.toContain('traffic-pill-track')
+    const compactHtml = renderToStaticMarkup(
+      createElement(TrafficLightPillView, { signal: multiSignal, compact: true }),
+    )
+    expect(compactHtml).toContain('traffic-pill is-multi urgent compact')
+    expect(compactHtml).toContain('dir-left')
+    expect(compactHtml).toContain('dir-straight')
   })
 })
 
@@ -277,6 +301,37 @@ describe('NavGuidancePanelView unified top-left card & detached lane bar', () =>
     expect(html).toContain('nav-lane-card glass')
     expect(html).toContain('speed-camera-pill')
     expect(html).not.toContain('traffic-pill')
+
+    const withSignalHtml = renderToStaticMarkup(
+      createElement(NavGuidancePanelView, {
+        shown: {
+          key: '10:straight',
+          step: { kind: 'turn', maneuver: { node: 10, turn: 'straight', angle: 0, exit: null } },
+          distance: '11 km',
+          then: null,
+        },
+        leaving: null,
+        closing: false,
+        trip: sampleTrip,
+        activeLanes: null,
+        activeTurn: 'straight',
+        trafficLight: {
+          signals: [
+            { direction: 'left', showDirection: true, stateClass: 'traffic-red', countdown: 45, urgent: false },
+            { direction: 'straight', showDirection: true, stateClass: 'traffic-green', countdown: 22, urgent: false },
+          ],
+          multi: true,
+          urgent: false,
+        },
+        camera: null,
+        endingRoute: false,
+        busyFuel: false,
+        text: zhStrings,
+      }),
+    )
+    expect(withSignalHtml).toContain('nav-alert-pill nav-alert-traffic-light glass is-multi')
+    expect(withSignalHtml).toContain('dir-left')
+    expect(withSignalHtml).toContain('dir-straight')
   })
 
   it('locks the exit button on an active freight job and omits cross-day highlight when arriving same day', () => {

@@ -510,8 +510,10 @@ pub const SEMAPHORES_MAX: usize = 32;
 
 /// Standard through / general intersection traffic light.
 pub const SEMAPHORE_KIND_STANDARD: u8 = 0;
-/// Protected left-turn arrow signal (ATS left-turn models).
+/// Protected left-turn arrow signal (ATS/ETS2 left-turn models).
 pub const SEMAPHORE_KIND_LEFT_TURN: u8 = 1;
+/// Protected right-turn arrow signal (dedicated right-turn arrow models).
+pub const SEMAPHORE_KIND_RIGHT_TURN: u8 = 2;
 
 /// A traffic light semaphore in the world: its position (x, y, z in metres), orientation heading (turns 0..1,
 /// 0 = north/-z, turning west/-x), Prism3D state (0: Yellow/Amber, 1: Red, 2: Red+Amber, 3: Green, 4: Off),

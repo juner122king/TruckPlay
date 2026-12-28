@@ -1284,7 +1284,7 @@
   transition-duration: 900ms;
 }
 
-/* Compact unified on-map traffic light capsule: root marker stays unstyled in transform so MapLibre tracks 1:1. */
+/* Unified on-map intersection traffic light marker: root marker stays unstyled in transform so MapLibre tracks 1:1. */
 .traffic-light-badge {
   display: inline-flex;
   pointer-events: none;
@@ -1293,22 +1293,26 @@
   font-variant-numeric: tabular-nums;
 }
 
-.traffic-light-badge.traffic-green {
+.traffic-light-badge.traffic-green,
+.traffic-light-cell.traffic-green {
   --signal-accent: #34c759;
   --signal-text: #5ee394;
 }
 
-.traffic-light-badge.traffic-yellow {
+.traffic-light-badge.traffic-yellow,
+.traffic-light-cell.traffic-yellow {
   --signal-accent: #ff9f0a;
   --signal-text: #ffd426;
 }
 
-.traffic-light-badge.traffic-red {
+.traffic-light-badge.traffic-red,
+.traffic-light-cell.traffic-red {
   --signal-accent: #ff3b30;
   --signal-text: #ff6961;
 }
 
-.traffic-light-badge.traffic-red-amber {
+.traffic-light-badge.traffic-red-amber,
+.traffic-light-cell.traffic-red-amber {
   --signal-accent: #ff9f0a;
   --signal-text: #ffb340;
 }
@@ -1317,11 +1321,10 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 3px 9px 4px 5px;
+  height: 36px;
+  padding: 3px 4px;
   border-radius: 12px;
-  background: rgb(16 20 26 / 0.93);
+  background: rgb(16 20 26 / 0.94);
   border: 1.5px solid color-mix(in srgb, var(--signal-accent, #ffffff) 62%, rgb(255 255 255 / 0.22));
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.14),
@@ -1329,15 +1332,15 @@
   box-sizing: border-box;
 }
 
+.traffic-light-badge.is-multi .traffic-light-pin {
+  border-color: rgb(255 255 255 / 0.24);
+}
+
 .appearance-light .traffic-light-pin {
   background: rgb(20 24 30 / 0.94);
   box-shadow:
     0 0 0 2px rgb(255 255 255 / 0.94),
     0 4px 12px rgb(0 0 0 / 0.26);
-}
-
-.traffic-light-badge.no-timer .traffic-light-pin {
-  padding: 4px 6px;
 }
 
 .traffic-light-pin::after {
@@ -1353,8 +1356,40 @@
   transform: translateX(-50%) rotate(45deg);
 }
 
+.traffic-light-badge.is-multi .traffic-light-pin::after {
+  border-right-color: rgb(255 255 255 / 0.24);
+  border-bottom-color: rgb(255 255 255 / 0.24);
+}
+
 .appearance-light .traffic-light-pin::after {
   background: rgb(20 24 30 / 0.94);
+}
+
+.traffic-light-cell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 5px;
+  border-radius: 8px;
+  box-sizing: border-box;
+}
+
+.traffic-light-badge.is-multi .traffic-light-cell + .traffic-light-cell {
+  margin-left: 3px;
+  padding-left: 7px;
+}
+
+.traffic-light-badge.is-multi .traffic-light-cell + .traffic-light-cell::after {
+  content: '';
+  position: absolute;
+  left: -1.5px;
+  top: 4px;
+  bottom: 4px;
+  width: 1px;
+  background: rgb(255 255 255 / 0.16);
+  pointer-events: none;
 }
 
 .traffic-light-housing {
@@ -1363,11 +1398,11 @@
   align-items: center;
   justify-content: space-between;
   width: 14px;
-  height: 24px;
-  padding: 2px;
+  height: 26px;
+  padding: 2.5px 2px;
   border-radius: 7px;
-  background: rgb(0 0 0 / 0.65);
-  border: 1px solid rgb(255 255 255 / 0.16);
+  background: rgb(0 0 0 / 0.72);
+  border: 1px solid rgb(255 255 255 / 0.18);
   box-sizing: border-box;
   flex: none;
 }
@@ -1394,36 +1429,55 @@
   background-color: #163a24;
 }
 
-.traffic-green .lamp-green {
+.traffic-light-cell.traffic-green .lamp-green {
   background-color: #34c759;
   box-shadow: 0 0 6px rgb(52 199 89 / 0.9);
 }
 
-.traffic-yellow .lamp-yellow {
+.traffic-light-cell.traffic-yellow .lamp-yellow {
   background-color: #ff9f0a;
   box-shadow: 0 0 6px rgb(255 159 10 / 0.9);
 }
 
-.traffic-red .lamp-red {
+.traffic-light-cell.traffic-red .lamp-red {
   background-color: #ff3b30;
   box-shadow: 0 0 6px rgb(255 59 48 / 0.9);
 }
 
-.traffic-red-amber .lamp-red {
+.traffic-light-cell.traffic-red-amber .lamp-red {
   background-color: #ff3b30;
   box-shadow: 0 0 5px #ff3b30;
 }
 
-.traffic-red-amber .lamp-yellow {
+.traffic-light-cell.traffic-red-amber .lamp-yellow {
   background-color: #ff9f0a;
   box-shadow: 0 0 5px #ff9f0a;
 }
 
-.traffic-light-timer-box {
+.traffic-light-meta {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 1px;
   min-width: 18px;
+  line-height: 1;
+}
+
+.traffic-light-dir {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  height: 11px;
+  color: var(--signal-accent, #ffffff);
+  flex: none;
+}
+
+.traffic-dir-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 .traffic-light-timer {
@@ -1434,26 +1488,19 @@
   letter-spacing: -0.03em;
 }
 
-.traffic-light-progress {
-  position: absolute;
-  left: 7px;
-  right: 7px;
-  bottom: 1px;
-  height: 2px;
-  border-radius: 999px;
-  background: var(--signal-accent, #34c759);
-  transform-origin: left center;
-  opacity: 0.92;
+.traffic-light-cell.has-dir .traffic-light-timer {
+  font-size: 14px;
 }
 
-/* GPU-composited urgent glow pulses (opacity only — avoids per-frame box-shadow/border repaint). */
-.traffic-light-badge.urgent .traffic-light-pin::before {
+/* Per-cell GPU-composited urgent glow pulse (opacity only — avoids per-frame repaint and isolates urgent directions). */
+.traffic-light-cell.urgent::before {
   content: '';
   position: absolute;
-  inset: -2px;
-  border-radius: 13px;
+  inset: -1px;
+  border-radius: 9px;
   border: 1.5px solid var(--signal-accent, #ffffff);
-  box-shadow: 0 0 12px color-mix(in srgb, var(--signal-accent, #ffffff) 58%, transparent);
+  background: color-mix(in srgb, var(--signal-accent, #000000) 18%, transparent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--signal-accent, #ffffff) 48%, transparent);
   pointer-events: none;
   animation: gpu-urgent-pulse 900ms ease-in-out infinite;
 }
@@ -1468,15 +1515,13 @@
   }
 }
 
-/* Quantized HUD traffic light pill (TrafficLightPill.tsx): shared by guidance footer and free-drive capsule. */
+/* Quantized HUD traffic light pill (TrafficLightPill.tsx): shared by nav alerts, free-drive HUD, and dashboard guidance footer. */
 .traffic-pill {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 4px 10px 5px 7px;
-  border-radius: 999px;
-  overflow: clip;
+  padding: 3px 4px;
+  border-radius: 13px;
   background: rgb(8 18 22 / 0.62);
   border: 1px solid rgb(255 255 255 / 0.18);
   font-variant-numeric: tabular-nums;
@@ -1485,44 +1530,99 @@
 }
 
 .traffic-pill.compact {
-  padding: 3px 8px 3px 5px;
-  gap: 5px;
+  padding: 2px 3px;
+  border-radius: 10px;
 }
 
-.traffic-pill.traffic-green {
+.traffic-pill-cell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 5px;
+  border-radius: 9px;
+  flex: none;
+}
+
+.traffic-pill.compact .traffic-pill-cell {
+  gap: 3.5px;
+  padding: 1.5px 4px;
+  border-radius: 7px;
+}
+
+.traffic-pill.is-multi .traffic-pill-cell + .traffic-pill-cell {
+  margin-left: 3px;
+  padding-left: 7px;
+}
+
+.traffic-pill.is-multi .traffic-pill-cell + .traffic-pill-cell::after {
+  content: '';
+  position: absolute;
+  left: -1.5px;
+  top: 4px;
+  bottom: 4px;
+  width: 1px;
+  background: rgb(255 255 255 / 0.16);
+  pointer-events: none;
+}
+
+.traffic-pill.compact.is-multi .traffic-pill-cell + .traffic-pill-cell {
+  margin-left: 2px;
+  padding-left: 5px;
+}
+
+.traffic-pill-cell.traffic-green {
   --pill-accent: #34c759;
   --pill-text: #5ee394;
 }
 
-.traffic-pill.traffic-yellow {
+.traffic-pill-cell.traffic-yellow {
   --pill-accent: #ff9f0a;
   --pill-text: #ffd426;
 }
 
-.traffic-pill.traffic-red {
+.traffic-pill-cell.traffic-red {
   --pill-accent: #ff3b30;
   --pill-text: #ff6961;
 }
 
-.traffic-pill.traffic-red-amber {
+.traffic-pill-cell.traffic-red-amber {
   --pill-accent: #ff9f0a;
   --pill-text: #ffb340;
 }
 
-.traffic-pill-lamps {
+.traffic-pill-housing {
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
-  gap: 3px;
-  padding: 3px 4.5px;
-  border-radius: 999px;
-  background: rgb(0 0 0 / 0.54);
+  justify-content: space-between;
+  width: 14px;
+  height: 26px;
+  padding: 2.5px 2px;
+  border-radius: 7px;
+  background: rgb(14 18 24 / 0.88);
+  border: 1px solid rgb(255 255 255 / 0.16);
+  box-sizing: border-box;
+  flex: none;
+}
+
+.traffic-pill.compact .traffic-pill-housing {
+  width: 11.5px;
+  height: 21px;
+  padding: 2px 1.5px;
+  border-radius: 6px;
 }
 
 .traffic-pill-lamp {
-  width: 7px;
-  height: 7px;
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 50%;
   flex: none;
+}
+
+.traffic-pill.compact .traffic-pill-lamp {
+  width: 4.5px;
+  height: 4.5px;
 }
 
 .traffic-pill-lamp.lamp-red {
@@ -1537,68 +1637,80 @@
   background: #163a24;
 }
 
-.traffic-pill.traffic-green .traffic-pill-lamp.lamp-green {
+.traffic-pill-cell.traffic-green .traffic-pill-lamp.lamp-green {
   background: #34c759;
-  box-shadow: 0 0 7px rgb(52 199 89 / 0.9);
+  box-shadow: 0 0 6px rgb(52 199 89 / 0.9);
 }
 
-.traffic-pill.traffic-yellow .traffic-pill-lamp.lamp-yellow {
+.traffic-pill-cell.traffic-yellow .traffic-pill-lamp.lamp-yellow {
   background: #ff9f0a;
-  box-shadow: 0 0 7px rgb(255 159 10 / 0.9);
+  box-shadow: 0 0 6px rgb(255 159 10 / 0.9);
 }
 
-.traffic-pill.traffic-red .traffic-pill-lamp.lamp-red {
+.traffic-pill-cell.traffic-red .traffic-pill-lamp.lamp-red {
   background: #ff3b30;
-  box-shadow: 0 0 7px rgb(255 59 48 / 0.9);
+  box-shadow: 0 0 6px rgb(255 59 48 / 0.9);
 }
 
-.traffic-pill.traffic-red-amber .traffic-pill-lamp.lamp-red {
+.traffic-pill-cell.traffic-red-amber .traffic-pill-lamp.lamp-red {
   background: #ff3b30;
-  box-shadow: 0 0 6px #ff3b30;
+  box-shadow: 0 0 5px #ff3b30;
 }
 
-.traffic-pill.traffic-red-amber .traffic-pill-lamp.lamp-yellow {
+.traffic-pill-cell.traffic-red-amber .traffic-pill-lamp.lamp-yellow {
   background: #ff9f0a;
-  box-shadow: 0 0 6px #ff9f0a;
+  box-shadow: 0 0 5px #ff9f0a;
+}
+
+.traffic-pill-meta {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 18px;
+  line-height: 1;
+}
+
+.traffic-pill.compact .traffic-pill-meta {
+  min-width: 15px;
+}
+
+.traffic-pill-dir {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 11.5px;
+  height: 11.5px;
+  color: var(--pill-accent, #ffffff);
+  flex: none;
+}
+
+.traffic-pill.compact .traffic-pill-dir {
+  width: 9.5px;
+  height: 9.5px;
 }
 
 .traffic-pill-timer {
-  font-size: clamp(14px, calc(16px * var(--text-scale, 1)), 22px);
-  font-weight: 800;
+  font-size: clamp(15px, calc(17px * var(--text-scale, 1)), 22px);
+  font-weight: 850;
   color: var(--pill-text, #ffffff);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
+}
+
+.traffic-pill-cell.has-dir .traffic-pill-timer {
+  font-size: clamp(13px, calc(14.5px * var(--text-scale, 1)), 19px);
 }
 
 .traffic-pill.compact .traffic-pill-timer {
-  font-size: clamp(13px, calc(14px * var(--text-scale, 1)), 19px);
+  font-size: clamp(12.5px, calc(13.5px * var(--text-scale, 1)), 17px);
 }
 
-.traffic-pill-distance {
-  font-size: clamp(12px, calc(13.5px * var(--text-scale, 1)), 18px);
-  font-weight: 600;
-  color: rgb(255 255 255 / 0.74);
+.traffic-pill.compact .traffic-pill-cell.has-dir .traffic-pill-timer {
+  font-size: clamp(11px, calc(12px * var(--text-scale, 1)), 15px);
 }
 
-.traffic-pill-track {
-  position: absolute;
-  left: 9px;
-  right: 9px;
-  bottom: 0;
-  height: 2px;
-  border-radius: 999px;
-  background: rgb(255 255 255 / 0.14);
-  overflow: hidden;
-}
-
-.traffic-pill-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--pill-accent, #34c759);
-  transition: width 260ms linear;
-}
-
-.traffic-pill.urgent::before {
+.traffic-pill-cell.urgent::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -1850,12 +1962,28 @@
   color: rgb(20 22 26 / 0.68);
 }
 
-.appearance-light .free-drive-signal .traffic-pill.traffic-green {
+.appearance-light :is(.free-drive-signal, .nav-alert-traffic-light) .traffic-pill-cell.traffic-green {
+  --pill-accent: #15803d;
   --pill-text: #0e873d;
 }
 
-.appearance-light .free-drive-signal .traffic-pill.traffic-yellow {
+.appearance-light :is(.free-drive-signal, .nav-alert-traffic-light) .traffic-pill-cell.traffic-yellow,
+.appearance-light :is(.free-drive-signal, .nav-alert-traffic-light) .traffic-pill-cell.traffic-red-amber {
+  --pill-accent: #c46a00;
   --pill-text: #b26200;
+}
+
+.appearance-light :is(.free-drive-signal, .nav-alert-traffic-light) .traffic-pill-cell.traffic-red {
+  --pill-accent: #d12c22;
+  --pill-text: #d12c22;
+}
+
+.appearance-light
+  :is(.free-drive-signal, .nav-alert-traffic-light)
+  .traffic-pill.is-multi
+  .traffic-pill-cell
+  + .traffic-pill-cell::after {
+  background: rgb(15 23 42 / 0.14);
 }
 
 /* Upcoming speed-limit transition HUD pill (SpeedLimitPill.tsx) and map route markers (speedLimitMarkers.ts). */
@@ -1979,156 +2107,200 @@
   white-space: nowrap;
 }
 
+.speed-limit-pill.standalone {
+  position: relative;
+  gap: 7px;
+}
+
+.speed-limit-pill.standalone.has-progress {
+  padding-bottom: 8px;
+}
+
+.speed-limit-pill-progress-track {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 2px;
+  height: 2.5px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.16);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.speed-limit-pill-progress-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--pill-accent);
+  transform-origin: left center;
+  transition: transform 180ms linear;
+  will-change: transform;
+}
+
+/* Minimalist pure-road-sign map markers (speedLimitMarkers.ts):
+   floating road sign + minimalist bottom anchor pointer, no dark pill shell or side arrow. */
 .speed-limit-badge {
-  --limit-accent: #ff9f0a;
+  --sign-border: #e11d48;
+  --sign-ink: #111317;
+  --pointer-fill: #e11d48;
   display: inline-flex;
   pointer-events: none;
   user-select: none;
   z-index: 3;
 }
 
+.speed-limit-badge.american {
+  --sign-border: #181c22;
+  --pointer-fill: #181c22;
+}
+
 .speed-limit-badge.dir-up {
-  --limit-accent: #38bdf8;
+  --sign-border: #16a34a;
+  --sign-ink: #0f2e1d;
+  --pointer-fill: #16a34a;
+  z-index: 2;
 }
 
 .speed-limit-badge.overspeed {
-  --limit-accent: #ff3b30;
+  --sign-border: #dc2626;
+  --pointer-fill: #ff3b30;
+  z-index: 4;
+}
+
+.speed-limit-badge.american.overspeed {
+  --sign-border: #181c22;
+  --pointer-fill: #ff3b30;
 }
 
 .speed-limit-pin {
   position: relative;
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
-  gap: 4px;
-  height: 32px;
-  padding: 3px 6px 3px 5px;
-  border-radius: 11px;
-  background: rgb(16 20 26 / 0.93);
-  border: 1.5px solid color-mix(in srgb, var(--limit-accent) 68%, rgb(255 255 255 / 0.22));
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.14),
-    0 4px 12px rgb(0 0 0 / 0.45);
-  box-sizing: border-box;
+  gap: 0;
+  transform-origin: center bottom;
 }
 
-.appearance-light .speed-limit-pin {
-  background: rgb(20 24 30 / 0.94);
-  box-shadow:
-    0 0 0 2px rgb(255 255 255 / 0.94),
-    0 4px 12px rgb(0 0 0 / 0.26);
-}
-
-.speed-limit-pin::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  bottom: -5px;
-  width: 8px;
-  height: 8px;
-  background: rgb(16 20 26 / 0.94);
-  border-right: 1.5px solid color-mix(in srgb, var(--limit-accent) 68%, rgb(255 255 255 / 0.22));
-  border-bottom: 1.5px solid color-mix(in srgb, var(--limit-accent) 68%, rgb(255 255 255 / 0.22));
-  transform: translateX(-50%) rotate(45deg);
-}
-
-.appearance-light .speed-limit-pin::after {
-  background: rgb(20 24 30 / 0.94);
-}
-
-.speed-limit-badge.overspeed .speed-limit-pin::before {
-  content: '';
-  position: absolute;
-  inset: -2px;
-  border-radius: 12px;
-  border: 1.5px solid var(--limit-accent);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--limit-accent) 55%, transparent);
-  pointer-events: none;
-  animation: gpu-urgent-pulse 900ms ease-in-out infinite;
-}
-
-.speed-limit-pin-dir {
-  display: grid;
-  place-items: center;
-  width: 13px;
-  height: 13px;
-  color: var(--limit-accent);
-  flex: none;
-}
-
-.speed-limit-pin-dir svg {
-  width: 100%;
-  height: 100%;
+.speed-limit-badge.dir-up .speed-limit-pin {
+  transform: scale(0.82);
+  opacity: 0.88;
 }
 
 .speed-limit-pin-sign {
+  position: relative;
   display: inline-grid;
   place-items: center;
-  min-width: 23px;
-  height: 23px;
-  padding: 0 2px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 3px;
   border-radius: 50%;
   background: #ffffff;
-  border: 2.5px solid #e11d48;
-  color: #111317;
-  font-size: 11px;
+  border: 3px solid var(--sign-border);
+  color: var(--sign-ink);
+  font-size: 12px;
   font-weight: 850;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.04em;
   line-height: 1;
   box-sizing: border-box;
+  box-shadow:
+    0 0 0 1.5px rgb(255 255 255 / 0.9),
+    0 4px 12px rgb(0 0 0 / 0.44);
+}
+
+.appearance-light .speed-limit-pin-sign {
+  box-shadow:
+    0 0 0 1.5px rgb(255 255 255 / 0.96),
+    0 3px 10px rgb(0 0 0 / 0.28);
 }
 
 .speed-limit-badge.three-digits .speed-limit-pin-sign {
-  font-size: 9.5px;
-}
-
-.speed-limit-badge.dir-up .speed-limit-pin-sign {
-  border-color: #0284c7;
+  font-size: 10px;
 }
 
 .speed-limit-badge.american .speed-limit-pin-sign {
-  border-radius: 4px;
-  border: 1.5px solid #1f242c;
-  height: 21px;
-  min-width: 22px;
-  padding: 0 3px;
+  border-radius: 5px;
+  border: 2px solid var(--sign-border);
+  min-width: 26px;
+  height: 25px;
+  padding: 0 4px;
 }
 
-/* Full-screen navigation map only (.map-navigation): enlarge on-map markers uniformly to 42px height while
+.speed-limit-badge.dir-up .speed-limit-pin-sign {
+  box-shadow:
+    0 0 0 1.5px rgb(255 255 255 / 0.88),
+    0 3px 8px rgb(0 0 0 / 0.28);
+}
+
+.speed-limit-badge.overspeed .speed-limit-pin-sign::before {
+  content: '';
+  position: absolute;
+  inset: -4.5px;
+  border-radius: inherit;
+  border: 2px solid #ff3b30;
+  box-shadow:
+    0 0 0 2px rgb(255 59 48 / 0.24),
+    0 0 14px rgb(255 59 48 / 0.72);
+  pointer-events: none;
+  animation: gpu-urgent-pulse 900ms ease-in-out infinite;
+}
+
+.speed-limit-pin-pointer {
+  display: block;
+  width: 9px;
+  height: 6px;
+  margin-top: -1px;
+  background: var(--pointer-fill);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  filter: drop-shadow(0 2px 3px rgb(0 0 0 / 0.4));
+}
+
+.appearance-light .speed-limit-pin-pointer {
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.24));
+}
+
+/* Full-screen navigation map only (.map-navigation): enlarge on-map markers uniformly while
    keeping Dashboard small-tile markers compact. */
-.map-navigation :is(.traffic-light-pin, .speed-camera-pin, .speed-limit-pin) {
-  height: 42px;
+.map-navigation :is(.traffic-light-pin, .speed-camera-pin) {
+  height: 44px;
   border-radius: 14px;
 }
 
-.map-navigation :is(.traffic-light-pin, .speed-camera-pin, .speed-limit-pin)::after {
+.map-navigation :is(.traffic-light-pin, .speed-camera-pin)::after {
   bottom: -6px;
   width: 10px;
   height: 10px;
 }
 
-.map-navigation
-  :is(
-    .traffic-light-badge.urgent .traffic-light-pin,
-    .speed-camera-badge.overspeed .speed-camera-pin,
-    .speed-limit-badge.overspeed .speed-limit-pin
-  )::before {
+.map-navigation .speed-camera-badge.overspeed .speed-camera-pin::before {
   border-radius: 15px;
 }
 
 .map-navigation .traffic-light-pin {
-  gap: 7px;
-  padding: 4px 11px 5px 6px;
+  padding: 4px 5px;
 }
 
-.map-navigation .traffic-light-badge.no-timer .traffic-light-pin {
-  padding: 5px 7px;
+.map-navigation .traffic-light-cell {
+  gap: 6px;
+  padding: 0 6px;
+  border-radius: 10px;
+}
+
+.map-navigation .traffic-light-cell.urgent::before {
+  border-radius: 10px;
+}
+
+.map-navigation .traffic-light-badge.is-multi .traffic-light-cell + .traffic-light-cell {
+  margin-left: 4px;
+  padding-left: 9px;
 }
 
 .map-navigation .traffic-light-housing {
   width: 17px;
-  height: 30px;
-  padding: 2.5px;
+  height: 32px;
+  padding: 3px 2.5px;
   border-radius: 8.5px;
 }
 
@@ -2137,18 +2309,22 @@
   height: 7px;
 }
 
-.map-navigation .traffic-light-timer-box {
+.map-navigation .traffic-light-meta {
   min-width: 22px;
+  gap: 1.5px;
+}
+
+.map-navigation .traffic-light-dir {
+  width: 13px;
+  height: 13px;
 }
 
 .map-navigation .traffic-light-timer {
   font-size: 22px;
 }
 
-.map-navigation .traffic-light-progress {
-  left: 9px;
-  right: 9px;
-  height: 2.5px;
+.map-navigation .traffic-light-cell.has-dir .traffic-light-timer {
+  font-size: 17px;
 }
 
 .map-navigation .speed-camera-pin {
@@ -2169,50 +2345,29 @@
   font-size: 19px;
 }
 
-.map-navigation .speed-limit-pin {
-  gap: 5px;
-  padding: 4px 8px 4px 6px;
-}
-
-.map-navigation .speed-limit-pin-dir {
-  width: 16px;
-  height: 16px;
-}
-
 .map-navigation .speed-limit-pin-sign {
-  min-width: 30px;
-  height: 30px;
+  min-width: 38px;
+  height: 38px;
   padding: 0 3px;
-  border-width: 3px;
-  font-size: 14.5px;
+  border-width: 3.5px;
+  font-size: 16px;
 }
 
 .map-navigation .speed-limit-badge.three-digits .speed-limit-pin-sign {
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .map-navigation .speed-limit-badge.american .speed-limit-pin-sign {
-  border-radius: 5px;
-  border-width: 2px;
-  height: 27px;
-  min-width: 28px;
-  padding: 0 4px;
+  border-radius: 6px;
+  border-width: 2.5px;
+  height: 34px;
+  min-width: 36px;
+  padding: 0 5px;
 }
 
-.appearance-light .free-drive-signal .traffic-pill.traffic-red {
-  --pill-text: #d12c22;
-}
-
-.appearance-light .free-drive-signal .traffic-pill.traffic-red-amber {
-  --pill-text: #b26200;
-}
-
-.appearance-light .free-drive-signal .traffic-pill-distance {
-  color: rgb(20 22 26 / 0.68);
-}
-
-.appearance-light .free-drive-signal .traffic-pill-track {
-  background: rgb(0 0 0 / 0.12);
+.map-navigation .speed-limit-pin-pointer {
+  width: 11px;
+  height: 7px;
 }
 
 /* Navigation information hierarchy: highway-teal glass, compact banner proportions, recessed lane deck, quiet footer. */
@@ -2641,13 +2796,14 @@
   .guidance-step,
   .guidance-footer-slot,
   .guidance-then-slot,
-  .traffic-light-badge.urgent .traffic-light-pin::before,
-  .traffic-pill.urgent::before,
-  .traffic-pill-fill,
+  .traffic-light-cell.urgent::before,
+  .traffic-pill-cell.urgent::before,
   .speed-camera-badge.overspeed .speed-camera-pin::before,
   .speed-camera-pill.urgent::before,
-  .speed-limit-badge.overspeed .speed-limit-pin::before,
+  .speed-limit-badge.overspeed .speed-limit-pin-sign::before,
   .speed-limit-pill.urgent::before,
+  .nav-alert-speed-limit.is-urgent::before,
+  .speed-limit-pill-progress-fill,
   .free-drive-signal,
   .map-recentre-btn,
   .map-recentre-core {
@@ -4259,7 +4415,7 @@
   box-shadow: 0 0 8px color-mix(in oklab, var(--nav-accent) 65%, transparent);
 }
 
-/* Speed camera approach pill below main/lane card (traffic lights remain map-only) */
+/* Upcoming traffic light, speed limit, and speed camera alert pills below main/lane card */
 .nav-alerts-row {
   display: flex;
   flex-wrap: wrap;
@@ -4268,6 +4424,7 @@
 }
 
 .nav-alert-pill {
+  position: relative;
   padding: 5px 6px;
   border-radius: 999px;
   background: var(--nav-glass-bg);
@@ -4279,11 +4436,95 @@
   animation: guidance-open 280ms var(--motion-ease) both;
 }
 
+.nav-alert-speed-limit {
+  --speed-alert-accent: #ff9f0a;
+  border-color: color-mix(in srgb, var(--speed-alert-accent) 44%, var(--nav-glass-border));
+  transition:
+    background 220ms ease,
+    border-color 220ms ease,
+    box-shadow 220ms ease;
+}
+
+.nav-alert-speed-limit.is-overspeed {
+  --speed-alert-accent: #ff3b30;
+  background: linear-gradient(135deg, rgb(255 59 48 / 0.22) 0%, rgb(185 28 28 / 0.14) 100%), var(--nav-glass-bg);
+  border-color: rgb(255 69 58 / 0.62);
+  box-shadow:
+    inset 0 1px 0 rgb(255 180 175 / 0.22),
+    0 6px 20px rgb(255 59 48 / 0.24),
+    var(--nav-shadow);
+}
+
+.nav-alert-speed-limit.is-urgent {
+  background: linear-gradient(135deg, rgb(255 59 48 / 0.3) 0%, rgb(185 28 28 / 0.22) 100%), var(--nav-glass-bg);
+  border-color: rgb(255 69 58 / 0.85);
+}
+
+.nav-alert-speed-limit.is-urgent::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: 1.5px solid rgb(255 95 86 / 0.92);
+  box-shadow: 0 0 14px rgb(255 59 48 / 0.45);
+  pointer-events: none;
+  animation: gpu-urgent-pulse 900ms ease-in-out infinite;
+}
+
+.nav-alert-traffic-light,
+.free-drive-traffic-light {
+  border-radius: 15px;
+}
+
+.nav-alert-pill .traffic-pill,
 .nav-alert-pill .speed-camera-pill,
 .nav-alert-pill .speed-limit-pill {
   background: transparent;
   border-color: transparent;
   padding: 3px 9px 4px 7px;
+}
+
+.nav-alert-pill .traffic-pill,
+.free-drive-signal .traffic-pill {
+  padding: 1px 3px;
+}
+
+.map-navigation :is(.nav-alert-pill, .free-drive-signal) .traffic-pill {
+  padding: 2px 4px;
+}
+
+.map-navigation :is(.nav-alert-pill, .free-drive-signal) .traffic-pill-cell {
+  gap: 6px;
+  padding: 2px 6px;
+}
+
+.map-navigation :is(.nav-alert-pill, .free-drive-signal) .traffic-pill-housing {
+  width: 16px;
+  height: 30px;
+  padding: 2.5px 2px;
+  border-radius: 8px;
+}
+
+.map-navigation :is(.nav-alert-pill, .free-drive-signal) .traffic-pill-lamp {
+  width: 6.5px;
+  height: 6.5px;
+}
+
+.map-navigation :is(.nav-alert-pill, .free-drive-signal) .traffic-pill-dir {
+  width: 13px;
+  height: 13px;
+}
+
+.map-navigation :is(.nav-alert-pill, .free-drive-signal) .traffic-pill-timer {
+  font-size: clamp(17px, calc(20px * var(--text-scale, 1)), 25px);
+}
+
+.map-navigation :is(.nav-alert-pill, .free-drive-signal) .traffic-pill-cell.has-dir .traffic-pill-timer {
+  font-size: clamp(14.5px, calc(16.5px * var(--text-scale, 1)), 21px);
+}
+
+.nav-alert-speed-limit .speed-limit-pill.urgent::before {
+  display: none;
 }
 
 /* Full-screen navigation HUD alert pills: +20% scale while Dashboard compact pills remain untouched. */
@@ -4298,6 +4539,17 @@
 .map-navigation :is(.nav-alert-pill, .free-drive-signal) .speed-limit-pill {
   gap: 7px;
   padding: 4px 11px 4px 9px;
+}
+
+.map-navigation .nav-alert-speed-limit .speed-limit-pill.has-progress {
+  padding: 4px 12px 9px 10px;
+}
+
+.map-navigation .nav-alert-speed-limit .speed-limit-pill-progress-track {
+  left: 16px;
+  right: 16px;
+  bottom: 2px;
+  height: 2.5px;
 }
 
 .map-navigation :is(.nav-alert-pill, .free-drive-signal) .speed-camera-pill {
@@ -4349,6 +4601,31 @@
   font-size: clamp(14px, calc(16px * var(--text-scale, 1)), 20px);
 }
 
+.appearance-light .nav-alert-speed-limit {
+  --speed-alert-accent: #c46a00;
+  border-color: rgb(196 106 0 / 0.34);
+}
+
+.appearance-light .nav-alert-speed-limit.is-overspeed {
+  --speed-alert-accent: #d12c22;
+  background: linear-gradient(135deg, rgb(220 38 38 / 0.14) 0%, rgb(220 38 38 / 0.08) 100%), var(--nav-glass-bg);
+  border-color: rgb(209 44 34 / 0.56);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.7),
+    0 5px 16px rgb(209 44 34 / 0.16),
+    var(--nav-shadow);
+}
+
+.appearance-light .nav-alert-speed-limit.is-urgent {
+  background: linear-gradient(135deg, rgb(220 38 38 / 0.2) 0%, rgb(220 38 38 / 0.12) 100%), var(--nav-glass-bg);
+  border-color: rgb(209 44 34 / 0.78);
+}
+
+.appearance-light .nav-alert-speed-limit.is-urgent::before {
+  border-color: rgb(209 44 34 / 0.84);
+  box-shadow: 0 0 12px rgb(209 44 34 / 0.32);
+}
+
 .appearance-light .nav-alert-pill .speed-limit-pill {
   --pill-accent: #c46a00;
 }
@@ -4359,6 +4636,10 @@
 
 .appearance-light .nav-alert-pill .speed-limit-pill.overspeed {
   --pill-accent: #d12c22;
+}
+
+.appearance-light .nav-alert-pill .speed-limit-pill-progress-track {
+  background: rgb(15 45 55 / 0.14);
 }
 
 .appearance-light .nav-alert-pill .speed-limit-pill-label {

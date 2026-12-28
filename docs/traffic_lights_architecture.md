@@ -125,7 +125,9 @@ $$\text{world\_z} = \text{sector\_z} \times 512.0 + \text{z\_offset}$$
 
 此外，插件还会安全读取 `[actor + 0xc0] -> +0x38`（`tr_semaphore_model_u::model_desc`，指向 C 字符串的 `prism::string_t`）：
 * 忽略 `ctrl_ptr == NULL` 的独立道闸/栏杆以及模型路径属于铁路道口、收费站、活动桥、栏杆的 actor；
-* 将美式保护左转专用灯（`us_left_turn`、`us_left_single`、`us_cross_triple_turn`、`us_cross_left_column`）标记为 `kind = 1`，其余常规信号灯（含实际绑定直行相位的悬臂左侧灯 `us_left_light`）为 `kind = 0`。
+* 将保护左转专用灯（`us_left_turn`、`us_left_single`、`us_cross_triple_turn`、`us_cross_left_column`、`left_turn`、`turn_left`、`arrow_left`）标记为 `kind = 1`；
+* 将保护右转专用灯（`us_right_turn`、`us_right_single`、`right_turn`、`turn_right`、`arrow_right`）标记为 `kind = 2`；
+* 其余常规信号灯（含实际绑定直行相位的悬臂左侧/右侧灯 `us_left_light`、`us_right_light` 与欧卡路侧灯杆 `city_left_*` / `city_right_*`）为 `kind = 0`。
 
 ---
 
@@ -150,6 +152,7 @@ SCS Prism3D 采用典型的欧洲时序循环：**黄 $\to$ 红 $\to$ 红黄 $\t
 pub const SEMAPHORES_MAX: usize = 32;
 pub const SEMAPHORE_KIND_STANDARD: u8 = 0;
 pub const SEMAPHORE_KIND_LEFT_TURN: u8 = 1;
+pub const SEMAPHORE_KIND_RIGHT_TURN: u8 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,7 +162,7 @@ pub struct Semaphore {
     pub z: f64,
     pub heading: f32,
     pub state: u8,
-    pub kind: u8,       // 0 = 标准信号灯, 1 = 美式保护左转专用灯
+    pub kind: u8,       // 0 = 标准信号灯, 1 = 保护左转专用灯, 2 = 保护右转专用灯
     pub countdown: f32, // 当前剩余秒数 (f32)
     pub duration: f32,  // 当前相位总时长 (f32)
 }
@@ -182,13 +185,13 @@ pub struct SemaphoresBlock {
 
 ## 四、 车机前端处理与渲染算法
 
-### 1. 核心需求：全屏同时仅展示 1 个最近信号灯
-一个标准十字路口通常存在 4~8 组灯杆（主路、辅路、左转专用、对向车道）。若全屏渲染，地图上会密密麻麻布满小黄点，严重干扰驾驶员操作。
-**交互原则**：作为专业车载导航，任何时刻全屏**仅高亮显示即将到达的前方路口信号灯**。
+### 1. 核心需求：单路口多方向分相展示（左转 / 直行 / 右转）
+一个标准十字路口通常存在 4~8 组灯杆（本向直行、本向左转专用、对向车道、横向支路）。
+**交互原则**：仅锁定即将到达的**当前驶入路口**（全图保持 1 枚复合 Marker，屏蔽横向支路与对向灯），但在该路口内部按真实存在的独立方向信号（`left` / `straight` / `right`）分别展示拟真三孔灯箱、方向箭头与实时倒计时，避免单灯掩盖分相读秒。
 
 ---
 
-### 2. 朝向对齐与转向意图感知筛选算法 ([`trafficLights.ts`](ui/src/cabin/maps/trafficLights.ts))
+### 2. 朝向对齐与多方向分相聚类算法 ([`semaphores.ts`](ui/src/shared/semaphores.ts), [`trafficLightData.ts`](ui/src/cabin/maps/trafficLightData.ts))
 利用卡车航向角或导航路线驶入段切向 `(ux, uz)` 以及信号灯朝向 `heading`（0..1 圈，0 为朝北 `-z`，向西 `-x` 递增），还原信号灯朝向向量 `(sx, sz)` 并计算夹角点积 `dot = ux * sx + uz * sz`：
 
 * **朝向过滤与分层**：
@@ -197,32 +200,32 @@ pub struct SemaphoresBlock {
 * **几何走廊、停车线射线与转弯远端灯投影**：
   * 导航模式前向范围 `-5m..350m`，自由驾驶 `-5m..220m`（侧向锥斜率 `0.60`，兼容宽路口停车线外侧直行灯）；侧向容差扩展至 `22m` 以覆盖美式多车道宽路口远端路肩灯柱，路口纵深容差 `85m` 以覆盖 20m 中央隔离带高速十字路口；
   * 当导航路线在路口顶点发生明显转向（> 35°）时，允许沿驶入段延伸最多 `58m` 捕获对侧远端同向信号灯；当车辆已越过入口节点停在停车线等待转向时，额外以车头朝向射线（最远 `72m`）捕获正前方远端灯柱，避免丢失本向灯后错抓出口横街直行灯。
-* **同向聚类与左转专用灯区分**：
-  * 先以最近候选锚定本向驶入方向，仅在同一驶入方向（`dot >= 0.75`）且距离在 `minDist + 40m` 内的信号灯之间聚类，依次按：① 精对齐（`align >= 0.90` 优于同柱斜挂辅灯）、② 转向意图与 `kind` 匹配（导航左转或自由驾驶打左转向灯时优先 `kind = 1`，直行/右转优先 `kind = 0`）、③ 综合距离（`dist + lateral * 0.25`）选出唯一信号灯。
+* **多方向分相聚类 (`selectIntersectionLights`)**：
+  * 先以最近候选锚定本向驶入方向，仅在同一驶入方向（`dot >= 0.75`）且距离在 `minDist + 40m` 内的信号灯之间聚类；
+  * 按 `kind`（`left` / `straight` / `right`）分别择优选出每个真实存在的方向信号（优先精对齐 `align >= 0.90`，再按 `dist + lateral * 0.25` 排序），自左向右输出 `1..3` 个信号槽位；
+  * 同时保留 `primary`（结合路线转向意图或左右转向灯匹配的主信号），供 3D 仪表停止线着色与红灯刹车提醒 (`evaluateRedLightBrakeHint`) 使用。
 
 ---
 
-### 3. UI 视觉规范（高德 / 苹果拟物风格）
+### 3. UI 视觉规范（拟真三孔灯箱并排 · 极简等权）
 
 ```
-        ┌─────┐  ┌───┐
-        │ 10  │  │ ● │ ── 红灯 (12px, 熄灭暗红, 点亮发光)
-        └─────┘  │ ● │ ── 黄灯 (12px, 熄灭暗黄, 点亮发光)
-  变色读秒框      │ ● │ ── 绿灯 (12px, 熄灭暗绿, 点亮发光)
-  (44×38px)      └───┘
-                3孔黑底白边灯柱 (25×58px, 3px白边)
+  多相位路口（如左转 + 直行）：           单相位通用路口：
+  ┌──────────┬──────────┐              ┌──────────┐
+  │ ┌─┐  ←   │ ┌─┐  ↑   │              │ ┌─┐      │
+  │ │●│      │ │○│      │              │ │●│  41  │
+  │ │○│  55  │ │○│  41  │              │ │○│      │
+  │ │○│      │ │●│      │              │ │○│      │
+  │ └─┘      │ └─┘      │              │ └─┘      │
+  └──────────┴──────────┘              └──────────┘
 ```
 
-1. **立式 3 孔灯柱（`traffic-light-housing`）**：
-   * 尺寸：`25px × 58px`，圆角 `13px`。
-   * 外边框：`3px solid #ffffff`，内衬 `#181b20` 深黑灰底板。
-   * 3 颗 `12px` 灯孔：点亮时具有 `16px` 半径的双层霓虹发光晕眩（Glow）。
-2. **独立倒计时牌（`traffic-light-timer-box`）**：
-   * 尺寸：`44px × 38px`，圆角 `9px`。
-   * 边框变色：与当前激活灯光颜色严格同步（绿灯亮则为绿色发光边框，红灯亮则为红色发光边框）。
-   * 倒计时文字：`23px` 超粗（`font-weight: 900`）纯白数字，带轻微字符阴影。
-3. **左上角导航指引卡（`GuidanceCard.tsx`）**：
-   * 在转向距离（如 `0.7 mi`）旁呈现大号气泡（`16px` 光点 + `26px` 大倒计时读秒）。
+1. **拟真三孔灯箱并排**：每个方向格均包含独立红/黄/绿三孔灯箱、方向箭头（分相或专用转向灯时显示；单相位通用路口省略箭头）与等宽粗体读秒；所有存在方向等权显示，不显示进度条与米数距离，仅各自独立触发 `≤3s` 紧迫脉冲。
+2. **全量界面同步**：
+   * 地图路口复合 Marker（`trafficLights.ts`）：单路口 1 枚复合 Marker，锚定同向灯组几何中心；
+   * 全屏地图左上角 HUD（`NavGuidancePanel.tsx` `.nav-alerts-row` / `MapView.tsx` `.free-drive-alerts`）；
+   * 仪表盘指引卡紧凑版（`GuidanceCard.tsx` + `TrafficLightPill.tsx`）；
+   * 独立 Cluster 3D 仪表（`AssistCanvas.tsx`）：多相位路口以横臂龙门并排渲染各方向三孔灯箱、方向箭头与读秒。
 
 ---
 

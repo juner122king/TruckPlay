@@ -154,7 +154,13 @@ describe('SpeedCameraPill', () => {
     const footerHtml = renderToStaticMarkup(
       createElement(GuidanceFooterView, {
         thenStep: { kind: 'arrive' },
-        signal: { stateClass: 'traffic-red', countdown: 8, distanceText: '120 m', progressPct: 50, urgent: false },
+        signal: {
+          signals: [
+            { direction: 'straight', showDirection: false, stateClass: 'traffic-red', countdown: 8, urgent: false },
+          ],
+          multi: false,
+          urgent: false,
+        },
         camera: snap,
         closing: false,
         variant: 'banner',

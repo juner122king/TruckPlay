@@ -13,9 +13,11 @@ import { OverviewStopsCard } from '../maps/OverviewStopsCard'
 import { RoadMap } from '../maps/RoadMap'
 import { SpeedCameraPillView } from '../maps/SpeedCameraPill'
 import { SpeedDisplay } from '../maps/SpeedDisplay'
+import { TrafficLightPillView } from '../maps/TrafficLightPill'
 import { TripBar } from '../maps/TripBar'
 import { useLaneHint } from '../maps/useLaneHint'
 import { useUpcomingSpeedCamera } from '../maps/useSpeedCamera'
+import { useUpcomingTrafficLight } from '../maps/useTrafficLight'
 import { useCabin, useLive } from '../state/store'
 import { useText } from '../state/text'
 import './map.css'
@@ -155,7 +157,7 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
 /**
  * Coordinates the top-left standalone Maps HUD:
  * - Active route / guidance / lane hint: renders the unified NavGuidancePanel.
- * - Free-driving cruise: shows only fixed speed-camera approach alerts (traffic lights stay on the map canvas).
+ * - Free-driving cruise: shows upcoming multi-direction traffic light and fixed speed-camera approach alerts.
  */
 function NavigationOverlay({ hasRoute, onNotify }: { hasRoute: boolean; onNotify?: (message: string) => void }) {
   const hasGuidance = useLive((state) => guidanceFor(state) !== null)
@@ -166,13 +168,21 @@ function NavigationOverlay({ hasRoute, onNotify }: { hasRoute: boolean; onNotify
 
 function FreeDriveAlerts() {
   const text = useText()
+  const trafficLight = useUpcomingTrafficLight()
   const camera = useUpcomingSpeedCamera()
-  if (!camera) return null
+  if (!trafficLight && !camera) return null
   return (
     <div className="free-drive-alerts">
-      <div className="free-drive-signal free-drive-camera glass">
-        <SpeedCameraPillView camera={camera} label={text.speedCamera} standalone />
-      </div>
+      {trafficLight && (
+        <div className={`free-drive-signal free-drive-traffic-light glass${trafficLight.multi ? ' is-multi' : ''}`}>
+          <TrafficLightPillView signal={trafficLight} standalone />
+        </div>
+      )}
+      {camera && (
+        <div className="free-drive-signal free-drive-camera glass">
+          <SpeedCameraPillView camera={camera} label={text.speedCamera} standalone />
+        </div>
+      )}
     </div>
   )
 }
