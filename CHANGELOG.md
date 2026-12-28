@@ -3,9 +3,10 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
-## 1.7.2 (2026-12-27)
-- **修复精简/自动模式下密集城区地图背景建筑闪烁与高 CPU 占用**：优化建筑网格模型缓存淘汰机制，淘汰时保留当前视野内正在渲染的模型并修正新加载模型的最近使用标记，彻底消除欧卡 2 密集城区（如鲁尔区）模型数超过精简上限时的无限重下、显存重建与画面闪烁问题。
-- Fixed map background building flickering and high CPU spikes in dense ETS2 cities under Lite/Auto mode by protecting in-view building mesh models from LRU eviction and initializing newly loaded models' usage frame, eliminating continuous re-fetch and GPU buffer thrashing.
+## 1.7.2 (2026-12-28)
+- **多方向路口红绿灯升级（支持右转箭头）**：全新支持将路口信号灯拆分为左转、直行、右转三组独立三灯灯组，并同步显示在导航提示栏、地图路口标记及数字仪表盘 3D 驾驶辅助视野的信号灯龙门架上；同步优化前方限速变化识别与地图配色细节。
+- **修复密集城区背景建筑闪烁与高占用问题**：修复精简与自动模式下进入欧卡 2 密集城区时，背景建筑反复闪烁及占用偏高的问题，城区画面更稳定流畅。
+- Upgraded intersection traffic lights to display **multi-direction left, straight, and right-turn signals** with realistic 3-lamp housings across the navigation HUD, map markers, and Digital Instrument Cluster 3D gantry view, alongside refined upcoming speed limit detection and map styling; and fixed background building flickering and high CPU usage in dense cities under Lite/Auto mode.
 
 ## 1.7.1 (2026-12-25)
 - **地图标注与兴趣点全面精简优化**：仅在有专属名称的地点（货场公司、经销商、渡轮与火车站）显示文字标签，加油站、休息区、维修站等常见服务点改为更紧凑的纯图标徽章，并区分休息区与加油站配色；优化道路编号牌与城市名称的分级显示和自动避让，街道近景下更清爽不杂乱。
