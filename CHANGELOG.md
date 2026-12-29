@@ -3,6 +3,10 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.7.3 (2026-12-29)
+- **大幅缩减安装包与程序体积**：移除安装包内重复打包的界面资源、优化内置壁纸体积与程序打包压缩策略，下载与更新更快、占用磁盘空间更小。
+- Significantly reduced installer and application size by eliminating duplicated UI resources, optimizing built-in wallpaper size, and improving release packaging compression for faster downloads and updates.
+
 ## 1.7.2 (2026-12-28)
 - **多方向路口红绿灯升级（支持右转箭头）**：全新支持将路口信号灯拆分为左转、直行、右转三组独立三灯灯组，并同步显示在导航提示栏、地图路口标记及数字仪表盘 3D 驾驶辅助视野的信号灯龙门架上；同步优化前方限速变化识别与地图配色细节。
 - **修复密集城区背景建筑闪烁与高占用问题**：修复精简与自动模式下进入欧卡 2 密集城区时，背景建筑反复闪烁及占用偏高的问题，城区画面更稳定流畅。
