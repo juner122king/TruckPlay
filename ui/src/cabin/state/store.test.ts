@@ -29,7 +29,13 @@ describe('the saved Settings choices', () => {
     )
     const { useCabin } = await import('./store')
     expect(useCabin.getState().hours24).toBe(false)
-    expect(useCabin.getState().dashboardWidgets).toEqual({ nowPlaying: false, destination: true, weather: false })
+    expect(useCabin.getState().dashboardWidgets).toEqual({
+      nowPlaying: false,
+      destination: true,
+      vehicle: true,
+      weather: false,
+      quickStops: true,
+    })
     expect(useCabin.getState().albumArt).toBe(false)
   })
 
@@ -39,14 +45,26 @@ describe('the saved Settings choices', () => {
       savedStorage({ dashboardWidgets: { weather: false, nowPlaying: 'no' }, albumArt: 'off' }),
     )
     const { useCabin } = await import('./store')
-    expect(useCabin.getState().dashboardWidgets).toEqual({ nowPlaying: true, destination: true, weather: false })
+    expect(useCabin.getState().dashboardWidgets).toEqual({
+      nowPlaying: true,
+      destination: true,
+      vehicle: true,
+      weather: false,
+      quickStops: true,
+    })
     expect(useCabin.getState().albumArt).toBe(true)
   })
 
   it('are all on when nothing was saved (an earlier WestPlay)', async () => {
     vi.stubGlobal('localStorage', savedStorage({ appearanceMode: 'dark' }))
     const { useCabin } = await import('./store')
-    expect(useCabin.getState().dashboardWidgets).toEqual({ nowPlaying: true, destination: true, weather: true })
+    expect(useCabin.getState().dashboardWidgets).toEqual({
+      nowPlaying: true,
+      destination: true,
+      vehicle: true,
+      weather: true,
+      quickStops: true,
+    })
     expect(useCabin.getState().albumArt).toBe(true)
     expect(useCabin.getState().hours24).toBe(true)
     expect(useCabin.getState().appearanceMode).toBe('dark')
@@ -118,6 +136,28 @@ describe('the saved Settings choices', () => {
     expect(homeLayout.density).toBe('compact')
     expect(homeLayout.showLabels).toBe(false)
     expect(sidebarPinnedApps).toEqual(['netease', 'freight'])
+  })
+
+  it('restores and sanitizes custom dashboardLayout preferences', async () => {
+    vi.stubGlobal(
+      'localStorage',
+      savedStorage(
+        {
+          dashboardLayout: {
+            order: ['quickStops', 'bogus', 'vehicle', 'quickStops'],
+            side: 'left',
+            elevateAlerts: false,
+          },
+        },
+        3,
+      ),
+    )
+    const { useCabin } = await import('./store')
+    expect(useCabin.getState().dashboardLayout).toEqual({
+      order: ['quickStops', 'vehicle', 'nowPlaying', 'destination', 'weather'],
+      side: 'left',
+      elevateAlerts: false,
+    })
   })
 })
 

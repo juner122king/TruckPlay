@@ -20,12 +20,13 @@ import {
   timeframeStart,
   useSafari,
 } from '../safari/safari'
-import { DASHBOARD_WIDGETS, type DashboardWidget, useCabin, useLive } from '../../state/store'
+import { DASHBOARD_WIDGETS, useCabin, useLive } from '../../state/store'
 import { useSimulation } from '../../state/simulation'
 import { MAP_UI_SIZES, MAP_ZOOM_INTENSITIES } from '../../maps/camera'
 import { useText } from '../../state/text'
 import { TEXT_SIZES } from '../../state/textSize'
 import { CheckRow, Group, NavRow, Page, SwitchRow } from './components'
+import { DashboardSettingsPage } from './DashboardSettingsPage'
 import { HomeLayoutPage } from './HomeLayoutPage'
 import { SidebarSettingsPage } from './SidebarSettingsPage'
 import {
@@ -139,7 +140,7 @@ function PageContent({ page }: { page: SettingsPage }) {
     case 'wallpaper':
       return <WallpaperPage />
     case 'dashboard':
-      return <DashboardPage />
+      return <DashboardSettingsPage />
     case 'nowPlaying':
       return <NowPlayingPage />
     case 'sound':
@@ -186,12 +187,14 @@ function SettingsCategoryGroups({ mode, activeSection }: { mode: 'master' | 'lis
   const mapZoomIntensity = useCabin((state) => state.mapZoomIntensity)
   const dnd = useSimulation((state) => state.dnd)
   const homeLayout = useCabin((state) => state.homeLayout)
+  const dashboardWidgets = useCabin((state) => state.dashboardWidgets)
   const pinnedSidebar = useCabin((state) => state.sidebarPinnedApps)
   const equalizerCustom = useCabin((state) => state.equalizerCustom)
   const hours24 = useCabin((state) => state.hours24)
 
   const visibleCount = visibleHomeApps(homeLayout).length
   const totalCount = RELEASED_APP_IDS.length
+  const enabledDashboardCount = DASHBOARD_WIDGETS.filter((id) => dashboardWidgets[id]).length
   const isMaster = mode === 'master'
   const pick = (section: TopSettingsPage) => (isMaster ? selectSection(section) : open(section))
   const isSelected = (section: TopSettingsPage) => isMaster && activeSection === section
@@ -244,6 +247,7 @@ function SettingsCategoryGroups({ mode, activeSection }: { mode: 'master' | 'lis
           tile="var(--apple-indigo)"
           icon={<DashboardGlyph />}
           label={text.settings.dashboard}
+          value={text.settings.dashboardLayout.enabledCount(enabledDashboardCount, DASHBOARD_WIDGETS.length)}
           selected={isSelected('dashboard')}
           compactChevron={!isMaster}
           onOpen={() => pick('dashboard')}
@@ -721,33 +725,6 @@ function WallpaperThumbnail({ src }: { src: string }) {
 
 /** Twice a thumbnail's width on the screen, so it stays sharp. */
 const THUMBNAIL_WIDTH = 600
-
-/** Which widgets the Dashboard shows (turn-by-turn always does while there's a route), and whether its map fills
- * it while driving (dashboard/idle.ts). */
-function DashboardPage() {
-  const text = useText()
-  const widgets = useCabin((state) => state.dashboardWidgets)
-  const setWidget = useCabin((state) => state.setDashboardWidget)
-  const mapGrows = useCabin((state) => state.mapGrows)
-  const setMapGrows = useCabin((state) => state.setMapGrows)
-  const names: Record<DashboardWidget, string> = {
-    nowPlaying: text.nowPlaying,
-    destination: text.destination,
-    weather: text.apps.weather,
-  }
-  return (
-    <Page title={text.settings.dashboard}>
-      <Group header={text.settings.widgets}>
-        {DASHBOARD_WIDGETS.map((widget) => (
-          <SwitchRow key={widget} label={names[widget]} on={widgets[widget]} onToggle={(on) => setWidget(widget, on)} />
-        ))}
-      </Group>
-      <Group footer={text.settings.mapWhileDrivingFooter}>
-        <SwitchRow label={text.settings.mapWhileDriving} on={mapGrows} onToggle={setMapGrows} />
-      </Group>
-    </Page>
-  )
-}
 
 /** The album art on Now Playing and in Music. */
 function NowPlayingPage() {

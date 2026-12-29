@@ -96,6 +96,17 @@ import { DEFAULT_WALLPAPER_ID } from '../wallpapers'
 import { type AppId, isReleasedApp } from './apps'
 import type { AppearanceMode } from './appearance'
 import {
+  ALL_DASHBOARD_WIDGETS,
+  type DashboardLayout,
+  type DashboardWidget,
+  type DashboardWidgetSide,
+  DEFAULT_DASHBOARD_LAYOUT,
+  moveDashboardWidget as moveDashboardWidgetInLayout,
+  normalizeDashboardLayout,
+  normalizeDashboardWidgets,
+  stepDashboardWidget as stepDashboardWidgetInLayout,
+} from './dashboardLayout'
+import {
   DEFAULT_HOME_LAYOUT,
   type HomeDensity,
   type HomeLayout,
@@ -127,10 +138,14 @@ import { languageOf, stringsFor } from './strings'
 import { clockStyleFor, resetSimulationTracker, type SuppressOptions, useSimulation } from './simulation'
 import { receiveGameActionAnswer, resetPhoneTracker, usePhone } from './phone'
 
-/** The Dashboard's widgets the player can turn off (turn-by-turn always shows while there's a route). */
-export type DashboardWidget = 'nowPlaying' | 'destination' | 'weather'
-
-export const DASHBOARD_WIDGETS: readonly DashboardWidget[] = ['nowPlaying', 'destination', 'weather']
+export {
+  ALL_DASHBOARD_WIDGETS,
+  DASHBOARD_WIDGETS,
+  type DashboardLayout,
+  type DashboardWidget,
+  type DashboardWidgetSide,
+  DEFAULT_DASHBOARD_LAYOUT,
+} from './dashboardLayout'
 
 /**
  * Cabin state that the UI renders from. Telemetry lives in its own store (`useLive`) because it updates
@@ -142,8 +157,10 @@ interface CabinState {
   sidebarPinnedApps: AppId[]
   appearanceMode: AppearanceMode
   wallpaperId: string
-  /** The Dashboard's widgets shown (Settings, Dashboard). */
+  /** The Dashboard's widgets shown (Settings › Dashboard). */
   dashboardWidgets: Record<DashboardWidget, boolean>
+  /** Priority order, side placement, and alert elevation for the Dashboard widget column. */
+  dashboardLayout: DashboardLayout
   /** Album art on Now Playing and in Music (Settings, Now Playing): off, a plain note instead. */
   albumArt: boolean
   /** The Dashboard's map filling it while driving, the screen left alone (Settings › Dashboard; owner
@@ -201,6 +218,11 @@ interface CabinState {
   setAppearanceMode(mode: AppearanceMode): void
   setWallpaper(id: string): void
   setDashboardWidget(widget: DashboardWidget, shown: boolean): void
+  moveDashboardWidget(widget: DashboardWidget, toIndex: number): void
+  stepDashboardWidget(widget: DashboardWidget, delta: -1 | 1): void
+  setDashboardSide(side: DashboardWidgetSide): void
+  setDashboardElevateAlerts(on: boolean): void
+  resetDashboardLayout(): void
   setAlbumArt(shown: boolean): void
   setMapGrows(on: boolean): void
   setMapAutoZoom(on: boolean): void
@@ -238,6 +260,7 @@ type Persisted = Pick<
   | 'appearanceMode'
   | 'wallpaperId'
   | 'dashboardWidgets'
+  | 'dashboardLayout'
   | 'albumArt'
   | 'mapGrows'
   | 'mapAutoZoom'
@@ -249,8 +272,6 @@ type Persisted = Pick<
   | 'brightness'
 >
 
-const ALL_WIDGETS: Record<DashboardWidget, boolean> = { nowPlaying: true, destination: true, weather: true }
-
 export const useCabin = create<CabinState>()(
   persist(
     (set) => ({
@@ -259,7 +280,8 @@ export const useCabin = create<CabinState>()(
       sidebarPinnedApps: [...DEFAULT_PINNED_SIDEBAR_APPS],
       appearanceMode: 'auto',
       wallpaperId: DEFAULT_WALLPAPER_ID,
-      dashboardWidgets: ALL_WIDGETS,
+      dashboardWidgets: { ...ALL_DASHBOARD_WIDGETS },
+      dashboardLayout: { ...DEFAULT_DASHBOARD_LAYOUT, order: [...DEFAULT_DASHBOARD_LAYOUT.order] },
       albumArt: true,
       mapGrows: true,
       mapAutoZoom: true,
@@ -327,6 +349,18 @@ export const useCabin = create<CabinState>()(
       },
       setDashboardWidget: (widget, shown) =>
         set((state) => ({ dashboardWidgets: { ...state.dashboardWidgets, [widget]: shown } })),
+      moveDashboardWidget: (widget, toIndex) =>
+        set((state) => ({ dashboardLayout: moveDashboardWidgetInLayout(state.dashboardLayout, widget, toIndex) })),
+      stepDashboardWidget: (widget, delta) =>
+        set((state) => ({ dashboardLayout: stepDashboardWidgetInLayout(state.dashboardLayout, widget, delta) })),
+      setDashboardSide: (side) => set((state) => ({ dashboardLayout: { ...state.dashboardLayout, side } })),
+      setDashboardElevateAlerts: (elevateAlerts) =>
+        set((state) => ({ dashboardLayout: { ...state.dashboardLayout, elevateAlerts } })),
+      resetDashboardLayout: () =>
+        set({
+          dashboardWidgets: { ...ALL_DASHBOARD_WIDGETS },
+          dashboardLayout: { ...DEFAULT_DASHBOARD_LAYOUT, order: [...DEFAULT_DASHBOARD_LAYOUT.order] },
+        }),
       setAlbumArt: (albumArt) => set({ albumArt }),
       setMapGrows: (mapGrows) => set({ mapGrows }),
       setMapAutoZoom: (mapAutoZoom) => set({ mapAutoZoom }),
@@ -410,6 +444,7 @@ export const useCabin = create<CabinState>()(
         appearanceMode: state.appearanceMode,
         wallpaperId: state.wallpaperId,
         dashboardWidgets: state.dashboardWidgets,
+        dashboardLayout: state.dashboardLayout,
         albumArt: state.albumArt,
         mapGrows: state.mapGrows,
         mapAutoZoom: state.mapAutoZoom,
@@ -452,10 +487,10 @@ function sanitize(stored: Partial<Persisted> | undefined): Partial<Persisted> {
   // Any id: one of the player's wallpapers is only known once the host lists them (one gone shows the default).
   if (typeof stored.wallpaperId === 'string') result.wallpaperId = stored.wallpaperId
   if (typeof stored.dashboardWidgets === 'object' && stored.dashboardWidgets !== null) {
-    const widgets = stored.dashboardWidgets as Partial<Record<DashboardWidget, unknown>>
-    result.dashboardWidgets = Object.fromEntries(
-      DASHBOARD_WIDGETS.map((widget) => [widget, widgets[widget] !== false]),
-    ) as Record<DashboardWidget, boolean>
+    result.dashboardWidgets = normalizeDashboardWidgets(stored.dashboardWidgets)
+  }
+  if (stored.dashboardLayout !== undefined) {
+    result.dashboardLayout = normalizeDashboardLayout(stored.dashboardLayout)
   }
   if (typeof stored.albumArt === 'boolean') result.albumArt = stored.albumArt
   if (typeof stored.mapGrows === 'boolean') result.mapGrows = stored.mapGrows

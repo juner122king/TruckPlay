@@ -1,14 +1,18 @@
-import { useEffect, useState } from 'react'
-import { GuidanceCard } from '../maps/GuidanceCard'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useCabin } from '../state/store'
-import { useMapGrown } from './idle'
+import { resetIdleClock, useMapGrown } from './idle'
 import { MapView } from './MapView'
-import { useAnyWidget } from './widgetState'
-import { DestinationWidget, NowPlayingWidget, WeatherWidget } from './widgets'
+import { useIsDashboardVideoPlaying } from './useNowPlaying'
+import { DashboardWidgetColumn } from './widgets'
+import { useVisibleDashboardWidgets } from './widgetState'
 import './dashboard.css'
 
 /** Must match --motion-duration in shell.css: how long the map takes to grow or shrink. */
 const MOTION_MS = 650
+
+/** Thresholds for downgrading the widget column from 3 slots to 2 on genuinely tiny scaled displays (e.g. Scania 7"). */
+const TINY_SCREEN_MAX_WIDTH = 700
+const TINY_SCREEN_MAX_HEIGHT = 480
 
 /**
  * Where the map's growing is (dashboard.css): resting beside the widgets; `wide`, its content made the whole
@@ -17,34 +21,84 @@ const MOTION_MS = 650
 type Growth = 'rest' | 'wide' | 'grown' | 'shrinking'
 
 /**
- * CarPlay-style Dashboard: the map takes most of the space (with one ETA pill), and a column of one-job
- * widgets sits on the right: turn-by-turn on top while there's a route, the weather where
- * there's room. Driving at 30 km/h or more with the screen left alone 30 s, the widgets slide away to the right
- * and the map grows into their room; any use of the screen, or slowing below it, brings them back (owner
- * 2026-11-03; a setting, Settings › Dashboard).
+ * CarPlay-style Dashboard:
+ * - Main live map tile with persistent top-left compact navigation / free-drive HUD, speed capsule,
+ *   bottom-left ETA pill, tap-to-open Maps, and integrated bottom-right zoom + panel collapse capsule.
+ * - Configurable side widget column (right default, optional left) holding up to 3 user-ordered widgets
+ *   (2 on tiny scaled screens), with urgent vehicle alert elevation.
+ * - Smooth GPU-only map expansion triggered manually or automatically at >= 30 km/h after 30 s untouched
+ *   (paused while a live video widget is actively playing; manual collapse persists until reopened).
  */
 export function Dashboard() {
-  // No widget to show (those turned on in Settings have nothing, and no route): the map has the whole width.
-  const anyWidget = useAnyWidget()
+  const sectionRef = useRef<HTMLElement>(null)
+  const maxSlots = useSlotCapacity(sectionRef)
+  const visibleWidgets = useVisibleDashboardWidgets(maxSlots)
+  const anyWidget = visibleWidgets.length > 0
+  const side = useCabin((state) => state.dashboardLayout.side)
   const growing = useCabin((state) => state.mapGrows)
-  const grown = useMapGrown(growing && anyWidget)
+  const videoPlaying = useIsDashboardVideoPlaying()
+  const [manualCollapsed, setManualCollapsed] = useState(false)
+  const [notice, setNotice] = useState<{ text: string; id: number } | null>(null)
+
+  const autoGrown = useMapGrown(growing && anyWidget && !manualCollapsed, videoPlaying)
+  const grown = anyWidget && (manualCollapsed || autoGrown)
   const growth = useGrowth(grown)
-  const classes = ['screen', 'dashboard']
+
+  const handleToggleWidgets = useCallback(() => {
+    if (grown) {
+      setManualCollapsed(false)
+      resetIdleClock()
+    } else {
+      setManualCollapsed(true)
+    }
+  }, [grown])
+
+  const handleNotify = useCallback((message: string) => {
+    setNotice({ text: message, id: Date.now() })
+  }, [])
+
+  const classes = ['screen', 'dashboard', side === 'left' ? 'widgets-left' : 'widgets-right']
   if (anyWidget) classes.push('has-widgets')
   if (growth !== 'rest') classes.push('map-wide')
   if (growth === 'grown') classes.push('map-grown')
   if (growth === 'grown' || growth === 'shrinking') classes.push('map-moving')
+
   return (
-    <section className={classes.join(' ')} aria-label="Dashboard">
-      <MapView />
-      <div className="widgets" hidden={!anyWidget}>
-        <GuidanceCard variant="widget" />
-        <NowPlayingWidget />
-        <DestinationWidget />
-        <WeatherWidget />
-      </div>
+    <section ref={sectionRef} className={classes.join(' ')} aria-label="Dashboard">
+      <MapView
+        canToggleWidgets={anyWidget}
+        widgetsCollapsed={grown}
+        widgetSide={side}
+        onToggleWidgets={handleToggleWidgets}
+        externalNotice={notice}
+      />
+      <DashboardWidgetColumn visible={visibleWidgets} onNotify={handleNotify} />
     </section>
   )
+}
+
+/**
+ * Returns 2 on genuinely tiny scaled screens (e.g. Scania 7" at 1.7x scale) so widgets stay roomy and legible,
+ * and 3 on standard, tall, and ultra-short wide screens (which switch to compact horizontal card styling via CSS).
+ */
+function useSlotCapacity(ref: React.RefObject<HTMLElement | null>): 2 | 3 {
+  const [slots, setSlots] = useState<2 | 3>(3)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const measure = () => {
+      const w = el.clientWidth
+      const h = el.clientHeight
+      if (w <= 0 || h <= 0) return
+      setSlots(w < TINY_SCREEN_MAX_WIDTH && h < TINY_SCREEN_MAX_HEIGHT ? 2 : 3)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [ref])
+  return slots
 }
 
 /**

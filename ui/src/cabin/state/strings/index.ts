@@ -3,6 +3,7 @@ import type { ReturnKind } from '../../keyboard/layouts'
 import type { MapCameraMode, MapUiSize, MapZoomIntensity } from '../../maps/camera'
 import type { TurnKind } from '../../maps/guidance'
 import type { DestinationKind } from '../../maps/places'
+import type { DashboardWidget, DashboardWidgetSide } from '../dashboardLayout'
 import type { HomeDensity } from '../homeLayout'
 
 /**
@@ -214,6 +215,35 @@ export interface Strings {
   /** The Dashboard's weather widget: the weather, and the weather it's turning to. */
   weather: Record<Sky, string>
   weatherTurning: Record<Sky, string>
+  /** Dashboard controls, widget names, and compact vehicle/weather copy. */
+  dashboard: {
+    openMaps: string
+    collapseWidgets: string
+    expandWidgets: string
+    liveBadge: string
+    weatherChange: (time: string) => string
+    widgets: Record<DashboardWidget, string>
+    vehicle: {
+      title: string
+      fuel: string
+      hos: string
+      wear: string
+      statusOk: string
+      restDue: string
+      hosDisabled: string
+      warnings: {
+        airEmergency: string
+        airLow: string
+        oilPressure: string
+        waterTemp: string
+        battery: string
+        fuelLow: string
+        adblueLow: string
+        fatigue: string
+        damageHigh: string
+      }
+    }
+  }
   /** The YouTube app: the search field's hint, Home's sections and chips (each a search), what a list says
    * when it's empty or YouTube didn't answer, the live badge, and the player's words. */
   youtube: {
@@ -478,6 +508,22 @@ export interface Strings {
       moveUp: (name: string) => string
       moveDown: (name: string) => string
       reset: string
+      resetFooter: string
+    }
+    dashboardLayout: {
+      enabledCount: (enabled: number, total: number) => string
+      widgetsHeader: string
+      widgetsFooter: string
+      positionHeader: string
+      sides: Record<DashboardWidgetSide, string>
+      elevateAlerts: string
+      elevateAlertsFooter: string
+      dragHandle: (name: string) => string
+      moveUp: (name: string) => string
+      moveDown: (name: string) => string
+      reset: string
+      confirmReset: string
+      cancel: string
       resetFooter: string
     }
   }

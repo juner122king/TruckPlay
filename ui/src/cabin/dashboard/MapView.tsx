@@ -1,6 +1,7 @@
-import { type CSSProperties, type RefObject, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type PointerEvent, type RefObject, useEffect, useRef, useState } from 'react'
 import { hvtMapMessage } from '../maps/blockedMap'
 import { mapUiScaleOf, visualCenterPadding, visualShiftXOf } from '../maps/camera'
+import { GuidanceCard } from '../maps/GuidanceCard'
 import { effectiveNavigationDistance, guidanceFor } from '../maps/guidanceDistance'
 import { recentreLiveMap, setLiveMapVisualInsets, useMapBrowsing } from '../maps/liveMap'
 import { MapCacheNotice } from '../maps/MapCacheNotice'
@@ -18,22 +19,43 @@ import { TripBar } from '../maps/TripBar'
 import { useLaneHint } from '../maps/useLaneHint'
 import { useUpcomingSpeedCamera } from '../maps/useSpeedCamera'
 import { useUpcomingTrafficLight } from '../maps/useTrafficLight'
-import { useCabin, useLive } from '../state/store'
+import type { DashboardWidgetSide } from '../state/dashboardLayout'
+import { go, useCabin, useLive } from '../state/store'
 import { useText } from '../state/text'
 import './map.css'
 
 /** How long a top-center map action confirmation pill stays visible, ms. */
 const NOTICE_MS = 2600
 
+/** Maximum pointer movement (px) to treat a Dashboard map tap as "Open Maps" rather than a drag. */
+const TAP_SLOP_PX = 8
+
+export interface MapViewProps {
+  interactive?: boolean
+  canToggleWidgets?: boolean
+  widgetsCollapsed?: boolean
+  widgetSide?: DashboardWidgetSide
+  onToggleWidgets?: () => void
+  externalNotice?: { text: string; id: number } | null
+}
+
 /**
  * The map tile (Dashboard and the Maps app):
- * - Dashboard (`interactive = false`): live map following the truck, compact ETA pill, speed capsule,
- *   and auto-fading zoom buttons.
+ * - Dashboard (`interactive = false`): live map following the truck, persistent top-left compact guidance or
+ *   free-drive alerts, bottom-left ETA pill, top-right speed capsule, integrated bottom-right zoom + panel
+ *   collapse capsule, and tap-to-open full-screen Maps on empty map canvas.
  * - Maps app (`interactive = true`): unified top-left frosted navigation card + detached lane bar,
  *   bottom-left collapsible action dock (overview + expandable multi-tool pill), streamlined right
  *   speed capsule + scale bar + compact zoom, plus search & overview waypoint cards.
  */
-export function MapView({ interactive = false }: { interactive?: boolean }) {
+export function MapView({
+  interactive = false,
+  canToggleWidgets = false,
+  widgetsCollapsed = false,
+  widgetSide = 'right',
+  onToggleWidgets,
+  externalNotice = null,
+}: MapViewProps) {
   const overview = useMapBrowsing((state) => state.routeOverview) && interactive
   const data = useMapData()
   const hvtMap = useLive((state) => state.hvtMap)
@@ -43,7 +65,14 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
   const navUiScale = interactive ? mapUiScaleOf(mapUiSize) : 1
   const [searchOpen, setSearchOpen] = useState(false)
   const [notice, setNotice] = useState<{ text: string; id: number } | null>(null)
+  const [prevExternalNotice, setPrevExternalNotice] = useState(externalNotice)
   const tileRef = useRef<HTMLDivElement>(null)
+  const tapOrigin = useRef<{ x: number; y: number } | null>(null)
+
+  if (externalNotice !== prevExternalNotice) {
+    setPrevExternalNotice(externalNotice)
+    if (externalNotice) setNotice(externalNotice)
+  }
 
   if ((!interactive || !data) && searchOpen) setSearchOpen(false)
 
@@ -74,10 +103,30 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
     setSearchOpen((open) => !open)
   }
 
+  const handleDashboardPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (interactive || event.button !== 0) return
+    const target = event.target as HTMLElement | null
+    if (target?.closest('button, a, [role="button"], .map-controls, .eta-pill, .guidance, .free-drive-alerts')) {
+      tapOrigin.current = null
+      return
+    }
+    tapOrigin.current = { x: event.clientX, y: event.clientY }
+  }
+
+  const handleDashboardPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    if (interactive || !tapOrigin.current) return
+    const dx = event.clientX - tapOrigin.current.x
+    const dy = event.clientY - tapOrigin.current.y
+    tapOrigin.current = null
+    if (dx * dx + dy * dy <= TAP_SLOP_PX * TAP_SLOP_PX) {
+      go({ type: 'openApp', app: 'maps' })
+    }
+  }
+
   // Layered so the Dashboard's map grows and shrinks by transforms alone (dashboard.css): the tile and its clip
-  // stand still, the window (the map's right edge, its zoom pair) slides, the content (the map, centred in what
-  // shows of it) slides against it, and the speed capsule moves with the window's right edge; its shadow in two
-  // parts, the left one still, the rest sliding. In the Maps app, all of them simply the tile.
+  // stand still, the window slides on the widget-facing edge, the content slides against it by half so the map
+  // stays centred, and symmetric HUD layers (.map-hud-start / .map-hud-end) stay locked to the map's visible
+  // left & right edges regardless of widget side. In the Maps app, everything sits directly in the tile.
   return (
     <div
       ref={tileRef}
@@ -90,7 +139,14 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
       </div>
       <div className="map-clip">
         <div className="map-window">
-          <div className="map-content">
+          <div
+            className="map-content"
+            onPointerDown={handleDashboardPointerDown}
+            onPointerUp={handleDashboardPointerUp}
+            onPointerCancel={() => {
+              tapOrigin.current = null
+            }}
+          >
             {data ? (
               <RoadMap data={data} interactive={interactive} />
             ) : (
@@ -107,7 +163,42 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
               )
             )}
             <div className="map-shade" />
-            {!interactive && (
+          </div>
+
+          {interactive && (
+            <>
+              <div className="map-speed-layer" aria-hidden={overview}>
+                {!overview && <SpeedDisplay />}
+              </div>
+              <div className="map-guidance-layer" aria-hidden={overview || searchOpen}>
+                {!overview && !searchOpen && <NavigationOverlay hasRoute={hasRoute} onNotify={notify} />}
+              </div>
+              {(Boolean(data) || hasRoute) && (
+                <NavBottomDock
+                  hasRoute={hasRoute}
+                  overview={overview}
+                  searchOpen={searchOpen}
+                  onOpenSearch={toggleSearch}
+                  onNotify={notify}
+                />
+              )}
+              {data && <MapControls />}
+              {data && <MapSearch open={searchOpen} onClose={() => setSearchOpen(false)} onNotify={notify} />}
+              {overview && hasRoute && !searchOpen && <OverviewStopsCard onAddStop={toggleSearch} onNotify={notify} />}
+              {notice && (
+                <div key={notice.id} className="map-confirmation glass" role="status">
+                  {notice.text}
+                </div>
+              )}
+              <MapCacheNotice />
+            </>
+          )}
+        </div>
+
+        {!interactive && (
+          <>
+            <div className="map-hud-layer map-hud-start">
+              <DashboardNavHud />
               <TripBar
                 interactive={false}
                 concealed={false}
@@ -115,43 +206,42 @@ export function MapView({ interactive = false }: { interactive?: boolean }) {
                 expanded={false}
                 onExpandedChange={() => {}}
               />
+              <MapCacheNotice />
+            </div>
+            <div className="map-hud-layer map-hud-end">
+              <div className="map-speed-layer">
+                <SpeedDisplay />
+              </div>
+              <DashboardMapControls
+                hasMapData={Boolean(data)}
+                canToggleWidgets={canToggleWidgets}
+                widgetsCollapsed={widgetsCollapsed}
+                widgetSide={widgetSide}
+                onToggleWidgets={onToggleWidgets}
+              />
+            </div>
+            {notice && (
+              <div key={notice.id} className="map-confirmation glass" role="status">
+                {notice.text}
+              </div>
             )}
-          </div>
-          <div className="map-speed-layer" aria-hidden={overview}>
-            {!overview && <SpeedDisplay />}
-          </div>
-          {interactive && (
-            <div className="map-guidance-layer" aria-hidden={overview || searchOpen}>
-              {!overview && !searchOpen && <NavigationOverlay hasRoute={hasRoute} onNotify={notify} />}
-            </div>
-          )}
-          {interactive && (Boolean(data) || hasRoute) && (
-            <NavBottomDock
-              hasRoute={hasRoute}
-              overview={overview}
-              searchOpen={searchOpen}
-              onOpenSearch={toggleSearch}
-              onNotify={notify}
-            />
-          )}
-          {data && interactive && <MapControls />}
-          {data && !interactive && <DashboardMapControls />}
-          {data && interactive && (
-            <MapSearch open={searchOpen} onClose={() => setSearchOpen(false)} onNotify={notify} />
-          )}
-          {interactive && overview && hasRoute && !searchOpen && (
-            <OverviewStopsCard onAddStop={toggleSearch} onNotify={notify} />
-          )}
-          {notice && (
-            <div key={notice.id} className="map-confirmation glass" role="status">
-              {notice.text}
-            </div>
-          )}
-          <MapCacheNotice />
-        </div>
+          </>
+        )}
       </div>
     </div>
   )
+}
+
+/**
+ * Persistent top-left HUD inside the Dashboard map tile:
+ * - Active route / guidance / lane hint: compact floating GuidanceCard banner (turns, lanes, signals, cameras).
+ * - Free-driving cruise: compact traffic-light countdown & speed-camera alerts.
+ */
+function DashboardNavHud() {
+  const hasGuidance = useLive((state) => guidanceFor(state) !== null)
+  const lane = useLaneHint()
+  const showGuidance = hasGuidance || lane.hint !== null
+  return showGuidance ? <GuidanceCard variant="banner" /> : <FreeDriveAlerts />
 }
 
 /**
@@ -179,7 +269,7 @@ function FreeDriveAlerts() {
         </div>
       )}
       {camera && (
-        <div className="free-drive-signal free-drive-camera glass">
+        <div className={`free-drive-signal free-drive-camera glass`}>
           <SpeedCameraPillView camera={camera} label={text.speedCamera} standalone />
         </div>
       )}

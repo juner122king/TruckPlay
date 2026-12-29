@@ -8,32 +8,33 @@ const USES = ['pointermove', 'pointerdown', 'wheel', 'keydown'] as const
 /** When the screen was last used (the page's clock, ms): the page coming up counts as a use. */
 let lastUse = performance.now()
 const usedListeners = new Set<() => void>()
+
+export function resetIdleClock() {
+  lastUse = performance.now()
+  for (const listener of usedListeners) listener()
+}
+
 if (typeof window !== 'undefined') {
   for (const use of USES) {
-    window.addEventListener(
-      use,
-      () => {
-        lastUse = performance.now()
-        for (const listener of usedListeners) listener()
-      },
-      { passive: true, capture: true },
-    )
+    window.addEventListener(use, resetIdleClock, { passive: true, capture: true })
   }
 }
 
 /**
- * Whether the Dashboard's map has grown to fill it (Dashboard.tsx), while `on`: the truck driving at 30 km/h or
- * more and the screen untouched 30 s (owner 2026-11-03). Any use of the screen, or the truck slowing below it,
- * brings the widgets back.
+ * Whether the Dashboard's map has auto-grown to fill the screen while `on`:
+ * driving at >= 30 km/h with the screen untouched for 30 s.
+ * Paused while a live video widget is actively playing (`pausedByVideo = true`).
+ * Any screen use or slowing below 30 km/h brings the widgets back.
  */
-export function useMapGrown(on: boolean): boolean {
+export function useMapGrown(on: boolean, pausedByVideo = false): boolean {
+  const active = on && !pausedByVideo
   const fast = useLive((state) => Math.abs(state.telemetry?.speed ?? 0) * 3.6 >= GROWS_FROM_KMH)
   const [grown, setGrown] = useState(false)
-  if ((!on || !fast) && grown) {
+  if ((!active || !fast) && grown) {
     setGrown(false)
   }
   useEffect(() => {
-    if (!on || !fast) return
+    if (!active || !fast) return
     let timer: ReturnType<typeof setTimeout> | undefined
     const check = () => {
       clearTimeout(timer)
@@ -48,6 +49,6 @@ export function useMapGrown(on: boolean): boolean {
       clearTimeout(timer)
       usedListeners.delete(check)
     }
-  }, [on, fast])
-  return on && fast && grown
+  }, [active, fast])
+  return active && fast && grown
 }

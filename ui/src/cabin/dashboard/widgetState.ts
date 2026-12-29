@@ -1,10 +1,13 @@
+import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { effectiveNavigationDistance, guidanceFor } from '../maps/guidanceDistance'
+import { effectiveNavigationDistance } from '../maps/guidanceDistance'
 import { useMapData } from '../maps/mapData'
+import { type DashboardWidget, resolveVisibleDashboardWidgets } from '../state/dashboardLayout'
 import { useClockStyle } from '../state/hooks'
 import { useCabin, useLive } from '../state/store'
 import { useText } from '../state/text'
 import { destinationView } from './destination'
+import { useVehicleUrgent } from './vehicle'
 
 /* What the Dashboard's widget column shows, for the widgets (widgets.tsx) and the Dashboard itself. */
 
@@ -43,17 +46,44 @@ export function useHasDestination(): boolean {
   )
 }
 
-/** Whether the column has a widget to show: turn-by-turn, or one turned on in Settings with something to
- * show (Now Playing always has). */
-export function useAnyWidget(): boolean {
-  const widgets = useCabin((state) => state.dashboardWidgets)
-  const guided = useGuided()
-  const destination = useHasDestination()
-  const weather = useLive((state) => state.weather !== null)
-  return guided || widgets.nowPlaying || (widgets.destination && destination) || (widgets.weather && weather)
-}
+/** Resolves the currently visible widgets in user priority order (with optional urgent vehicle elevation). */
+export function useVisibleDashboardWidgets(maxSlots: number): DashboardWidget[] {
+  const enabled = useCabin((state) => state.dashboardWidgets)
+  const layout = useCabin((state) => state.dashboardLayout)
+  const hasDestination = useHasDestination()
+  const hasTelemetry = useLive((state) => state.telemetry !== null)
+  const hasWeather = useLive((state) => state.weather !== null)
+  const hasMapData = Boolean(useMapData())
+  const urgentVehicle = useVehicleUrgent()
 
-/** Whether turn-by-turn shows: while the route has a step to show (as GuidanceCard decides). */
-export function useGuided(): boolean {
-  return useLive((state) => guidanceFor(state) !== null)
+  return useMemo(
+    () =>
+      resolveVisibleDashboardWidgets({
+        order: layout.order,
+        enabled,
+        available: {
+          nowPlaying: true,
+          destination: hasDestination,
+          vehicle: hasTelemetry,
+          weather: hasWeather,
+          quickStops: hasMapData || hasTelemetry,
+        },
+        urgent: {
+          vehicle: urgentVehicle,
+        },
+        elevateAlerts: layout.elevateAlerts,
+        maxSlots,
+      }),
+    [
+      layout.order,
+      layout.elevateAlerts,
+      enabled,
+      hasDestination,
+      hasTelemetry,
+      hasWeather,
+      hasMapData,
+      urgentVehicle,
+      maxSlots,
+    ],
+  )
 }

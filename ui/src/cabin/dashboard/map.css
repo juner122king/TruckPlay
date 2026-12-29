@@ -1048,6 +1048,10 @@
   bottom: calc(var(--panel-radius) - 32px);
 }
 
+.dashboard .map-content {
+  cursor: pointer;
+}
+
 /* Compact Dashboard maps: arrival stays at the lower left, speed at the upper right, and
    smaller zoom controls keep their own lower-right corner. */
 @container carplay (max-height: 520px) {

@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import type { DashboardWidgetSide } from '../state/dashboardLayout'
 import { useText } from '../state/text'
 import { recentreOrResetLiveMap, useMapBrowsing, zoomLiveMap } from './liveMap'
 import { MapScaleBar } from './MapScaleBar'
@@ -92,18 +93,33 @@ export function MapControlsView({
   )
 }
 
-/** How long the Dashboard's zoom buttons stay after the player last used the map, ms (owner 2026-10-21). */
+/** How long the Dashboard's map controls stay bright after the player last used the map, ms. */
 const DASHBOARD_IDLE_MS = 15_000
 
 /**
- * The Dashboard map's zoom buttons (owner 2026-10-21): the map there only follows the truck, closer or further.
- * They fade out after 15 s without the player using the map, and come back as the pointer moves over it or presses it.
+ * The Dashboard map's integrated bottom-right glass capsule:
+ * combines the manual widget-panel collapse/expand toggle with the live map zoom pair.
+ * Fades out after 15 s idle (keeping a subtle accessible toggle when widgets are collapsed).
  */
-export function DashboardMapControls() {
+export function DashboardMapControls({
+  hasMapData = true,
+  canToggleWidgets = false,
+  widgetsCollapsed = false,
+  widgetSide = 'right',
+  onToggleWidgets,
+}: {
+  hasMapData?: boolean
+  canToggleWidgets?: boolean
+  widgetsCollapsed?: boolean
+  widgetSide?: DashboardWidgetSide
+  onToggleWidgets?: () => void
+}) {
+  const text = useText()
   const controls = useRef<HTMLDivElement>(null)
   const [shown, setShown] = useState(true)
+
   useEffect(() => {
-    const tile = controls.current?.parentElement
+    const tile = controls.current?.closest('.map-tile')
     if (!tile) return
     let timer = setTimeout(() => setShown(false), DASHBOARD_IDLE_MS)
     const used = () => {
@@ -118,10 +134,48 @@ export function DashboardMapControls() {
       for (const event of events) tile.removeEventListener(event, used)
     }
   }, [])
+
+  if (!hasMapData && !canToggleWidgets) return null
+
+  const classes = ['map-controls', 'dashboard-zoom']
+  if (!shown) classes.push(widgetsCollapsed ? 'dimmed' : 'faded')
+
+  const toggleLabel = widgetsCollapsed ? text.dashboard.expandWidgets : text.dashboard.collapseWidgets
+
   return (
-    <div ref={controls} className={shown ? 'map-controls dashboard-zoom' : 'map-controls dashboard-zoom faded'}>
-      <MapZoom />
+    <div ref={controls} className={classes.join(' ')}>
+      <div className="map-zoom glass dashboard-control-capsule">
+        {canToggleWidgets && onToggleWidgets && (
+          <>
+            <button
+              type="button"
+              className={`map-control dashboard-panel-toggle${widgetsCollapsed ? ' is-collapsed' : ''}`}
+              data-control="toggle-widgets"
+              aria-label={toggleLabel}
+              aria-pressed={widgetsCollapsed}
+              title={toggleLabel}
+              onClick={onToggleWidgets}
+            >
+              <PanelToggleGlyph side={widgetSide} collapsed={widgetsCollapsed} />
+            </button>
+            {hasMapData && <span className="map-zoom-divider" aria-hidden />}
+          </>
+        )}
+        {hasMapData && <MapZoomButtons zoomInLabel={text.zoomIn} zoomOutLabel={text.zoomOut} />}
+      </div>
     </div>
+  )
+}
+
+function PanelToggleGlyph({ side, collapsed }: { side: DashboardWidgetSide; collapsed: boolean }) {
+  // Points inward to expand widgets, or outward to collapse them.
+  const pointRight = side === 'right' ? !collapsed : collapsed
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3.5" y="4.5" width="17" height="15" rx="3.2" />
+      {side === 'right' ? <path d="M14.5 4.5v15" /> : <path d="M9.5 4.5v15" />}
+      {pointRight ? <path d="m7.5 9.5 2.5 2.5-2.5 2.5" /> : <path d="m16.5 9.5-2.5 2.5 2.5 2.5" />}
+    </svg>
   )
 }
 
@@ -161,15 +215,5 @@ function MapZoomButtons({
         </svg>
       </button>
     </>
-  )
-}
-
-/** Zoom in and out a step, a pair of buttons in one glass (Dashboard). */
-function MapZoom() {
-  const text = useText()
-  return (
-    <div className="map-zoom glass">
-      <MapZoomButtons zoomInLabel={text.zoomIn} zoomOutLabel={text.zoomOut} />
-    </div>
   )
 }
