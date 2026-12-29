@@ -412,6 +412,11 @@ fn main() {
     westplay_host::startup::mark("app: started");
     let open_request = Arc::new(OpenRequest::default());
     let accounts = Arc::new(AccountRequests::default());
+    let mut context = tauri::generate_context!();
+    if context.assets().get(&tauri::utils::assets::AssetKey::from("index.html")).is_none() {
+        context.set_assets(Box::new(DiskAssets::new()));
+    }
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::Updates::default())
@@ -617,7 +622,7 @@ fn main() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to build the WestPlay app");
 
     app.run(|app, event| match event {
@@ -799,6 +804,79 @@ fn start_host(
     Ok(Host { stop, thread: Some(thread) })
 }
 
+/// The bundled UI folder (`$INSTDIR/ui` in installed builds, `../ui/dist` in unbundled builds).
+fn resolve_ui_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> PathBuf {
+    let bundled =
+        app.path().resource_dir().map(|dir| dir.join("ui")).ok().filter(|dir| dir.join("cabin.html").exists());
+    // Unbundled release builds (`cargo build --release`) use the UI build next to the sources.
+    bundled.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/dist"))
+}
+
+/// Serves the built UI straight from the bundled `ui/` resource directory so release installers ship
+/// one copy of `ui/dist` (shared by both Tauri's companion window and `westplay-host`'s virtual host)
+/// instead of embedding a second Brotli-compressed copy inside `TruckPlay.exe`.
+struct DiskAssets {
+    root: std::sync::OnceLock<PathBuf>,
+}
+
+impl DiskAssets {
+    fn new() -> Self {
+        Self { root: std::sync::OnceLock::new() }
+    }
+
+    #[cfg(test)]
+    fn with_root(root: PathBuf) -> Self {
+        let cell = std::sync::OnceLock::new();
+        let _ = cell.set(root);
+        Self { root: cell }
+    }
+
+    fn resolve_path(root: &std::path::Path, key: &str) -> Option<PathBuf> {
+        let rel = key.trim_start_matches('/');
+        if rel.is_empty() {
+            return None;
+        }
+        let mut out = root.to_path_buf();
+        for component in std::path::Path::new(rel).components() {
+            match component {
+                std::path::Component::Normal(part) => out.push(part),
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    fn read_key(&self, key: &str) -> Option<std::borrow::Cow<'_, [u8]>> {
+        let root = self.root.get()?;
+        let path = Self::resolve_path(root, key)?;
+        if !path.is_file() {
+            return None;
+        }
+        std::fs::read(path).ok().map(std::borrow::Cow::Owned)
+    }
+}
+
+impl<R: tauri::Runtime> tauri::Assets<R> for DiskAssets {
+    fn setup(&self, app: &tauri::App<R>) {
+        let _ = self.root.set(resolve_ui_dir(app.handle()));
+    }
+
+    fn get(&self, key: &tauri::utils::assets::AssetKey) -> Option<std::borrow::Cow<'_, [u8]>> {
+        self.read_key(key.as_ref())
+    }
+
+    fn iter(&self) -> Box<tauri::utils::assets::AssetsIter<'_>> {
+        Box::new(std::iter::empty())
+    }
+
+    fn csp_hashes(
+        &self,
+        _html_path: &tauri::utils::assets::AssetKey,
+    ) -> Box<dyn Iterator<Item = tauri::utils::assets::CspHash<'_>> + '_> {
+        Box::new(std::iter::empty())
+    }
+}
+
 /// The cabin page: from the Vite dev server while developing, from the bundled UI otherwise.
 fn cabin_content(app: &AppHandle) -> Content {
     if cfg!(debug_assertions)
@@ -806,10 +884,7 @@ fn cabin_content(app: &AppHandle) -> Content {
     {
         return Content::Url(format!("{}cabin.html", dev_url.as_str()));
     }
-    let bundled =
-        app.path().resource_dir().map(|dir| dir.join("ui")).ok().filter(|dir| dir.join("cabin.html").exists());
-    // Unbundled release builds (`cargo build --release`) use the UI build next to the sources.
-    let root = bundled.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/dist"));
+    let root = resolve_ui_dir(app);
     Content::Folder { root, page: "cabin.html".into() }
 }
 
@@ -842,5 +917,25 @@ mod tests {
         let main = config.app.windows.iter().find(|w| w.label == MAIN_WINDOW_LABEL).expect("main window config");
         assert!(!main.create, "main window should be created dynamically so tray-only startup skips WebView2");
         assert!(!main.visible, "main window starts hidden until companion_ready");
+    }
+
+    #[test]
+    fn disk_assets_serves_files_and_blocks_path_traversal() {
+        let dir = std::env::temp_dir().join(format!("westplay-disk-assets-test-{}", std::process::id()));
+        let assets_dir = dir.join("assets");
+        std::fs::create_dir_all(&assets_dir).unwrap();
+        std::fs::write(dir.join("index.html"), b"<html>ok</html>").unwrap();
+        std::fs::write(assets_dir.join("app.js"), b"console.log(1)").unwrap();
+
+        let disk = DiskAssets::with_root(dir.clone());
+        assert_eq!(disk.read_key("index.html").as_deref(), Some(&b"<html>ok</html>"[..]));
+        assert_eq!(disk.read_key("/assets/app.js").as_deref(), Some(&b"console.log(1)"[..]));
+        assert!(disk.read_key("../secret.txt").is_none());
+        assert!(disk.read_key("assets/../../secret.txt").is_none());
+        assert!(disk.read_key("").is_none());
+        assert!(disk.read_key("assets").is_none());
+        assert!(disk.read_key("missing.html").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

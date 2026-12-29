@@ -15,16 +15,40 @@ undocumented_unsafe_blocks = "warn"
 missing_safety_doc = "warn"
 
 [profile.release]
-opt-level = 2
+opt-level = "s"
 lto = true
 codegen-units = 1
-debug = "line-tables-only"
-strip = false
+debug = false
+strip = "symbols"
 
 [profile.release.package.westplay-mapdata]
 opt-level = 3
 
 [profile.release.package.westplay-maps]
+opt-level = 3
+
+[profile.release.package.westplay-host]
+opt-level = 2
+
+[profile.release.package.westplay-plugin]
+opt-level = 2
+
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.zune-core]
+opt-level = 3
+
+[profile.release.package.moxcms]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.zlib-rs]
 opt-level = 3
 
 # Debug builds keep line numbers (panics, backtraces) but not full debug symbols: Windows' .pdb files, kept

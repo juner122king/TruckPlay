@@ -1,6 +1,10 @@
 ; WestPlay's own steps in Tauri's installer (`bundle.windows.nsis.installerHooks`, tauri.release.conf.json).
 ; Included before the installer's languages, so its words are picked by $LANGUAGE as it runs.
 
+; Expand NSIS's LZMA dictionary from its 8 MB default to 32 MB so solid compression deduplicates
+; shared Rust std / westplay-mapdata / westplay-setup code across TruckPlay.exe and westplay-maps.exe.
+SetCompressorDictSize 32
+
 !include LogicLib.nsh
 
 ; The WebView2 Runtime's id with EdgeUpdate (the installer's own `WEBVIEW2APPGUID`, defined after this file;
