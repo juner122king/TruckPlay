@@ -804,7 +804,10 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 break;
             }
             // Pause WGC capture completely when no game, desktop dev window, or LAN viewer is active.
-            let want_capture = game_running || _dev_window.is_some() || lan.as_ref().is_some_and(lan::Lan::has_viewers);
+            let want_capture = game_running
+                || status.game_connected
+                || _dev_window.is_some()
+                || lan.as_ref().is_some_and(lan::Lan::has_viewers);
             if !want_capture {
                 if pipeline.is_some() {
                     host.frame_generation.store(0, Ordering::Release);
@@ -2564,8 +2567,8 @@ fn is_elevated(game: u32) -> bool {
     }
 }
 
-/// Caches an open `PROCESS_SYNCHRONIZE` handle for the current game PID to avoid `OpenProcess` + `CloseHandle`
-/// every 200 ms on the STA thread.
+/// Caches an open `PROCESS_QUERY_LIMITED_INFORMATION` handle for the current game PID to avoid
+/// `OpenProcess` + `CloseHandle` every 200 ms on the STA thread (and still succeed when the game is elevated).
 #[derive(Default)]
 struct RunningCache {
     pid: u32,
@@ -2584,16 +2587,16 @@ impl RunningCache {
     }
 
     fn is_running(&mut self, game: u32) -> bool {
-        use windows::Win32::Foundation::WAIT_TIMEOUT;
-        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        use windows::Win32::Foundation::STILL_ACTIVE;
+        use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
         if game == 0 {
             self.clear();
             return false;
         }
         if self.pid != game {
             self.clear();
-            // SAFETY: opening a read-only synchronization handle for the process ID.
-            if let Ok(handle) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, game) } {
+            // SAFETY: opening a limited-information handle works even when the game runs elevated.
+            if let Ok(handle) = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, game) } {
                 self.pid = game;
                 self.handle = Some(handle);
             } else {
@@ -2601,8 +2604,9 @@ impl RunningCache {
             }
         }
         let Some(handle) = self.handle else { return false };
+        let mut code = 0u32;
         // SAFETY: `handle` is owned by `self` and remains valid until closed in `clear`/`Drop`.
-        let running = unsafe { WaitForSingleObject(handle, 0) == WAIT_TIMEOUT };
+        let running = unsafe { GetExitCodeProcess(handle, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32 };
         if !running {
             self.clear();
         }
@@ -2620,18 +2624,7 @@ impl Drop for RunningCache {
 /// and a game that crashed leaves it behind, its process gone.
 #[cfg(test)]
 fn is_running(game: u32) -> bool {
-    use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
-    if game == 0 {
-        return false;
-    }
-    // SAFETY: a handle opened here, waited on without waiting (signalled: the process has ended), and closed.
-    unsafe {
-        let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, game) else { return false };
-        let running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
-        let _ = CloseHandle(process);
-        running
-    }
+    RunningCache::default().is_running(game)
 }
 
 /// TruckersMP's client modules (ETS2's, ATS's): one loaded in the game, it runs under TruckersMP.

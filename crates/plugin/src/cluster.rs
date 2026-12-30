@@ -75,6 +75,9 @@ impl State {
         self.copy_strip = None;
         LAST_SYNCED_GEN.store(0, Ordering::Release);
         LAST_SYNCED_SEQ.store(0, Ordering::Release);
+        FALLBACK_SYNC_NEEDED.store(false, Ordering::Release);
+        FALLBACK_SYNC_FRAME.store(0, Ordering::Release);
+        SYNC_MISMATCH_LOGGED.store(false, Ordering::Release);
         true
     }
 }
@@ -86,6 +89,14 @@ unsafe impl Send for Shared {}
 static STATE: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared(State::default())));
 static LAST_SYNCED_GEN: AtomicU32 = AtomicU32::new(0);
 static LAST_SYNCED_SEQ: AtomicU64 = AtomicU64::new(0);
+static FALLBACK_SYNC_NEEDED: AtomicBool = AtomicBool::new(false);
+static FALLBACK_SYNC_FRAME: AtomicU64 = AtomicU64::new(0);
+static SYNC_MISMATCH_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Enables render-pass frame sync fallback when `Present`'s swap chain device cannot be used.
+pub fn enable_fallback_sync() {
+    FALLBACK_SYNC_NEEDED.store(true, Ordering::Release);
+}
 
 /// Fast lock-free check used at `Present` boundary before acquiring any D3D11 COM objects or locks.
 #[inline]
@@ -202,6 +213,25 @@ pub unsafe fn refresh(context: &ID3D11DeviceContext, texture: &ID3D11Texture2D, 
         let bridge = bridge::get();
         let enabled = telemetry::electric_enabled()
             && bridge.is_some_and(|b| b.host.cluster_enabled.load(Ordering::Acquire) == 1);
+        if enabled
+            && FALLBACK_SYNC_NEEDED.load(Ordering::Acquire)
+            && FALLBACK_SYNC_FRAME.load(Ordering::Relaxed) != frame
+            && let Some(bridge) = bridge
+        {
+            let host = &bridge.host;
+            let cluster_gen = host.cluster_generation.load(Ordering::Acquire);
+            let cluster_seq = host.cluster_seq.load(Ordering::Acquire);
+            if cluster_gen != 0
+                && (cluster_gen != LAST_SYNCED_GEN.load(Ordering::Relaxed)
+                    || cluster_seq != LAST_SYNCED_SEQ.load(Ordering::Relaxed))
+            {
+                FALLBACK_SYNC_FRAME.store(frame, Ordering::Relaxed);
+                state.frames.sync(&state.textures[idx].device, context);
+                let (g, s) = state.frames.synced_version();
+                LAST_SYNCED_GEN.store(g, Ordering::Release);
+                LAST_SYNCED_SEQ.store(s, Ordering::Release);
+            }
+        }
 
         let target = &mut state.textures[idx];
         let latest = if enabled { state.frames.latest() } else { None };
@@ -260,12 +290,27 @@ pub unsafe fn refresh(context: &ID3D11DeviceContext, texture: &ID3D11Texture2D, 
 /// On the game's render thread with its live `device` and immediate `context`.
 pub unsafe fn sync_frame(device: &ID3D11Device, context: &ID3D11DeviceContext, device_addr: usize) {
     let mut guard = state();
-    if guard.0.device == device_addr && !guard.0.textures.is_empty() {
+    if guard.0.textures.is_empty() {
+        return;
+    }
+    if guard.0.device == device_addr {
+        if FALLBACK_SYNC_NEEDED.load(Ordering::Relaxed) {
+            FALLBACK_SYNC_NEEDED.store(false, Ordering::Release);
+        }
         // SAFETY: caller guarantees live device/context on the render thread matching `guard.0.device`.
         unsafe { guard.0.frames.sync(device, context) };
         let (g, s) = guard.0.frames.synced_version();
         LAST_SYNCED_GEN.store(g, Ordering::Release);
         LAST_SYNCED_SEQ.store(s, Ordering::Release);
+    } else if guard.0.device != 0 {
+        if !SYNC_MISMATCH_LOGGED.swap(true, Ordering::AcqRel) {
+            log!(
+                "cluster: swap chain device {device_addr:#x} differs from cluster texture device {:#x}; \
+                 falling back to render-pass frame sync",
+                guard.0.device
+            );
+        }
+        FALLBACK_SYNC_NEEDED.store(true, Ordering::Release);
     }
 }
 
@@ -274,6 +319,9 @@ pub fn on_unload() {
     *state() = Shared(State::default());
     LAST_SYNCED_GEN.store(0, Ordering::Release);
     LAST_SYNCED_SEQ.store(0, Ordering::Release);
+    FALLBACK_SYNC_NEEDED.store(false, Ordering::Release);
+    FALLBACK_SYNC_FRAME.store(0, Ordering::Release);
+    SYNC_MISMATCH_LOGGED.store(false, Ordering::Release);
     LAST_CLUSTER_FRAME.store(0, Ordering::Release);
     LAST_PAGE.store(0, Ordering::Release);
     CAB_WITHOUT_CLUSTER.store(0, Ordering::Release);
@@ -368,5 +416,27 @@ pub fn on_frame(frame: u64, _game_shown: bool) {
             before - guard.0.textures.len(),
             guard.0.textures.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn on_unload_resets_fallback_sync_state() {
+        LAST_SYNCED_GEN.store(3, Ordering::Release);
+        LAST_SYNCED_SEQ.store(15, Ordering::Release);
+        enable_fallback_sync();
+        FALLBACK_SYNC_FRAME.store(88, Ordering::Release);
+        SYNC_MISMATCH_LOGGED.store(true, Ordering::Release);
+
+        on_unload();
+
+        assert_eq!(LAST_SYNCED_GEN.load(Ordering::Acquire), 0);
+        assert_eq!(LAST_SYNCED_SEQ.load(Ordering::Acquire), 0);
+        assert!(!FALLBACK_SYNC_NEEDED.load(Ordering::Acquire));
+        assert_eq!(FALLBACK_SYNC_FRAME.load(Ordering::Acquire), 0);
+        assert!(!SYNC_MISMATCH_LOGGED.load(Ordering::Acquire));
     }
 }

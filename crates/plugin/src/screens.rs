@@ -89,6 +89,9 @@ impl State {
         self.copy_strip = None;
         LAST_SYNCED_GEN.store(0, Ordering::Release);
         LAST_SYNCED_SEQ.store(0, Ordering::Release);
+        FALLBACK_SYNC_NEEDED.store(false, Ordering::Release);
+        FALLBACK_SYNC_FRAME.store(0, Ordering::Release);
+        SYNC_MISMATCH_LOGGED.store(false, Ordering::Release);
         true
     }
 }
@@ -102,6 +105,12 @@ static STATE: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared(State
 /// skip `GetDevice`/`GetImmediateContext` and mutex acquisition altogether.
 static LAST_SYNCED_GEN: AtomicU32 = AtomicU32::new(0);
 static LAST_SYNCED_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Set when `Present`'s swap chain device cannot be used to sync cabin frames (e.g. a D3D11/DXGI wrapper,
+/// NVIDIA Smooth Motion, or D3D12 swap chain returns a different `ID3D11Device` pointer or no D3D11 device).
+/// While set, `refresh()` syncs on the render thread at most once per game frame using the texture's own device.
+static FALLBACK_SYNC_NEEDED: AtomicBool = AtomicBool::new(false);
+static FALLBACK_SYNC_FRAME: AtomicU64 = AtomicU64::new(0);
+static SYNC_MISMATCH_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Whether the bound render target looks like a screen UI target (worth inspecting the bound textures).
 static CURRENT_IS_CANDIDATE: AtomicBool = AtomicBool::new(false);
 /// Current game frame, advanced by `on_frame`.
@@ -847,6 +856,27 @@ unsafe fn refresh(context: &ID3D11DeviceContext, texture: &ID3D11Texture2D, heig
         let enabled = here
             && !bridge::native_camera_active()
             && bridge.is_some_and(|b| b.host.screen_enabled.load(Ordering::Acquire) == 1);
+        // Fallback render-pass sync when `Present` could not sync (e.g. wrapped/D3D12 swap chain): runs at most
+        // once per game frame on the render thread using the exact D3D11 device & context that own this texture.
+        if enabled
+            && FALLBACK_SYNC_NEEDED.load(Ordering::Acquire)
+            && FALLBACK_SYNC_FRAME.load(Ordering::Relaxed) != frame
+            && let Some(bridge) = bridge
+        {
+            let host = &bridge.host;
+            let cabin_gen = host.frame_generation.load(Ordering::Acquire);
+            let cabin_seq = host.frame_seq.load(Ordering::Acquire);
+            if cabin_gen != 0
+                && (cabin_gen != LAST_SYNCED_GEN.load(Ordering::Relaxed)
+                    || cabin_seq != LAST_SYNCED_SEQ.load(Ordering::Relaxed))
+            {
+                FALLBACK_SYNC_FRAME.store(frame, Ordering::Relaxed);
+                state.frames.sync(&state.screens[index].device, context);
+                let (g, s) = state.frames.synced_version();
+                LAST_SYNCED_GEN.store(g, Ordering::Release);
+                LAST_SYNCED_SEQ.store(s, Ordering::Release);
+            }
+        }
         let screen = &mut state.screens[index];
         let latest = if enabled { state.frames.latest() } else { None };
         let strip_max_rows = (screen_layouts().len().saturating_sub(1) as u32).max(16);
@@ -978,16 +1008,40 @@ pub unsafe fn sync_shared_frames(swapchain: *mut c_void) {
     // alter its refcount.
     unsafe {
         let Some(sc) = IDXGISwapChain::from_raw_borrowed(&swapchain) else { return };
-        let Ok(device) = sc.GetDevice::<ID3D11Device>() else { return };
+        let device = match sc.GetDevice::<ID3D11Device>() {
+            Ok(device) => device,
+            Err(e) => {
+                if !SYNC_MISMATCH_LOGGED.swap(true, Ordering::AcqRel) {
+                    log!("screens: swap chain device is not D3D11 ({e}); falling back to render-pass frame sync");
+                }
+                FALLBACK_SYNC_NEEDED.store(true, Ordering::Release);
+                crate::cluster::enable_fallback_sync();
+                return;
+            }
+        };
         let Ok(context) = device.GetImmediateContext() else { return };
         let device_addr = device.as_raw() as usize;
         if want_cabin {
             let mut guard = state();
-            if guard.0.device == device_addr && !guard.0.screens.is_empty() {
-                guard.0.frames.sync(&device, &context);
-                let (g, s) = guard.0.frames.synced_version();
-                LAST_SYNCED_GEN.store(g, Ordering::Release);
-                LAST_SYNCED_SEQ.store(s, Ordering::Release);
+            if !guard.0.screens.is_empty() {
+                if guard.0.device == device_addr {
+                    if FALLBACK_SYNC_NEEDED.load(Ordering::Relaxed) {
+                        FALLBACK_SYNC_NEEDED.store(false, Ordering::Release);
+                    }
+                    guard.0.frames.sync(&device, &context);
+                    let (g, s) = guard.0.frames.synced_version();
+                    LAST_SYNCED_GEN.store(g, Ordering::Release);
+                    LAST_SYNCED_SEQ.store(s, Ordering::Release);
+                } else if guard.0.device != 0 {
+                    if !SYNC_MISMATCH_LOGGED.swap(true, Ordering::AcqRel) {
+                        log!(
+                            "screens: swap chain device {device_addr:#x} differs from screen texture device {:#x}; \
+                             falling back to render-pass frame sync",
+                            guard.0.device
+                        );
+                    }
+                    FALLBACK_SYNC_NEEDED.store(true, Ordering::Release);
+                }
             }
         }
         if want_cluster {
@@ -1099,6 +1153,9 @@ pub fn on_unload() {
     invalidate_caches();
     LAST_SYNCED_GEN.store(0, Ordering::Release);
     LAST_SYNCED_SEQ.store(0, Ordering::Release);
+    FALLBACK_SYNC_NEEDED.store(false, Ordering::Release);
+    FALLBACK_SYNC_FRAME.store(0, Ordering::Release);
+    SYNC_MISMATCH_LOGGED.store(false, Ordering::Release);
     CURRENT_IS_CANDIDATE.store(false, Ordering::Release);
     CURRENT_TARGET.store(0, Ordering::Release);
     ON_SUPPORTED_TRUCK.store(false, Ordering::Release);
@@ -1200,6 +1257,9 @@ mod tests {
     fn on_unload_resets_caches_and_sync_state_for_sdk_reload() {
         LAST_SYNCED_GEN.store(7, Ordering::Release);
         LAST_SYNCED_SEQ.store(99, Ordering::Release);
+        FALLBACK_SYNC_NEEDED.store(true, Ordering::Release);
+        FALLBACK_SYNC_FRAME.store(42, Ordering::Release);
+        SYNC_MISMATCH_LOGGED.store(true, Ordering::Release);
         CURRENT_IS_CANDIDATE.store(true, Ordering::Release);
         CURRENT_TARGET.store(0x1234, Ordering::Release);
         ON_SUPPORTED_TRUCK.store(true, Ordering::Release);
@@ -1210,6 +1270,9 @@ mod tests {
 
         assert_eq!(LAST_SYNCED_GEN.load(Ordering::Acquire), 0);
         assert_eq!(LAST_SYNCED_SEQ.load(Ordering::Acquire), 0);
+        assert!(!FALLBACK_SYNC_NEEDED.load(Ordering::Acquire));
+        assert_eq!(FALLBACK_SYNC_FRAME.load(Ordering::Acquire), 0);
+        assert!(!SYNC_MISMATCH_LOGGED.load(Ordering::Acquire));
         assert!(!CURRENT_IS_CANDIDATE.load(Ordering::Acquire));
         assert_eq!(CURRENT_TARGET.load(Ordering::Acquire), 0);
         assert!(!ON_SUPPORTED_TRUCK.load(Ordering::Acquire));

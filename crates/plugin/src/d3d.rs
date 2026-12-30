@@ -993,7 +993,11 @@ unsafe fn log_renderer(swapchain: *mut c_void) {
         }
         match swapchain.GetDevice::<ID3D11Device>() {
             Ok(device) => {
-                log!("renderer: Direct3D 11 (feature level {:#x})", device.GetFeatureLevel().0);
+                log!(
+                    "renderer: Direct3D 11 (feature level {:#x}, device {:#x})",
+                    device.GetFeatureLevel().0,
+                    device.as_raw() as usize
+                );
                 publish_adapter(&device);
             }
             Err(_) => log!("renderer: NOT Direct3D 11 (swap chain device is not an ID3D11Device)"),
