@@ -3,6 +3,11 @@
 What changed in each release of TruckPlay (independent GPL-3.0-or-later fork of WestPlay 2.4.x). The newest release's
 notes are what the app shows when it offers the update.
 
+## 1.7.4 (2026-12-30)
+- **修复开启 NVIDIA 平滑运动 / 图形包装层时游戏内无插件画面的问题**：当交换链被 NVIDIA Smooth Motion、RTX HDR、ReShade、Snowy Moon 或 OptiScaler 等图形包装层接管导致 D3D11 设备指针不一致或切换为 D3D12 交换链时，中控屏与数字仪表盘自动回退到渲染通道按帧同步共享纹理，并补充设备地址与回退诊断日志。
+- **修复游戏以管理员权限运行时采集管线未启动的问题**：改用跨权限进程状态查询并同步参考共享内存连接状态，避免普通权限启动 TruckPlay 时画面帧率停留在 0 fps。
+- Fixed blank in-cabin screen and digital cluster when graphics layers such as NVIDIA Smooth Motion, RTX HDR, ReShade, Snowy Moon, or OptiScaler wrap or replace the swap chain by falling back to per-frame render-pass texture sync with device diagnostics; and fixed capture pipeline gating when the game runs elevated while TruckPlay runs non-elevated.
+
 ## 1.7.3 (2026-12-29)
 - **大幅缩减安装包与程序体积**：移除安装包内重复打包的界面资源、优化内置壁纸体积与程序打包压缩策略，下载与更新更快、占用磁盘空间更小。
 - Significantly reduced installer and application size by eliminating duplicated UI resources, optimizing built-in wallpaper size, and improving release packaging compression for faster downloads and updates.
